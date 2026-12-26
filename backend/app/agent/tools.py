@@ -158,6 +158,8 @@ def _rows(items: list[dict], limit: int, total: int, offset: int = 0) -> dict:
 
 MAX_ROWS = 200
 _OFFSET = {"type": "integer", "description": "next_offset of the last page"}
+#: What one answer of many tasks may weigh in a model's context.
+TASKS_BYTES = 100_000
 log = logging.getLogger("oddjob.tools")
 
 #: How a caller says "unset this" to a tool whose numeric/boolean
@@ -1713,6 +1715,54 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                           since=since or None, until=until or None,
                           time_field=time_field or "created")
 
+    async def get_ghost_tasks(ids: list | None = None, since: str = "", until: str = "",
+                              time_field: str = "created", state: str = "",
+                              kind: str = "", agent_id: int = 0, cursor: str = "",
+                              limit: int = 25, fields: list | None = None,
+                              include_output: bool = False) -> dict:
+        from pydantic import ValidationError
+
+        from ..routers.taskbulk import TaskBulkIn, read_tasks
+        if (bad := _need_project()):
+            return bad
+        try:
+            body = TaskBulkIn(
+                ids=ids or None, since=since or None, until=until or None,
+                time_field=time_field or "created", state=state or None,
+                kind=kind or None, agent_id=agent_id or None, cursor=cursor or None,
+                limit=max(1, min(int(limit), MAX_ROWS)), fields=fields or None,
+                include_output=bool(include_output), output_bytes=2000,
+                max_bytes=TASKS_BYTES)
+        except ValidationError as e:
+            return {"error": "; ".join(x["msg"] for x in e.errors()), "status": 422}
+
+        async def page() -> dict:
+            rows, rest = await read_tasks(session, user, project, body)
+            return {"items": [json.loads(r) for r in rows], **rest}
+        got = await _via(page)
+        if "error" in got or focus is None:
+            return got
+        # As ghost_task_status: a session bound to one target is not told
+        # what a browser task did somewhere else.
+        away = [r for r in got["items"] if r["kind"] == "browser_replay"
+                and not focus.allows(as_host(r.get("subject") or "") or "")]
+        got["items"] = [r for r in got["items"] if r not in away]
+        got["errors"] += [{"id": r["id"], "error": "this browser task is outside "
+                           "this target-bound session"} for r in away]
+        return got
+
+    async def ghost_failure_summary(since: str = "", until: str = "",
+                                    time_field: str = "created", kind: str = "",
+                                    agent_id: int = 0, limit: int = 25) -> dict:
+        from ..routers.taskbulk import failure_summary
+        if (bad := _need_project()):
+            return bad
+        return await _via(failure_summary, session=session, user=user, pr=project,
+                          limit=max(1, min(int(limit), MAX_ROWS)), withhold=True,
+                          since=since or None, until=until or None,
+                          time_field=time_field or "created", kind=kind or None,
+                          agent_id=agent_id or None)
+
     async def feed_status() -> dict:
         from ..routers.vulnfeeds import feed_status as _fs
         return await _via(_fs, _=user, session=session)
@@ -2507,6 +2557,42 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              ghost_task_summary,
              title="Count Ghost tasks",
              summary="Counts Ghost tasks by state, status and type, in total or by date range."),
+        Tool("get_ghost_tasks",
+             "Detail for many Ghost tasks in one call: failure, arguments, "
+             "summary, exit code, import result. Use this instead of calling "
+             "ghost_task_status in a loop. Choose by `ids`, or by the filters "
+             "of list_ghost_tasks without listing first; not both. While "
+             "`has_more` is true, call again with the same arguments and "
+             "`cursor=next_cursor`. `updated_at` moves when a task is run "
+             "again. `missing` lists ids that are no task here. `fields` picks "
+             "columns. Raw output is left out unless `include_output`, which "
+             "returns the start of each. For why tasks failed, call "
+             "ghost_failure_summary first.",
+             _obj({"ids": {"type": "array", "items": {"type": "integer"}},
+                   "since": {"type": "string"}, "until": {"type": "string"},
+                   "time_field": {"type": "string",
+                                  "enum": ["created", "started", "finished"]},
+                   "state": {"type": "string"}, "kind": {"type": "string"},
+                   "agent_id": {"type": "integer"}, "cursor": {"type": "string"},
+                   "limit": {"type": "integer"},
+                   "fields": {"type": "array", "items": {"type": "string"}},
+                   "include_output": {"type": "boolean"}}), get_ghost_tasks,
+             title="Get many Ghost tasks",
+             summary="Returns the detail of many Ghost tasks at once, by ID or by filter."),
+        Tool("ghost_failure_summary",
+             "Why Ghost tasks failed, counted by kind and reason over all of "
+             "them or a window, with a few example ids. Hosts, addresses and "
+             "numbers are taken out, so one fault on many hosts is one row. "
+             "Read this before any task's detail. `since` (inclusive) and "
+             "`until` (exclusive) are ISO 8601 with a timezone, on "
+             "`time_field` (created, started or finished).",
+             _obj({"since": {"type": "string"}, "until": {"type": "string"},
+                   "time_field": {"type": "string",
+                                  "enum": ["created", "started", "finished"]},
+                   "kind": {"type": "string"}, "agent_id": {"type": "integer"},
+                   "limit": {"type": "integer"}}), ghost_failure_summary,
+             title="Count Ghost task failures",
+             summary="Counts failed Ghost tasks by type and reason, with a few examples of each."),
         Tool("feed_status", "Whether the exploit and CVE feeds have synced, "
              "and when. A feed that never synced means a lookup returning "
              "nothing is 'not held', NOT 'does not exist'.",
@@ -2560,8 +2646,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              title="List test accounts",
              summary="Shows the test accounts available and whether each can sign in."),
         Tool("ghost_task_status",
-             "How a queued Ghost task is getting on, whether its results need a decision, "
-             "and a browser task's bounded structural visit result.",
+             "How ONE queued Ghost task is getting on, whether its results need a decision, "
+             "and a browser task's bounded structural visit result. For several, "
+             "use get_ghost_tasks where you have it.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              ghost_task_status,
              title="Check Ghost task",

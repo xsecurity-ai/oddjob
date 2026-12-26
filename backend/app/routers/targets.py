@@ -1187,7 +1187,6 @@ async def _unscanned_by_technique(session: AsyncSession, pr: Project,
     return {"technique": technique, "hosts": [h["host"] for h in hosts],
             "gaps": hosts, "count": len(hosts),
             "out_of_scope": refused, "considered": len(rows),
-            "web_not_tested": await not_tested(session, pr.id),
             "ports_asked": span(want_ranges)}
 
 

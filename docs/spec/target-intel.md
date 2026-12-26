@@ -397,12 +397,10 @@ the Unix vocabulary, grouped output, byte budgets and an explicit no-op curation
   the common page. This is not deployment hardware, network end-to-end latency or a
   regex-at-scale benchmark. The prototype agent study is separate, not a production
   benchmark or a demonstration of general task accuracy.
-- All three tables, their indexes and revisions are ordinary Postgres objects. The
-  existing `deploy/pg17-to-18.sh` uses a whole-cluster `pg_dumpall`, so they are included
-  without a separate file backup. A disposable Postgres 18 `pg_dumpall --clean --if-exists`
-  and restore into a second fresh PG18 cluster verified the file body, two revisions,
-  a typed link, and all Intel index names. This did not exercise the deployment's volume
-  upgrade script against a live installation or a PG17 source.
+- All three tables, their indexes and revisions are ordinary Postgres objects, so a
+  database dump includes them without a separate file backup. A disposable Postgres 18
+  `pg_dumpall --clean --if-exists` and restore into a second fresh PG18 cluster verified
+  the file body, two revisions, a typed link, and all Intel index names.
   Keep backups under the engagement's retention and access policy. A purge removes the
   live row, revisions and link rows in the active database; it cannot retract external
   backups, PostgreSQL WAL/physical remnants, already delivered model context, or quoted

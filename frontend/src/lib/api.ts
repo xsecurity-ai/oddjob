@@ -1942,16 +1942,77 @@ export interface CloudInstanceTypes {
   types: CloudInstanceType[]
   note?: string | null
 }
-/** PUT /api/ghosts/cloud/autoscale: the autoscaling knobs the Ghosts-page
- *  panel writes. Enabling on a project that only inherits the site account
- *  clones it into a project override server-side. `max` null = no limit of
- *  its own; `regions` empty = all enabled regions. */
-export interface AutoscaleIn {
+/** GET autoscale-policy: how a fleet is autoscaled over every cloud the
+ *  project can use, and how that is going. Carries no credential. */
+export interface AutoscalePolicy {
+  /** "accounts": no policy yet; each account's own older settings apply. */
+  source: 'project' | 'site' | 'accounts'
+  site_default: boolean
+  /** Clouds being sized separately (older settings), when more than one is. */
+  separate_fleets: number
   enabled: boolean
+  mode: 'auto' | 'manual'
+  /** The whole fleet, over every cloud. */
   min: number
   max: number | null
+  hours: number
+  recycle_stale: boolean
+  clouds: AutoscaleCloud[]
+  /** Autoscaled ghosts working or being launched. */
+  size: number
+  server_url_problem: string | null
+  warning: string | null
+  prices: { as_of: string; reference: Record<string, string>; note: string }
+  decisions: AutoscaleDecision[]
+}
+export interface AutoscaleCloud {
+  provider: CloudProvider
+  name: string
+  scope: CloudScope | null
+  configured: boolean
+  usable: boolean
+  enabled: boolean
+  /** Why it is not in use, when it is not. */
+  note: string | null
+  share: number
+  cap: number | null
   regions: string[]
-  instance_type: string
+  region: string | null
+  instance_type: string | null
+  /** Set for this fleet; null means the account's own. */
+  own_instance_type: string | null
+  account_cap: number | null
+  account_live: number
+  actual: number
+  /** Null in automatic mode, which has no fixed target per cloud. */
+  target: number | null
+  draining: number
+  launching: boolean
+  by_hand: number
+  blocked: string | null
+  behind: string | null
+  retry_at: string | null
+  /** An estimate from list prices, or null when none is known. */
+  usd_per_hour: number | null
+}
+export interface AutoscaleDecision {
+  at: string
+  action: 'launch' | 'launching' | 'failed' | 'drain' | 'wait'
+  provider: CloudProvider | null
+  region: string | null
+  reason: string
+}
+/** PUT autoscale-policy. What is left out keeps its value. */
+export interface AutoscalePolicyIn {
+  enabled?: boolean
+  mode?: 'auto' | 'manual'
+  min?: number
+  max?: number | null
+  hours?: number
+  clouds?: {
+    provider: CloudProvider; enabled?: boolean; share?: number
+    cap?: number | null; regions?: string[]; instance_type?: string | null
+  }[]
 }
 
 /** A cloud account, site-wide or one engagement's. The secret never comes back — only
@@ -2587,6 +2648,10 @@ export interface MissionDetail extends Mission {
 }
 
 export interface MissionWarnings { automation: string[]; shared_targets: number }
+
+const autoscalePolicyUrl = (project?: string) => (project
+  ? '/api/ghosts/cloud/autoscale-policy' + qs({ project })
+  : '/api/site/cloud/autoscale-policy')
 
 export const api = {
   // auth
@@ -3995,13 +4060,17 @@ export const api = {
     req<CloudInstanceTypes>('/api/ghosts/cloud/instance-types'
       + qs({ project, ...(provider ? { provider } : {}),
              ...(regions.length ? { regions: regions.join(',') } : {}) })),
-  /** Set the effective account's autoscaling. Enabling on a project that
-   *  only inherits the site account clones it into a project override.
-   *  Admin. Returns the updated effective view. */
-  setAutoscale: (project: string, body: AutoscaleIn, provider?: CloudProvider) =>
-    req<CloudEffective>('/api/ghosts/cloud/autoscale'
-      + qs({ project, ...(provider ? { provider } : {}) }),
+  /** The autoscaling policy in force: a project's, or with no project the
+   *  site default. */
+  autoscalePolicy: (project?: string) =>
+    req<AutoscalePolicy>(autoscalePolicyUrl(project)),
+  /** Admin. 422 with the reason when a split is not 100%. */
+  setAutoscalePolicy: (project: string | undefined, body: AutoscalePolicyIn) =>
+    req<AutoscalePolicy>(autoscalePolicyUrl(project),
       { method: 'PUT', body: JSON.stringify(body) }),
+  /** A project: follow the site default. The site: remove the default. */
+  dropAutoscalePolicy: (project?: string) =>
+    req<AutoscalePolicy>(autoscalePolicyUrl(project), { method: 'DELETE' }),
   /** Launch `count` ghosts on the effective account and enrol them, in
    *  `region` (default: the account's). Admin. 409 when no account is
    *  configured anywhere, or the region has fewer free Elastic IPs. */

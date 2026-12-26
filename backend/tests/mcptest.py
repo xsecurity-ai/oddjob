@@ -888,6 +888,35 @@ cleared = run(M.set_cloud_autoscale("MCPT", False, max_ghosts=0, regions=[]))
 check("...and 0 and [] clear the ceiling and the region list",
       cleared.get("autoscale_max") is None
       and cleared.get("autoscale_regions") == [], cleared)
+# Several clouds. Off throughout, and these accounts hold no credential.
+st, _ = call(cloud_account + "&provider=digitalocean", "PUT", {}, token=admin)
+bad = run(M.set_cloud_autoscale("MCPT", False, split={"aws": 60, "digitalocean": 30}))
+check("a split that is not 100% is refused with the reason",
+      bad.get("error") == "HTTP 422" and "100%" in str(bad), bad)
+check("...as are arguments that contradict each other",
+      "error" in run(M.set_cloud_autoscale("MCPT", False, mode="auto", split={"aws": 100}))
+      and "error" in run(M.set_cloud_autoscale("MCPT", False, clouds=["aws"],
+                                               split={"digitalocean": 100}))
+      and "error" in run(M.set_cloud_autoscale("MCPT", False, clouds=["aws"],
+                                               regions=["us-east-1"])))
+check("...and none of that wrote a policy",
+      run(M.cloud_status("MCPT"))["autoscaling"]["source"] == "accounts")
+sp = run(M.set_cloud_autoscale("MCPT", False, min_ghosts=1, max_ghosts=6,
+                               split={"aws": 60, "digitalocean": 40}))
+check("set_cloud_autoscale sets a split over two clouds", sp.get("mode") == "manual"
+      and {c["provider"]: c["share"] for c in sp.get("clouds", [])}
+      == {"aws": 60, "digitalocean": 40}, sp)
+one = run(M.set_cloud_autoscale("MCPT", False, max_ghosts=50))
+cs = run(M.cloud_status("MCPT"))
+check("...then the old arguments edit that policy, and raise no cap",
+      one.get("autoscale_max") == 50 and cs["autoscaling"]["max"] == 50
+      and cs["max_instances"] == 10 and [c["share"] for c in cs["autoscaling"]["clouds"]]
+      == [60, 40], cs)
+sp = run(M.set_cloud_autoscale("MCPT", False, clouds=["digitalocean"], mode="auto"))
+check("...and `clouds` turns the others off",
+      [(c["provider"], c["enabled"]) for c in sp.get("clouds", [])]
+      == [("aws", False), ("digitalocean", True)], sp)
+call(cloud_account + "&provider=digitalocean", "DELETE", token=admin)
 call(cloud_account, "DELETE", token=admin)
 check("set_cloud_autoscale with no account says so",
       "error" in run(M.set_cloud_autoscale("MCPT", True)))

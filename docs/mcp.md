@@ -85,7 +85,8 @@ expires after one day by default.
 2. `rank_targets` for where to look, `target_dossier` for all that is known about
    a host, and `logbook_check` for whether something has been tried.
 3. `task_ghost` to scan, then `ghost_task_status`. `ghost_task_kinds` lists what
-   can run. Results import themselves.
+   can run. Results import themselves. For more than one task, use
+   `get_ghost_tasks`, not a loop.
 4. `add_finding` for an issue, `add_logbook_entry` for an attempt, **including
    one that failed**, and `intel_change` for lasting knowledge of a target.
 
@@ -129,12 +130,29 @@ replay_status("ACME", 4211)
 | **Browsers & shells** | `list_browser_sessions` `close_browser_sessions` `list_listeners` `edit_listener` `delete_listeners` `list_shell_sessions` `label_shell_session` `close_shell_session` |
 | **Ghost — cloud** | `cloud_regions` `deploy_cloud_ghosts` `cycle_ghost_ip` `set_cloud_autoscale` `terminate_cloud_ghost` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` `traffic_targets` `traffic_search` `traffic_get` |
-| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
+| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_failure_summary` `get_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` `web_research` |
 | **Deployment** | `site_health` |
+
+## Many tasks at once
+
+To report on failures, work down this list and stop when you have the answer:
+
+1. `ghost_task_summary` counts tasks by state and kind over a window.
+2. `ghost_failure_summary` counts failures by kind and reason, with a few
+   example ids. One fault on a thousand hosts is one row.
+3. `get_ghost_tasks` returns full detail for many tasks: everything
+   `ghost_task_status` says, by `ids` or by the same filters as
+   `list_ghost_tasks`. Follow `next_cursor` while `has_more` is true.
+
+`limit` is 50 by default and up to 1,000 a call. A page also ends at 1 MB. No
+pause is needed between calls made one after another. Fields, limits and how to
+notice a retried task are in
+[Reading many tasks](reference.md#reading-many-tasks). To save a whole window to
+a file, use [`scripts/collect_tasks.py`](../scripts/collect_tasks.py).
 
 ## Behavior worth knowing
 
@@ -154,7 +172,8 @@ replay_status("ACME", 4211)
 - **Proxy and traffic tools** need the admin role.
 - **Cloud Ghosts.** `deploy_cloud_ghosts`, `cycle_ghost_ip` and
   `set_cloud_autoscale` use an account a person configured, and cannot raise its
-  instance cap. `kill_ghost` terminates the instance.
+  instance cap. `set_cloud_autoscale` takes `clouds`, `mode` and `split` for a
+  fleet over several clouds. `kill_ghost` terminates the instance.
   `set_cloud_ghost_memory_limit` changes the project's own account only.
 - **Software work** starts with `software_guide`; reports start with
   `reports_guide`. Both return the full instructions.

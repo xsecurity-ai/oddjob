@@ -128,10 +128,9 @@ async def test_a_site_that_cannot_be_tested():
         assert A not in {u["url"] for u in cover["urls"]}
         assert [(r["subject"], r["reason"], r["partly"])
                 for r in cover["not_tested"]] == [(A, WHY, False)]
-        for params in ({}, {"technique": "version"}):
-            seen = await x.get("/api/targets/unscanned", **params)
-            assert {(r["kind"], r["task_id"]) for r in seen["web_not_tested"]} == {
-                ("gobuster", gob), ("vhost", vhost)}
+        seen = await x.get("/api/targets/unscanned")
+        assert {(r["kind"], r["task_id"]) for r in seen["web_not_tested"]} == {
+            ("gobuster", gob), ("vhost", vhost)}
 
         # No standing order asks again until the interval has passed, and
         # asking then does not make it a loop: the next answer starts it over.
