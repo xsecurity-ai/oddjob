@@ -254,7 +254,7 @@ for n in ("list_ghosts", "enroll_ghost", "task_ghost", "enumerate_ghosts",
           "cancel_ghost_task", "cancel_ghost_tasks", "import_ghost_task",
           "kill_ghost",
           "cloud_status", "set_ghost_task_priority", "move_ghost_task",
-          "retry_ghost_tasks", "set_ghost_parallel", "set_ghost_routing",
+          "unpin_ghost_task", "retry_ghost_tasks", "set_ghost_parallel", "set_ghost_routing",
           "set_ghost_kind_limit"):
     check(f"ghost tool present: {n}", n in MANIFEST)
 
@@ -299,7 +299,7 @@ check("scope entries expose include_subdomains",
 check("ghost host identity is surfaced",
       all(k in src for k in ("host_platform", "container", "outbound_ip_source")))
 check("site_health is not field-filtered, so a new version key survives",
-      "_req(\"GET\", \"/api/health/site\")" in src)
+      "_req(\"GET\", \"/api/health/site\", params={\"brief\": True})" in src)
 
 print("\n--- missions, overview and cloud Ghosts are reachable over MCP ---")
 _OUTSIDE = ("list_missions", "get_mission", "stop_mission",

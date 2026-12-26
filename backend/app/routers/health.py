@@ -5,10 +5,15 @@ got the report" is a question about SMTP, the report runner and the
 scheduler at once, and three screens to check is how the one that
 matters gets skipped.
 
-**Three states, never two.** Working, broken, and never-used are
-different answers. A Slack integration that has never sent a message is
-not healthy and is not failing, and reporting it as either is how a page
-earns the habit of being ignored.
+**Never just two states.** Working, broken, and never-used are different
+answers. A Slack integration that has never sent a message is not healthy
+and is not failing, and reporting it as either is how a page earns the
+habit of being ignored. The states are defined in app/healthchecks.py, and
+`verdict` lists only what needs a person, with the reason and what to do.
+
+**The page polls this**, so every check is an index range, a small table or
+cached. Rows are only for Ghosts heard from in the last day: a deployment
+keeps every Ghost it ever enrolled.
 
 Site-admin only: it names the database, the mail host and the error text
 from every subsystem, which together describe the deployment closely
@@ -22,13 +27,15 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
-from .. import servicehealth, webobscache
+from .. import cloud_loop_health, healthchecks, servicehealth, webobscache
 from ..db import get_session
 from ..models import (
     Agent,
     AgentTask,
     AuditEvent,
+    CloudAccount,
     CveRecord,
     Exploit,
     FeedState,
@@ -73,7 +80,8 @@ async def _database(session: AsyncSession) -> dict:
         # polling the page must not become several points.
         await servicehealth.record_latency("db", out["latency_ms"])
     except Exception as e:                       # noqa: BLE001
-        out["last_error"] = f"{type(e).__name__}: {e}"[:300]
+        out["last_error"] = type(e).__name__
+        out["fix"] = "Check that PostgreSQL is running and reachable."
         return out
 
     from ..db import display_url, engine
@@ -81,8 +89,12 @@ async def _database(session: AsyncSession) -> dict:
     out["dialect"] = engine.dialect.name
     try:
         pool = engine.pool
+        use = healthchecks.pool_use(pool.checkedout(), pool.size(),
+                                    getattr(pool, "_max_overflow", 0))
         out["pool"] = {"checked_out": pool.checkedout(),
-                       "in_pool": pool.checkedin()}
+                       "in_pool": pool.checkedin(), "limit": use["limit"]}
+        if use["state"] != "ok":
+            out |= {k: use[k] for k in ("state", "note", "fix")}
     except Exception:                            # noqa: BLE001
         pass
 
@@ -93,22 +105,24 @@ async def _database(session: AsyncSession) -> dict:
         for label, model in (("projects", Project), ("targets", Target),
                              ("findings", Vuln), ("users", User),
                              ("audit_events", AuditEvent)):
-            counts[label] = int((await session.execute(
-                select(func.count()).select_from(model))).scalar_one())
+            counts[label] = await healthchecks.count_rows(session, model)
         out["rows"] = counts
     except Exception as e:                       # noqa: BLE001
         out["rows_error"] = str(e)[:200]
 
     try:
-        out["size"] = (await session.execute(text(
-            "SELECT pg_size_pretty(pg_database_size(current_database()))"
-        ))).scalar_one()
+        async def size() -> str:
+            return (await session.execute(text(
+                "SELECT pg_size_pretty(pg_database_size(current_database()))"
+            ))).scalar_one()
+        out["size"] = await healthchecks.cached("db_size", 300, size)
     except Exception:                            # noqa: BLE001
         pass
     return out
 
 
-async def _feed(session: AsyncSession, source: str, label: str) -> dict:
+async def _feed(session: AsyncSession, source: str, label: str,
+                enabled: bool = True) -> dict:
     """One vulnerability feed, as freshness rather than as a boolean.
 
     `records` comes from the table, not from the feed's own counter: the
@@ -117,34 +131,49 @@ async def _feed(session: AsyncSession, source: str, label: str) -> dict:
     """
     st = await session.get(FeedState, source)
     model = CveRecord if source == "nvd" else Exploit
-    held = int((await session.execute(
-        select(func.count()).select_from(model))).scalar_one())
+    held = await healthchecks.count_rows(session, model)
+    error = servicehealth.safe_text(st.error) if st else None
 
     if st is None or st.last_success_at is None:
-        return {"state": "unused", "label": label, "records": held,
+        return {"state": "failing" if enabled and error
+                else "unused" if enabled else "off",
+                "label": label, "records": held, "enabled": enabled,
+                "fix": FEED_FIX if enabled and error else None,
                 "note": f"{label} has never synced — an empty result from it "
                         f"means 'nothing is recorded here', not 'nothing "
                         f"exists'",
-                "last_error": st.error if st else None,
+                "last_error": error,
                 "running": bool(st.running) if st else False}
 
     age = _age(st.last_success_at)
     # A day is the promise; two days is late; a week is not current data
     # any more, whatever the row count says.
-    state = "ok"
-    if age and age > 7 * 86400:
-        state = "failing"
+    state, note = "ok", None
+    if not enabled:
+        state, note = "off", "switched off; what was downloaded is still used"
     elif age and age > 2 * 86400:
-        state = "idle"
-    if st.error:
-        state = "failing" if state == "ok" else state
-    return {"state": state, "label": label,
+        state = "failing" if age > 7 * 86400 else "attention"
+        note = f"last updated {int(age // 86400)} days ago; it should be daily"
+    elif error:
+        # Yesterday's data is still good, so one failed run is not an outage.
+        state, note = "attention", f"the last update failed: {error}"
+    return {"state": state, "label": label, "note": note, "enabled": enabled,
+            "fix": FEED_FIX if state in healthchecks.RANK else None,
             "synced": st.last_success_at.isoformat(),
             "age_seconds": age, "records": held,
             "counter_says": st.records,
-            "last_error": st.error, "running": bool(st.running),
+            "last_error": error, "running": bool(st.running),
             "resume_from": st.cursor}
 
+
+FEED_FIX = ("Check that the server can reach the internet; it tries again "
+            "within the hour. Site Config has the switch and the NVD key.")
+
+#: Only Ghosts heard from within this are listed, or say which versions
+#: are in use.
+ACTIVE_WITHIN = timedelta(hours=24)
+#: And no more rows than this, newest first.
+MAX_GHOST_ROWS = 200
 
 #: How recently a project must have started or finished a task for its
 #: old queued work to count as a backlog being worked through rather
@@ -215,7 +244,13 @@ async def _ghosts(session: AsyncSession) -> dict:
     """The fleet, and the work it is or is not getting through."""
     from .agents import OFFLINE_AFTER, _stale
 
-    agents = list((await session.execute(select(Agent))).scalars())
+    now = datetime.now(UTC)
+    active = Agent.last_seen >= now - ACTIVE_WITHIN
+    agents = list((await session.execute(
+        select(Agent).where(active, Agent.status != "disabled")
+        .options(load_only(Agent.id, Agent.name, Agent.status, Agent.version,
+                           Agent.last_seen, Agent.missing_tools))
+        .order_by(Agent.last_seen.desc()))).scalars())
     busy: dict[int, int] = {}
     for aid, n in (await session.execute(
             select(AgentTask.agent_id, func.count())
@@ -224,7 +259,14 @@ async def _ghosts(session: AsyncSession) -> dict:
         if aid is not None:
             busy[aid] = int(n)
 
-    states: dict[str, int] = {}
+    # Everything else is counted, not listed.
+    disabled, quiet, never = (int(n or 0) for n in (await session.execute(select(
+        func.count().filter(Agent.status == "disabled"),
+        func.count().filter(Agent.status != "disabled",
+                            Agent.last_seen < now - ACTIVE_WITHIN),
+        func.count().filter(Agent.status != "disabled",
+                            Agent.last_seen.is_(None))))).one())
+    states: dict[str, int] = {"disabled": disabled, "lost": quiet, "offline": never}
     rows = []
     for a in agents:
         st = _stale(a, busy.get(a.id, 0))
@@ -239,11 +281,25 @@ async def _ghosts(session: AsyncSession) -> dict:
                      "version": a.version or None,
                      "last_seen": a.last_seen.isoformat() if a.last_seen else None,
                      "age_seconds": _age(a.last_seen),
+                     "running": busy.get(a.id, 0),
                      "missing_tools": (a.missing_tools or "") or None})
+    states = {k: v for k, v in states.items() if v}
 
-    queue: dict[str, int] = {}
+    # A Ghost switched off today did run its version today, so it is counted.
+    # It is not a reason to act: only a split among Ghosts still on is.
+    seen = list((await session.execute(select(Agent.version).where(active))).scalars())
+    versions = servicehealth.fleet_versions(seen, server_version=VERSION)
+    if versions["state"] == "attention" and servicehealth.fleet_versions(
+            a.version for a in agents)["state"] != "attention":
+        versions["state"] = "ok"
+    if versions["state"] == "attention":
+        versions["fix"] = ("Redeploy the Ghosts on the older version. Ones "
+                           "Oddjob scales itself are replaced on their own.")
+
+    queue: dict[str, int] = {"queued": 0, "claimed": 0, "running": 0}
     for status, n in (await session.execute(
             select(AgentTask.status, func.count())
+            .where(AgentTask.status.in_(tuple(queue)))
             .group_by(AgentTask.status))).all():
         queue[str(status)] = int(n)
 
@@ -256,7 +312,6 @@ async def _ghosts(session: AsyncSession) -> dict:
     # tasks started or finished in the last MOVING_WINDOW:
     #   backlog  old work, ghosts are getting through it    (info)
     #   stalled  old work, nothing has moved                (warning)
-    now = datetime.now(UTC)
     old_by_project = {pid: int(n) for pid, n in (await session.execute(
         select(AgentTask.project_id, func.count())
         .where(AgentTask.status == "queued",
@@ -285,6 +340,12 @@ async def _ghosts(session: AsyncSession) -> dict:
     stalled_pids = [pid for pid in old_by_project if pid not in moving]
     if stalled_pids:
         from .agents import _eligible_agents
+        # A project with no Ghost switched on may be meant that way. Its work
+        # is listed under `waiting_work`; it says nothing about the fleet.
+        staffed = set((await session.execute(
+            select(Agent.project_id).distinct()
+            .where(Agent.project_id.in_(stalled_pids),
+                   Agent.status != "disabled"))).scalars())
         codes = dict((await session.execute(
             select(Project.id, Project.code)
             .where(Project.id.in_(stalled_pids)))).all())
@@ -308,6 +369,7 @@ async def _ghosts(session: AsyncSession) -> dict:
                 modes.get(pid), elig, by_pid.get(pid, []))
             stalled_projects.append(
                 {"project": codes.get(pid), "pooled": old_by_project[pid],
+                 "has_ghosts": pid in staffed,
                  "oldest_seconds": _age(oldest.get(pid)),
                  "eligible": len(elig), "reason": reason, "detail": detail})
         stalled_projects.sort(key=lambda s: (_STALL_ORDER.get(s["reason"], 9),
@@ -326,21 +388,30 @@ async def _ghosts(session: AsyncSession) -> dict:
     ).scalar_one())
 
     online = states.get("online", 0) + states.get("busy", 0)
-    if not agents:
+    # A full fleet is not a fault, and neither is a project without one.
+    faults = [p for p in stalled_projects
+              if p["reason"] != "slots" and p["has_ghosts"]]
+    fix = None
+    if not agents and not quiet:
         state = "unused"
     elif online == 0:
-        state = "failing"
-    elif stalled:
-        state = "idle"
+        # Nothing for a day is an engagement that ended; today is an outage.
+        state = "failing" if agents else "attention"
+        fix = ("Start the Ghosts again, or disable the ones that are finished "
+               "with.")
+    elif faults:
+        state = "attention"
+        fix = ("Bring a Ghost that can run the work online on "
+               + ", ".join(str(p["project"]) for p in faults[:5])
+               + ", or cancel it.")
     else:
         state = "ok"
-    return {"state": state, "ghosts": rows, "by_state": states,
-            # The fleet's versions, summarised from the same list of
-            # agents the rows came from rather than from a second
-            # query. One read, so the card and the rows under it
-            # cannot disagree about which ghosts exist.
-            "versions": servicehealth.fleet_versions(
-                (a.version for a in agents), server_version=VERSION),
+    return {"state": state, "fix": fix, "ghosts": rows[:MAX_GHOST_ROWS],
+            "active": len(agents), "active_within_hours": 24,
+            "not_listed": {"disabled": disabled, "silent_over_a_day": quiet,
+                           "never_connected": never},
+            "by_state": states,
+            "versions": versions,
             "queue": queue, "queued_over_an_hour": stuck,
             #: Of those, the ones in a project nothing has moved in.
             #: The only part that is a fault.
@@ -353,7 +424,7 @@ async def _ghosts(session: AsyncSession) -> dict:
             "stalled_projects": stalled_projects,
             "completed_last_hour": done_1h,
             "offline_after_seconds": int(OFFLINE_AFTER.total_seconds()),
-            "note": ("no ghosts are enrolled" if not agents
+            "note": ("no ghost is switched on" if state == "unused"
                      else "no ghost has checked in" if online == 0
                      else (f"{stalled} task(s) queued over an hour and "
                            f"nothing in their project has started or "
@@ -367,13 +438,15 @@ async def _ghosts(session: AsyncSession) -> dict:
 
 
 @router.get("/site", response_model=dict)
-async def site_health(_: User = Depends(require_site_admin),
+async def site_health(brief: bool = False,
+                      _: User = Depends(require_site_admin),
                       session: AsyncSession = Depends(get_session)):
-    """Every subsystem, in one request."""
+    """Every subsystem, in one request. `brief` leaves out the chart history
+    and the per-Ghost rows, for a reader with a context to fill."""
+    now = datetime.now(UTC)
     rows = {r.service: r for r in
             (await session.execute(select(ServiceHealth))).scalars()}
 
-    from .. import cloud_loop_health
     from ..events import broker
     from .settings import load_all
     cfg = await load_all(session)
@@ -424,53 +497,81 @@ async def site_health(_: User = Depends(require_site_admin),
     try:
         from ..slack_socket import worker as slack_worker
         socket = {"connected": bool(slack_worker.connected),
-                  "last": slack_worker.last}
+                  "last": servicehealth.safe_text(slack_worker.last)}
     except Exception:                            # noqa: BLE001
         socket = {"connected": False, "last": "not running"}
 
-    # The background loops, and what each last did.
-    #
-    # Both of these fail silently when they fail at all: a crashed
-    # asyncio task leaves the app healthy, every endpoint answering,
-    # and nothing happening. For standing orders that means an
-    # operator believing their estate is being enumerated and scanned
-    # when it is not, which is worse than the feature being off,
-    # because "off" is visible on the Targets screen and this is not.
-    #
-    # `last` rather than only `running`: a loop can be alive and doing
-    # nothing for a reason worth reading -- no project has a standing
-    # order, no agent is online -- and "running: true" alone does not
-    # distinguish that from work actually being queued.
-    workers = {}
-    for name, mod, attr in (("standing_orders", "..automation", "worker"),
-                            ("remediation", "..agent.remediate", "worker"),
-                            ("cvss", "..agent.cvssworker", "worker")):
-        try:
-            import importlib
-            w = getattr(importlib.import_module(mod, __package__), attr)
-            task = getattr(w, "task", None)
-            workers[name] = {
-                "running": bool(getattr(w, "running", False))
-                and task is not None and not task.done(),
-                "last": getattr(w, "last", None),
-            }
-            # A task that finished is a loop that will never run again.
-            # Said plainly rather than left as `running: false`, which
-            # reads the same as "not started yet".
-            if task is not None and task.done():
-                exc = task.exception() if not task.cancelled() else None
-                workers[name]["stopped"] = (
-                    f"{type(exc).__name__}: {exc}" if exc else "exited")
-        except Exception as e:                   # noqa: BLE001
-            workers[name] = {"running": False, "last": f"unavailable: {e}"}
+    # What each did lately. A total since the install says nothing about now.
+    rates = await servicehealth.recent_rates(session, ("slack", "smtp"), now=now)
+    for name, block in (("slack", slack), ("smtp", smtp)):
+        block |= rates[name]
+        if block["state"] == "failing":
+            block["fix"] = (f"Open Site Config and test the "
+                            f"{'Slack token' if name == 'slack' else 'mail server'}.")
+        if not block["configured"]:
+            block["state"], block["fix"] = "off", None
+        elif (block["state"] == "ok" and block["errors_24h"] >= 3
+              and block["errors_24h"] >= 0.1 * block["attempts_24h"]):
+            block["state"] = "attention"
+            block["note"] = (f"{block['errors_24h']} of {block['attempts_24h']} "
+                             f"sends failed in the last day")
+            block["fix"] = "The last error is shown under its row in Integrations."
+    if not slack["enabled"]:
+        slack["state"], slack["fix"] = "off", None
+    elif (slack["state"] in ("ok", "unused") and not socket["connected"]
+          and cfg.get("slack.answer_questions")
+          and str(cfg.get("slack.inbound_mode") or "socket") == "socket"
+          and str(cfg.get("slack.app_token") or "").strip()
+          and now - STARTED_AT > timedelta(minutes=3)):
+        slack |= {"state": "attention",
+                  "note": "questions asked in Slack are not reaching Oddjob: "
+                          + (socket["last"] or "not connected"),
+                  "fix": "Check the app-level token in Site Config."}
+
+    if not (maxmind["configured"] and maxmind["enabled"]):
+        maxmind["state"] = "off"
+    elif not maxmind["databases"]:
+        maxmind["state"] = "failing" if maxmind["state"] == "failing" else "attention"
+        maxmind["fix"] = "Press Update databases, and check the license key if it fails."
+    else:
+        oldest = min(datetime.fromisoformat(d["built"])
+                     for d in maxmind["databases"].values())
+        maxmind["age_seconds"] = _age(oldest)
+        if now - oldest > geoip.STALE_AFTER:
+            maxmind["state"] = "attention"
+            maxmind["note"] = (f"the databases are {(now - oldest).days} days old, "
+                               f"and answer confidently from old data")
+            maxmind["fix"] = "Press Update databases. It should happen weekly on its own."
+        elif maxmind["state"] == "failing":
+            # Last week's file still answers.
+            maxmind["state"] = "attention"
+            maxmind["note"] = "the last download failed; the current databases still work"
+            maxmind["fix"] = "Check the account id and license key in Site Config."
+
+    from .. import workers as loops
+    workers = loops.snapshot()
+    for w in workers.values():
+        if w["state"] in healthchecks.RANK:
+            w["fix"] = ("Restart the Oddjob server; this does not restart by itself."
+                        if w["state"] == "failing" else
+                        "The server log has the error. It keeps retrying.")
+
+    loop = cloud_loop_health.record.snapshot()
+    loop["autoscale"]["last_error"] = servicehealth.safe_text(loop["autoscale"]["last_error"])
+    cloud_loop = loop | await _cloud(session, workers["cloud"])
 
     audit_newest = (await session.execute(
         select(func.max(AuditEvent.at)))).scalar_one_or_none()
 
-    return {
-        "generated_at": datetime.now(UTC).isoformat(),
+    from .. import aihealth
+    from ..stallwatch import watchdog
+    feeds_on = bool(cfg.get("vulnfeed.enabled", False))
+    out = {
+        "generated_at": now.isoformat(),
         "server": {
             "state": "ok",
+            "event_loop": healthchecks.event_loop(watchdog.lag()),
+            "disk": healthchecks.disk(),
             # Which Oddjob this is. Read from the VERSION file at
             # import (see app/version.py), never a literal here — a
             # second literal is a second answer, and it is always the
@@ -486,8 +587,9 @@ async def site_health(_: User = Depends(require_site_admin),
             "sse_subscribers": broker.subscriber_count,
         },
         "database": await _database(session),
-        "cve_feed": await _feed(session, "nvd", "NVD"),
-        "exploit_feed": await _feed(session, "exploitdb", "Exploit-DB"),
+        "cve_feed": await _feed(session, "nvd", "NVD", feeds_on),
+        "exploit_feed": await _feed(session, "exploitdb", "Exploit-DB",
+                                    feeds_on),
         "slack": slack,
         "slack_socket": socket,
         "workers": workers,
@@ -496,7 +598,7 @@ async def site_health(_: User = Depends(require_site_admin),
         # stale `heartbeat` means the loop is wedged on a hung AWS call; an
         # `autoscale.last_error` means that section raised or was bounded by a
         # timeout. A live deployment once sat ~20h with this invisible.
-        "cloud_loop": cloud_loop_health.record.snapshot(),
+        "cloud_loop": cloud_loop,
         # The exposure ranking's parsed-exchange cache (#563): held rows
         # against `ODDJOB_WEBOBS_CACHE_ROWS`, and how many projects are too
         # big for it and so are read in full on every exposure rebuild.
@@ -504,6 +606,13 @@ async def site_health(_: User = Depends(require_site_admin),
         "smtp": smtp,
         "maxmind": maxmind,
         "ghosts": await _ghosts(session),
+        # Queued work no Ghost will take, with the task to cancel or unpin.
+        "waiting_work": await healthchecks.waiting(session, now),
+        "stuck_work": await healthchecks.stuck(session, now),
+        "task_failures": await healthchecks.failures(session, now),
+        "imports": await healthchecks.imports(session, now),
+        "ai": await aihealth.report(session, now),
+        "ai_sessions": await healthchecks.sessions(session, now),
         # 24 hours of history for the three cards that have any. In
         # the same response as the cards themselves, because a second
         # request would let the number and the line beside it come
@@ -516,6 +625,61 @@ async def site_health(_: User = Depends(require_site_admin),
             "retain_days": cfg.get("audit.retain_days"),
         },
     }
+    out["verdict"] = healthchecks.verdict(_blocks(out))
+    if brief:
+        del out["series"]
+        del out["ghosts"]["ghosts"]
+    return out
+
+
+async def _cloud(session: AsyncSession, loop: dict) -> dict:
+    """Whether the cloud loop matters here, and whether it is keeping up."""
+    accounts = int((await session.execute(
+        select(func.count()).select_from(CloudAccount))).scalar_one())
+    snap = cloud_loop_health.record
+    if not accounts:
+        return {"state": "off", "accounts": 0, "note": "no cloud account is configured"}
+    out: dict = {"state": loop["state"], "accounts": accounts,
+                 "note": loop.get("note"), "fix": loop.get("fix")}
+    err, done = snap.autoscale_last_error_at, snap.autoscale_last_finished
+    if loop["state"] == "ok" and err is not None and (done is None or err > done):
+        out |= {"state": "attention", "note": "the last autoscaling pass failed: "
+                + (servicehealth.safe_text(snap.autoscale_last_error) or "unknown error"),
+                "fix": "Check the cloud account's credentials and limits."}
+    return out
+
+
+def _blocks(h: dict) -> list[tuple[str, str, dict]]:
+    """Every block the verdict judges, in page order."""
+    ai = h["ai"]
+    out = [("Core", "Server process", h["server"]["event_loop"]),
+           ("Core", "Disk", h["server"]["disk"]),
+           ("Core", "Database", h["database"])]
+    out += [("AI", f"{c['provider']} ({', '.join(c['used_by'][:3])})", c)
+            for c in ai["connections"]]
+    if ai["budget_exhausted"]:
+        out.append(("AI", "Token budget", {
+            "state": "attention",
+            "note": "the task budget is spent on " + ", ".join(ai["budget_exhausted"][:10]),
+            "fix": "Raise the task budget in Site Config, or leave it to stop "
+                   "AI work on those projects."}))
+    out += [("AI", "Approvals", h["ai_sessions"]),
+            ("Ghosts", "Fleet", h["ghosts"]),
+            ("Ghosts", "Versions", h["ghosts"]["versions"]),
+            ("Ghosts", "Waiting work", h["waiting_work"]),
+            ("Ghosts", "Running work", h["stuck_work"]),
+            ("Ghosts", "Failures", h["task_failures"]),
+            ("Ghosts", "Imports", h["imports"]),
+            ("Cloud", "Cloud management", h["cloud_loop"]),
+            ("Integrations", "Slack", h["slack"]),
+            ("Integrations", "Email (SMTP)", h["smtp"]),
+            ("Integrations", "MaxMind", h["maxmind"]),
+            ("Integrations", "CVE feed", h["cve_feed"]),
+            ("Integrations", "Exploit feed", h["exploit_feed"])]
+    # The cloud loop is already above, and only matters with an account.
+    out += [("AI" if w["group"] == "ai" else "Background", w["label"], w)
+            for key, w in h["workers"].items() if key != "cloud"]
+    return out
 
 
 @router.get("/profile", response_model=dict)

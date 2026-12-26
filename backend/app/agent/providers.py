@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from . import turnbudget
+from ..aihealth import Watch
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
@@ -182,6 +183,7 @@ async def anthropic_chat(token: str, model: str, system: str,
     turns = 0
     convo = list(messages)
     pacer = turnbudget.current()
+    watch = Watch("anthropic", None, token, model)
 
     async with httpx.AsyncClient(
             timeout=pacer.request_seconds if pacer else TIMEOUT) as client:
@@ -196,7 +198,7 @@ async def anthropic_chat(token: str, model: str, system: str,
             if spec:
                 body["tools"] = spec
                 body["messages"] = _anchored(body["messages"])
-            r = await client.post(ANTHROPIC_URL, headers=headers, json=body)
+            r = await watch.post(client, ANTHROPIC_URL, headers=headers, json=body)
             if r.status_code != 200:
                 raise _refused("Anthropic", r)
             data = r.json()
@@ -272,6 +274,7 @@ async def openai_chat(token: str, model: str, system: str,
     convo = [{"role": "system", "content": system}] + list(messages)
     pacer = turnbudget.current()
     timeout = LOCAL_TIMEOUT if local else TIMEOUT
+    watch = Watch("local" if local else "openai", base_url, token, model)
 
     async with httpx.AsyncClient(
             timeout=pacer.request_seconds if pacer else timeout) as client:
@@ -286,7 +289,7 @@ async def openai_chat(token: str, model: str, system: str,
             if spec:
                 body["tools"] = spec
             try:
-                r = await client.post(url, headers=headers, json=body)
+                r = await watch.post(client, url, headers=headers, json=body)
             except Exception as e:
                 if local:
                     raise AgentError(

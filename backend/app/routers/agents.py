@@ -1629,6 +1629,72 @@ async def reap_lost(session: AsyncSession, project_id: int,
     return freed
 
 
+async def release_held(session: AsyncSession, a: Agent, why: str, *,
+                       requeue: bool, now: datetime | None = None) -> dict[str, int]:
+    """Settle the work a disabled Ghost is still holding. Does not commit.
+
+    `reap_lost` never does this: a disabled Ghost is `disabled`, not `lost`,
+    whatever its last beat says. So every path that disables one has to say
+    what becomes of its work, and the sweep in `app/fleetsweep.py` catches
+    what a path forgot.
+
+    `requeue` is for a Ghost that died or was scaled away: nobody chose to
+    stop its work, so it is put back exactly as a lost Ghost's is. False is
+    for one a person stopped. Either way a cancelled task stays cancelled, a
+    sign-in is never tried again by itself, and a replay never moves to
+    another address. Only claimed and running work: a queued task a person
+    addressed to this Ghost is theirs to cancel or unpin.
+    """
+    now = now or datetime.now(UTC)
+    out = {"requeued": 0, "closed": 0}
+    for t in (await session.execute(
+            select(AgentTask).where(AgentTask.agent_id == a.id,
+                                    AgentTask.status.in_(_IN_FLIGHT))
+            .order_by(AgentTask.id)
+            # Skipped, not waited for: whoever holds the row is settling it,
+            # and the sweep looks again.
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True))).scalars():
+        if requeue and _timing_out(t):
+            t.cancel_requested_at = t.cancel_acked_at = None
+            t.output = None
+            await _requeue_rest(session, t, set(), now, "its ghost is gone")
+            out["requeued"] += 1
+            continue
+        if t.cancel_requested_at is not None and not _timing_out(t):
+            t.status = "cancelled"
+            t.finished_at = now
+            t.error = CANCEL_UNACKED
+        elif requeue and t.kind not in NO_REQUEUE_KINDS and not _staged_signin(t):
+            t.status = "queued"
+            t.agent_id = None
+            t.claimed_at = t.started_at = None
+            t.error = (f"requeued: {why}. It was not run to completion and "
+                       f"nothing was imported from it.")
+            out["requeued"] += 1
+            continue
+        else:
+            await _discard_signin(session, t)
+            t.status = "failed"
+            t.finished_at = now
+            t.cancel_requested_at = t.cancel_acked_at = None
+            t.error = (f"closed: {why}. Its credential is refused, so no "
+                       f"result could have arrived; restart it by hand to "
+                       f"run it again.")
+        out["closed"] += 1
+        if t.kind == secretvalidate.KIND:
+            # The finding must not read `pending` for ever.
+            try:
+                async with session.begin_nested():
+                    await secretvalidate.apply_failure(session, t)
+            except Exception:                        # noqa: BLE001
+                log.exception("secret validation failure for task %s", t.id)
+    if out["requeued"] or out["closed"]:
+        log.warning("%s was disabled holding work: %d requeued, %d closed",
+                    a.name, out["requeued"], out["closed"])
+    return out
+
+
 #: How much of the queue one poll will look at. Bounded because a
 #: project can hold thousands of queued tasks and this runs on every
 #: beat of every agent.
@@ -5434,6 +5500,57 @@ async def _set_priority(session: AsyncSession, pr: Project, user: User,
             "unchanged": [i for i in want if i not in changed]}
 
 
+#: Kinds that mean something only on the Ghost they were addressed to.
+PINNED_KINDS = (*NO_REQUEUE_KINDS, "install", "shell", "browser_record",
+                "browser_replay")
+
+
+@router.post("/tasks/{task_id}/unpin")
+async def unpin_task(task_id: int,
+                     pr: Project = Depends(require_project("user")),
+                     user: User = Depends(get_current_user),
+                     session: AsyncSession = Depends(get_session)):
+    """Give a queued task back to the pool, so any Ghost can take it.
+
+    For work addressed to a Ghost that is gone: it waits for that Ghost and
+    no other. The task keeps its priority. A replay, an install, a shell
+    command and browser work are refused, because which Ghost runs them is
+    part of what was asked for.
+    """
+    t = await session.scalar(
+        select(AgentTask).where(AgentTask.id == task_id,
+                                AgentTask.project_id == pr.id)
+        .with_for_update())
+    if t is None:
+        raise HTTPException(404, "no such task")
+    if t.status != "queued":
+        raise _not_queued(t, "unpinned")
+    if t.kind in PINNED_KINDS:
+        raise HTTPException(
+            409, f"a {t.kind} task belongs to the ghost it was addressed to. "
+                 f"Cancel it and queue it again on another one.")
+    if t.agent_id is None:
+        return {"ok": True, "id": t.id, "unpinned": False,
+                "note": "already in the pool"}
+    was = await session.get(Agent, t.agent_id)
+    t.agent_id = None
+    # Its place was among that Ghost's tasks, not the pool's.
+    t.queue_pos = None
+    args = _task_args(t)
+    if args.pop("addressed_to", None) is not None:
+        t.args = json.dumps(args)
+    await session.commit()
+    await audit.record(session, "ui", "ghost.task.unpin", user=user,
+                       project_code=pr.code,
+                       detail=f"returned {t.kind} task {t.id} to the pool from "
+                              f"{was.name if was else 'a removed ghost'}",
+                       commit=True)
+    await broker.publish("agents", action="task", project=pr.code)
+    return {"ok": True, "id": t.id, "unpinned": True,
+            "note": await _nobody_can_run(session, pr.id, t.kind, None)
+                    or "any ghost on this project can take it now"}
+
+
 @router.post("/tasks/priority")
 async def set_tasks_priority(body: BulkPriorityIn,
                              pr: Project = Depends(require_project("user")),
@@ -6212,8 +6329,14 @@ async def retired(body: RetiredIn,
     # not a state an agent can put itself into to dodge one — and a
     # ghost that retired on the dead-man switch must not come back as
     # enabled the moment somebody restarts its host.
+    # Already disabled: somebody killed it, and the kill closed its work.
+    # Otherwise it stopped itself, having been out of touch too long, and
+    # what it held is a lost Ghost's work.
+    killed = a.status == "disabled"
     a.status = "disabled"
     a.last_seen = now
+    await release_held(session, a, f"{a.name} shut down while holding this",
+                       requeue=not killed, now=now)
     detail = f"{a.name} confirmed shutdown: {a.retired_reason}"
     if body.removed:
         detail += f"; uninstalled {', '.join(body.removed[:8])}"

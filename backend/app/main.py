@@ -102,6 +102,7 @@ async def lifespan(app: FastAPI):
     # below or after holds the event loop for more than a couple of
     # seconds it logs WHERE (one line, the loop thread's stack). Always
     # on; ODDJOB_STALL_LOG_S=0 turns it off. See app/stallwatch.py.
+    from . import workers
     from .stallwatch import watchdog as stall_watchdog
     stall_watchdog.start()
     # GC thresholds, if ODDJOB_GC_THRESHOLD asks (default: the
@@ -307,15 +308,17 @@ async def lifespan(app: FastAPI):
                             s, "backend", "retention.prune",
                             detail=f"pruned {n} row(s) from {table} past "
                                    "its configured window", commit=True)
+                workers.report("retention", "swept")
             except asyncio.CancelledError:
                 raise
             except Exception as e:               # noqa: BLE001
                 # Never fatal: losing the sweep costs disk, losing the
                 # process costs the engagement.
                 print(f"audit: retention sweep failed: {e}")
+                workers.report("retention", error=type(e).__name__)
             await asyncio.sleep(24 * 60 * 60)
 
-    audit_task = asyncio.create_task(_audit_retention())
+    audit_task = workers.spawn("retention", _audit_retention())
 
     # The per-request audit line, off the request's critical path. It
     # has to start before anything is served, and it is the LAST thing
@@ -371,18 +374,35 @@ async def lifespan(app: FastAPI):
                         # anywhere: rematch now, not at the next tick.
                         from . import versionmatch
                         versionmatch.worker.wake()
+                workers.report("vulnfeeds", "checked")
             except asyncio.CancelledError:
                 raise
             except Exception as e:                   # noqa: BLE001
                 # Never fatal. Losing a feed costs freshness, which is
                 # reported; losing the process costs the engagement.
                 print(f"vulnfeed: sync loop failed: {e}")
+                workers.report("vulnfeeds", error=type(e).__name__)
             # A failed or disabled run is retried in an hour rather than
             # a day; a successful one makes seconds_until_due wait out
             # the rest of its 24 hours.
             await asyncio.sleep(60 * 60)
 
-    vulnfeed_task = asyncio.create_task(_vulnfeeds())
+    vulnfeed_task = workers.spawn("vulnfeeds", _vulnfeeds())
+
+    # The location databases, once they are a week old. See app/geoip.py.
+    geoip_task = None
+    if os.environ.get("ODDJOB_GEOIP_REFRESH", "1") != "0":
+        from .geoip import refresh_loop as geoip_refresh
+        geoip_task = workers.spawn("geoip", geoip_refresh())
+
+    # Tasks held by a Ghost that will never report. See app/fleetsweep.py.
+    from .fleetsweep import worker as fleet_sweep
+    fleet_sweep.start()
+
+    # Whether each model server answers, without spending tokens. See
+    # app/aihealth.py.
+    from .aihealth import worker as ai_check
+    ai_check.start()
 
     # The NSE output already in the database. Every `-sV` the fleet
     # runs carries `--script default,safe,vuln,ssl-cert` and the
@@ -410,7 +430,7 @@ async def lifespan(app: FastAPI):
         except Exception as e:                       # noqa: BLE001
             print(f"nse: backlog sweep failed: {e}")
 
-    nse_task = asyncio.create_task(_nse_backlog())
+    nse_task = workers.spawn("nse_backlog", _nse_backlog())
 
     # Scheduled IP rotation for cloud-provisioned Ghosts. A target that
     # fingerprints an address should not get to watch the same one for
@@ -602,6 +622,7 @@ async def lifespan(app: FastAPI):
             # errored): stamp the heartbeat so a frozen loop shows a stale one
             # in site_health. A true hang never reaches this line.
             _clh.mark_heartbeat()
+            workers.report("cloud", "pass finished")
             # Re-check each minute, OR at once when an operator just turned
             # autoscaling on (autoscale.wake). The per-Ghost rotation
             # interval is enforced by the cutoff above, not by this
@@ -616,12 +637,12 @@ async def lifespan(app: FastAPI):
             finally:
                 autoscale.wake_event.clear()
 
-    cloud_rotate_task = asyncio.create_task(_cloud_ip_rotation())
+    cloud_rotate_task = workers.spawn("cloud", _cloud_ip_rotation())
 
     # Reap jailed terminals left idle past their window, so a caged shell
     # to a client's host is never left open and unattended.
     from .shellwork import reap_idle_loop
-    shell_reaper_task = asyncio.create_task(reap_idle_loop())
+    shell_reaper_task = workers.spawn("shell_reaper", reap_idle_loop())
 
     # A restart is the explanation for a lot of things an operator will
     # otherwise spend an hour on — a gap in the log, an agent that went
@@ -714,6 +735,10 @@ async def lifespan(app: FastAPI):
                 await srv.wait_closed()
     audit_task.cancel()
     vulnfeed_task.cancel()
+    if geoip_task is not None:
+        geoip_task.cancel()
+    await fleet_sweep.stop()
+    await ai_check.stop()
     nse_task.cancel()
     cloud_rotate_task.cancel()
     shell_reaper_task.cancel()
