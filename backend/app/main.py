@@ -764,6 +764,8 @@ async def lifespan(app: FastAPI):
     await slack_worker.stop()
     await secret_autoverify.stop()
     await slack_digest.stop()
+    await finding_validator.stop()
+    await ai_triage.stop()
     # Last: everything above can still be audited on its way out, and a
     # queue thrown away at shutdown is a gap in the trail that nothing
     # explains.

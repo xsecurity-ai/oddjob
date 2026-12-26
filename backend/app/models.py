@@ -6629,6 +6629,9 @@ class Approval(Base, TimestampMixin):
     command: Mapped[str | None] = mapped_column(Text)
     #: sha256(session_id | tool_name | subject). The dedupe/lookup key.
     subject_key: Mapped[str] = mapped_column(String(64), index=True)
+    #: The proof a `run_poc_script` approval is for (app/pocapproval.py).
+    poc_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pocs.id", ondelete="CASCADE"), index=True)
     #: The rule that fired, if one did. SET NULL: a deleted rule must not
     #: erase the record of the decision it caused.
     rule_id: Mapped[int | None] = mapped_column(

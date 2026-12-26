@@ -104,7 +104,7 @@ replay_status("ACME", 4211)
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `validate_finding_secret` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` |
 | **Provisioned accounts** | `list_test_accounts` `get_test_session` |
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
-| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc` `poc_status` `validation_status` `triage_untriaged` `list_actions` |
+| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc` `validation_status` `triage_untriaged` `poc_status` `list_actions` |
 | **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_bulk_preview` `report_bulk_create` `report_bulk_status` `report_lint` `report_save` `report_attach` `reports_guide` |
 | **Skills** | `list_skills` `get_skill` `run_skill` |
 | **Working memory** | `read_facts` `record_fact` |
@@ -130,10 +130,11 @@ replay_status("ACME", 4211)
   the rules of engagement. `callback` opens a listener on the Ghost, and
   `{{callback_url}}` in the request becomes its address. `replay_status` returns
   the first 4,000 characters of the body and says if there was more.
-- **Proofs.** `run_poc` runs a script proof whose text a person has approved in the
-  UI, and `poc_status` reads the verdict. No tool approves a script or publishes
-  over a false-positive verdict. See
-  [Proofs, validation and AI triage](reference-agent.md#proofs-validation-and-ai-triage).
+- **Proofs.** `run_poc` runs a bash or Python proof a person has approved;
+  `poc_status` reads the verdict. No tool approves a script or publishes over a
+  false-positive verdict. A finding a model files is held until validated when
+  a model and a capable Ghost are available (see [Proofs, validation and AI
+  triage](reference.md#proofs-validation-and-ai-triage)).
 - **Password guessing** is refused for work asked for over MCP. See
   [Password guessing](agentic.md#password-guessing).
 - **CVE and exploit lookups** use Oddjob's own copy, so nobody learns what the

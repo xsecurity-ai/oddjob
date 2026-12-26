@@ -73,18 +73,20 @@ call("/api/projects/VAL/scope", "POST", {"lines": ["app.acme.example"]},
 
 from sqlalchemy import select  # noqa: E402
 
-from app import holding, pocscript, secretcrypto  # noqa: E402
+from app import holding, pocapproval, pocscript, secretcrypto  # noqa: E402
 from app.agent import pocbuild, providers, triage, validator  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.models import (  # noqa: E402
     Agent,
     AgentTask,
+    Approval,
     FindingSecret,
     Poc,
     Project,
     Target,
     Vuln,
 )
+from app.routers.agents import _script_refusal  # noqa: E402
 from app.vulnquery import upsert_vuln  # noqa: E402
 
 SCRIPT = "#!/usr/bin/env bash\ncurl -s \"$POC_URL\" >/dev/null || exit 2\nexit 0\n"
@@ -436,19 +438,170 @@ async def main():
     check("a legacy template is kept and never run",
           s == 409 and "legacy" in str(body), (s, body))
 
-    print("\n--- with approval required, it waits for nobody ---")
-    call("/api/settings", "PATCH",
-         {"values": {"agent.poc_require_approval": True}}, token=admin)
-    vid = await tool_finding("Needs a reader")
-    await step()
-    v = await get(vid)
-    check("published as could not validate, nothing queued",
-          v.validation_state == holding.COULD_NOT and v.validation_task_id is None
-          and "approve" in v.validation_reason, v.validation_reason)
-    call("/api/settings", "PATCH",
-         {"values": {"agent.poc_require_approval": False}}, token=admin)
+    await approvals()
 
     await triage_rules()
+
+
+#: Changes something, so it may not run by itself.
+WRITES = ('#!/usr/bin/env bash\ncurl -s -X DELETE "$POC_URL/x" || exit 2\n'
+          'exit 0\n')
+
+
+async def asked(vid):
+    """The approval raised for this finding's proof, if any."""
+    async with SessionLocal() as s:
+        v = await s.get(Vuln, vid, execution_options=holding.SEE)
+        return (await s.execute(select(Approval).where(
+            Approval.poc_id == v.validation_poc_id))).scalars().first()
+
+
+async def held_one(title):
+    vid = await tool_finding(title)
+    await step()
+    return vid, await asked(vid)
+
+
+async def approvals():
+    print("\n--- anything that is not read-only waits for a person ---")
+    call("/api/projects/VAL", "PATCH", {"agentic_auto_approve": True},
+         token=admin)
+    ANSWERS["poc"] = WRITES
+    vid, a = await held_one("Needs a writer")
+    v = await get(vid)
+    check("it waits for approval, unpublished",
+          v.validation_state == holding.AWAITING and "Needs a writer" not in listed()
+          and v.validation_task_id is None, (v.validation_state, v.validation_reason))
+    page = call("/api/vulns?project=VAL&limit=500", token=admin)[1]
+    check("and a paged list does not count what it does not show",
+          page["total"] == len(page["items"]), (page["total"], len(page["items"])))
+    check("saying why", "DELETE" in v.validation_reason, v.validation_reason)
+    rows = call("/api/approvals/waiting", token=admin)[1]
+    mine = next((r for r in rows if a and r["id"] == a.id), {})
+    check("it is in Waiting Approvals with the exact script",
+          mine.get("source") == "proof" and mine.get("command") == WRITES
+          and "DELETE" in mine.get("subject", ""), mine)
+    st = call("/api/validation?project=VAL", token=admin)[1]
+    check("and shown as waiting for approval",
+          any(i["id"] == vid and i["state"] == "awaiting_approval"
+              for i in st["items"]) and st["approval_mode"] == "read_only", st)
+    await step()
+    check("another cycle changes nothing",
+          (await get(vid)).validation_state == holding.AWAITING
+          and (await asked(vid)).status == "pending")
+
+    key = call("/api/auth/keys?name=decider", "POST", token=admin)[1]["key"]
+    url = f"/api/approvals/{a.id}/decide?project=VAL"
+    check("an API key cannot approve a script",
+          call(url, "POST", {"decision": "approve"}, token=key)[0] == 403)
+    check("nor an agent", call(url, "POST", {"decision": "approve"}, token=admin,
+                               headers={"X-Oddjob-Origin": "agent"})[0] == 403)
+    r = call("/api/approvals/bulk", "POST",
+             {"ids": [a.id], "decision": "approve"}, token=key)[1]
+    check("nor in bulk", r["decided"] == 0, r)
+    sha = pocscript.sha256(a.command)
+    check("nor through the proof's editor",
+          call(f"/api/pocs/{v.validation_poc_id}/approve?project=VAL", "POST",
+               {"sha256": sha}, token=key)[0] == 403)
+
+    async with SessionLocal() as s_:
+        poc = await s_.get(Poc, v.validation_poc_id, execution_options=holding.SEE)
+        poc.template = WRITES + "curl -s -X PUT \"$POC_URL\"\n"
+        await s_.commit()
+    s, body = call(url, "POST", {"decision": "approve"}, token=admin)
+    check("a script edited since it was shown is not approved", s == 409, (s, body))
+    async with SessionLocal() as s_:
+        poc = await s_.get(Poc, v.validation_poc_id, execution_options=holding.SEE)
+        poc.template = WRITES
+        await s_.commit()
+    s, body = call(url, "POST", {"decision": "approve"}, token=admin)
+    v = await get(vid)
+    check("a signed-in person approves and it is queued",
+          s == 200 and v.validation_state == holding.VALIDATING
+          and v.validation_task_id, (s, body, v.validation_state))
+    async with SessionLocal() as s_:
+        args = json.loads((await s_.get(AgentTask, v.validation_task_id)).args)
+    check("as a person's script, not an unattended one",
+          args["unattended"] is False, args)
+    await finish(vid, 0, "it did")
+    await step()
+    check("and its result publishes the finding",
+          (await get(vid)).validation_state == holding.VALIDATED)
+
+    vid, a = await held_one("Declined")
+    call(f"/api/approvals/{a.id}/decide?project=VAL", "POST",
+         {"decision": "deny"}, token=admin)
+    v = await get(vid)
+    check("declining publishes it as could not validate",
+          v.validation_state == holding.COULD_NOT and "declined" in v.validation_reason,
+          (v.validation_state, v.validation_reason))
+
+    vid, a = await held_one("Nobody decided")
+    await step(datetime.now(UTC) + timedelta(days=6))
+    check("it is still waiting on day six",
+          (await get(vid)).validation_state == holding.AWAITING)
+    await step(datetime.now(UTC) + timedelta(days=8))
+    v, a = await get(vid), await asked(vid)
+    check("after the limit it publishes as needing approval",
+          v.validation_state == holding.COULD_NOT
+          and "needs approval" in v.validation_reason and a.status == "denied"
+          and a.decided_by == "system",
+          (v.validation_state, v.validation_reason, a.status))
+    check("and the late approval is refused",
+          call(f"/api/approvals/{a.id}/decide?project=VAL", "POST",
+               {"decision": "approve"}, token=admin)[0] == 409)
+
+    vid, a = await held_one("Published anyway")
+    call(f"/api/validation/findings/{vid}/publish?project=VAL", "POST",
+         token=admin)
+    check("publishing anyway withdraws the request",
+          (await asked(vid)).status == "denied")
+
+    # A proof for a PUBLISHED finding is also reachable from its editor.
+    async with SessionLocal() as s_:
+        t = (await s_.execute(select(Target).where(
+            Target.host == "app.acme.example"))).scalar_one()
+        poc = Poc(target_id=t.id, title="for a published finding",
+                  language="bash", template=WRITES,
+                  target_url="http://app.acme.example")
+        s_.add(poc)
+        await s_.flush()
+        row = await pocapproval.hold(s_, poc, t.project_id, t.host, "t",
+                                     "it sends a DELETE request")
+        await s_.commit()
+        pid, aid = poc.id, row.id
+    call(f"/api/pocs/{pid}/approve?project=VAL", "POST",
+         {"sha256": pocscript.sha256(WRITES)}, token=admin)
+    async with SessionLocal() as s_:
+        check("approving in the proof's editor answers it",
+              (await s_.get(Approval, aid)).status == "approved")
+        check("and queues the run", any(
+            json.loads(t.args).get("poc_id") == pid for t in (await s_.execute(
+                select(AgentTask).where(AgentTask.kind == "poc"))).scalars()))
+
+    print("\n--- every script needs approval ---")
+    ANSWERS["poc"] = SCRIPT
+    vid = await tool_finding("Ran unattended")
+    await step()
+    v = await get(vid)
+    async with SessionLocal() as s_:
+        task = await s_.get(AgentTask, v.validation_task_id)
+        check("read-only runs by itself by default",
+              v.validation_state == holding.VALIDATING
+              and await _script_refusal(s_, task) is None)
+    call("/api/settings", "PATCH", {"values": {"agent.poc_approval": "all"}},
+         token=admin)
+    async with SessionLocal() as s_:
+        task = await s_.get(AgentTask, v.validation_task_id)
+        why = await _script_refusal(s_, task)
+        check("a queued unattended run is refused once the site asks for all",
+              why and "approval" in why, why)
+    vid, a = await held_one("Even a read")
+    check("and a read-only script waits too",
+          (await get(vid)).validation_state == holding.AWAITING and a is not None
+          and "every script" in a.subject)
+    call("/api/settings", "PATCH",
+         {"values": {"agent.poc_approval": "read_only"}}, token=admin)
 
 
 async def ordinary(vid):

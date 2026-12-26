@@ -25,6 +25,21 @@ Reply with the script and nothing else: no prose, no markdown fences. The
 first line is `#!/usr/bin/env bash` or `#!/usr/bin/env python3`. Python has
 the standard library and `requests`. Bash has curl, dig, nmap and coreutils.
 
+Only a script that can be seen to just read runs by itself; any other waits
+for a person. So write it to be read-only and plain whenever the finding can
+be checked that way:
+  - HTTP with GET, HEAD or OPTIONS only, written literally (no request body,
+    no method built from a variable)
+  - in bash: curl (quoted "$POC_URL..." as the URL), dig, nmap without
+    scripts, openssl s_client with </dev/null, grep, sed and simple `if`/`for`;
+    no eval, functions, while loops, heredocs or files outside the directory
+  - in Python: urllib.request, http.client, requests.get, ssl, socket to
+    read a banner; no subprocess, eval, open or writing anything
+  - at most 20 requests, all to the finding's own port
+If the finding can only be checked by sending something that could change
+data, still write the narrowest script that does it, without destroying
+anything; a person will read it before it runs.
+
 The target is in the environment: POC_URL (and POC_TARGET), POC_HOST, and
 POC_PORT when a port is known. Do not hard-code it.
 

@@ -41,7 +41,10 @@ VALIDATING = "validating"
 #: Positively disproved. Kept, hidden, so a re-scan neither recreates it
 #: nor spends another validation on it. This is the suppression record.
 FALSE_POSITIVE = "false_positive"
-HIDDEN = (CANDIDATE, VALIDATING, FALSE_POSITIVE)
+#: A proof is written and a person has to approve it before it runs
+#: (app/pocapproval.py).
+AWAITING = "awaiting_approval"
+HIDDEN = (CANDIDATE, VALIDATING, AWAITING, FALSE_POSITIVE)
 
 #: Published states. NULL is a finding a person entered, or one that
 #: predates validation.
@@ -228,6 +231,38 @@ def _only_published(state) -> None:
                       Vuln.validation_state.not_in(HIDDEN)),
             include_aliases=True),
         with_loader_criteria(Poc, Poc.held.is_(False), include_aliases=True))
+
+
+def published_only(session, stmt) -> list:
+    """The same filter as WHERE clauses, for a query made of bare tables.
+
+    `_only_published` attaches to the ORM entities a statement selects. A
+    count over `get_final_froms()` selects none, so it would count rows
+    whose list does not show them.
+    """
+    from sqlalchemy.sql.selectable import Join
+
+    from .models import Poc, Vuln
+    if session.info.get(INCLUDE) or stmt.get_execution_options().get(INCLUDE):
+        return []
+    # Joins only. A table inside a joined subquery is not in the outer FROM,
+    # and naming it here would cross join the count with it.
+    tables, todo = set(), list(stmt.get_final_froms())
+    while todo:
+        f = todo.pop()
+        if isinstance(f, Join):
+            todo += [f.left, f.right]
+        else:
+            tables.add(f)
+    out = []
+    if Vuln.__table__ in tables:
+        c = Vuln.__table__.c.validation_state
+        out.append(or_(c.is_(None), c.not_in(HIDDEN)))
+    # Only when proofs are what is being counted: beside findings they are
+    # an outer join, where a filter would drop every finding with no proof.
+    elif Poc.__table__ in tables:
+        out.append(Poc.__table__.c.held.is_(False))
+    return out
 
 
 def install() -> None:

@@ -72,11 +72,6 @@ The image contains the scanners. [`docker-compose.yml`](docker-compose.yml) in
 this directory does much the same with Compose, without `SETUID` and `SETGID`.
 To build the image yourself, run `docker build -t ghost-agent .` here.
 
-**Proof scripts** need the same `SETUID`/`SETGID` (each runs as its own
-throwaway uid) and `NET_ADMIN` (an unattended one is confined to its target by
-iptables). Without them the Ghost does not report `script_sandbox`, and
-findings are published without validation.
-
 ### Binary
 
 The deploy dialog also offers a binary for Linux, macOS and Windows. Check the

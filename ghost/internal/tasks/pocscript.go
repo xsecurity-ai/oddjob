@@ -38,7 +38,8 @@ import (
 //   - The sandbox (pocsandbox_unix.go): a throwaway unprivileged uid,
 //     a clean environment, a fresh directory, wall-clock, output and
 //     resource limits, everything it started killed afterwards, and for
-//     an unattended script no network but the target and DNS.
+//     an unattended script the finding's host and port only, with caps and
+//     method guards (pocguard.go).
 
 // interpreter is the program for each language. A variable so a test
 // can point it somewhere that does not exist.
@@ -75,6 +76,9 @@ func lookInterpreter(name string) (string, error) {
 }
 
 const scriptOutputLimit = 64 * 1024
+
+// unattendedTimeout is the longest a script nobody read may run.
+const unattendedTimeout = 60 * time.Second
 
 func scriptJSON(target, lang string, code int, why, output string) string {
 	return recon.JSON(map[string]any{
@@ -147,7 +151,7 @@ func runScriptPoc(ctx context.Context, args map[string]any, lang string) Result 
 	}
 	host, port := hostPort(target, args)
 
-	box, err := newSandbox(ctx, host, unattended)
+	box, err := newSandbox(ctx, host, port, unattended)
 	if err != nil {
 		return unknown("the sandbox could not be set up, so nothing was run: "+
 			err.Error(), "no sandbox")
@@ -166,16 +170,27 @@ func runScriptPoc(ctx context.Context, args map[string]any, lang string) Result 
 	defer box.discard(dir)
 
 	limit := timeout(args, PocTimeout)
+	wrapper, searchPath := pyWrapper, scriptPath
+	if unattended {
+		limit = min(limit, unattendedTimeout)
+		wrapper = pyGuard + pyWrapper
+		bin, err := box.guardScript(ctx, dir)
+		if err != nil {
+			return unknown("the script's guard could not be written, so nothing "+
+				"was run: "+err.Error(), "no guard")
+		}
+		searchPath = bin + ":" + scriptPath
+	}
 	rctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	argv := []string{path}
 	if lang == "python" {
-		argv = []string{"-I", "-B", "-c", pyWrapper, path}
+		argv = []string{"-I", "-B", "-c", wrapper, path}
 	}
 	cmd := box.command(rctx, limit, prog, argv)
 	cmd.Dir = scratch
 	env := []string{
-		"PATH=" + scriptPath,
+		"PATH=" + searchPath,
 		"HOME=" + scratch, "TMPDIR=" + scratch,
 		"POC_TARGET=" + target, "POC_URL=" + target,
 		"POC_HOST=" + host, "POC_PORT=" + port,
@@ -197,7 +212,11 @@ func runScriptPoc(ctx context.Context, args map[string]any, lang string) Result 
 	code := PocUnknown
 	why := ""
 	var exitErr *exec.ExitError
-	switch {
+	switch stopped := box.blocked(); {
+	case stopped != "":
+		// Whatever it went on to exit with: it tried something a read-only
+		// run may not, so it has not tested anything.
+		why = "blocked while running: " + stopped + ". A person has to approve this script"
 	case errors.Is(rctx.Err(), context.DeadlineExceeded):
 		why = fmt.Sprintf("the script ran past %s and was stopped", limit)
 	case runErr == nil:

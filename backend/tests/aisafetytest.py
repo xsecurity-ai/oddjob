@@ -668,7 +668,9 @@ async def guessing():
     check("one that names a guessing tool or list is not approved by itself",
           all(map(loginguess.in_script, (
               "hydra -l admin -P x ssh://$POC_HOST", "onesixtyone $POC_HOST",
-              "open('/usr/share/wordlists/rockyou.txt')")))
+              "open('/usr/share/wordlists/rockyou.txt')",
+              "curl -s -u admin:admin $POC_URL", "requests.get(u, auth=('a', 'b'))",
+              "h = {'Authorization': 'Basic ' + x}")))
           and not loginguess.in_script("curl -s $POC_URL | grep -q hydrated"))
     from app.agent import missionctx as ctx
     check("a session's nuclei runs leave the same templates out",

@@ -142,80 +142,6 @@ takes every session's and task's turns.
 `/sessions?agenticSession=ID` open a session; `/projects/CODE/aitasks?aitask=ID`
 a task.
 
-## Proofs, validation and AI triage
-
-### A proof is a script
-
-Bash or Python. Exit 0 is reproduced, 1 is not reproduced, anything else is
-could not test. The target is in `POC_URL` / `POC_TARGET`, `POC_HOST` and
-`POC_PORT`; a stored credential, when used, in `POC_SECRET`. nuclei templates
-written as proofs before this are kept, marked legacy, and never run; asking
-for a proof again writes a script. nuclei *scanning* is unchanged.
-
-A script runs only while its text is approved, either by a person or by the
-validator for a script the server's own model wrote that carries no
-credential. Site Config → Agent → *A person approves every proof script before
-it runs* turns the second off.
-
-### Validated before publishing
-
-When a model is configured **and** an online Ghost of the project reports
-`script_sandbox`, a finding from a scanner, import job, feed, or model
-(in-product or over MCP) is held: it is not in any findings list, count,
-export or Slack message. A finding a person files or imports is not held.
-
-| what happened | outcome |
-|---|---|
-| the proof reproduced it | published, `validated`, with the proof and output |
-| the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | medium and below: not published; kept as a false positive with reason and evidence. Critical and high: published, `could_not_validate`, for a person to decide |
-| anything else: unreachable, error, timeout, refusal, out of scope, no capable Ghost for 15 minutes, 24 hours queued | published, `could_not_validate`, with the reason |
-| no model or no capable Ghost when it arrived | published, `not_validated` |
-
-A secret finding is never sent to the model. Its allow-listed validator
-decides: accepted is `validated`; rejected, unknown or no validator is
-`could_not_validate` (a revoked key was still found where it says).
-
-A false positive is remembered, so a re-scan does not file it again or spend
-another validation on it. Vulns → *Validation* lists what is waiting and what
-was disproved, and has *Publish anyway*, which needs a signed-in person: API
-keys and agents are refused. Work is paced, worst severity first, within the
-model token budget. Findings that already existed are not touched.
-
-A caller using an API key directly over HTTP counts as a person unless it
-sends `X-Oddjob-Origin: agent`, which the MCP server always does.
-
-`ODDJOB_VALIDATION_WORKER=0` stops the worker; `ODDJOB_FINDING_VALIDATION=0`
-turns holding off.
-
-### AI triage
-
-*Standing orders → AI triage* (`auto_triage`, **on** by default, inert without
-a model). Each new or newly published finding gets a verdict with a reason,
-from any source including hand-filed. `true_positive` needs a reproducing
-proof or a quote found in the recorded evidence; `false_positive` needs a
-proof that positively disproved it (for critical and high, one a person approved);
-anything else is `needs_investigating`. It never changes a person's or the validator's verdict and never deletes.
-Findings that existed already are queued only by *Triage untriaged*
-(`POST /api/validation/triage`). Credential findings are left to the secret
-validators. `ODDJOB_AI_TRIAGE=0` stops the worker.
-
-### What the sandbox does and does not do
-
-In the Ghost image a script runs as a uid of its own (61000-61063) with a
-clean environment, a fresh directory, limits on time, output, processes, file
-size, open files and memory; everything it started and every file it left in
-`/tmp`, `/var/tmp` and `/dev/shm` is removed. An unattended script also has an
-iptables cage: the target's addresses and DNS only, with link-local and
-loopback targets refused. It needs `NET_ADMIN`, `SETUID` and `SETGID`; a Ghost
-without them does not report `script_sandbox` and gets no unattended script.
-
-It does **not** give the script its own filesystem or process namespace (it
-can read world-readable files and other processes' command lines), has no
-seccomp filter, cannot stop data leaving inside DNS queries, and cannot stop a
-script sending a destructive request *to the target* (the model is only told
-not to). A person-approved script is not caged. Windows Ghosts run approved
-scripts only, unconfined.
-
 ## What hostile content can and cannot do
 
 The agent reads text its targets wrote: pages, headers, banners, certificates, file
@@ -256,7 +182,9 @@ session or MCP (`X-Oddjob-Origin: agent`):
 - **Replays:** 3 different logins to one form and 6 to one host in 24 hours, counting
   form, JSON, GraphQL, XML, multipart, query and Basic logins, each one in a list,
   and those a person sent. Repeating one already sent is allowed.
-- **Proof scripts** that name a guessing tool or word list wait for a person.
+- **Proof scripts** that name a guessing tool or word list, or sign in with a Basic
+  login, wait for a person, like every one that does more than read
+  ([proof approval](reference.md#a-proof-is-a-script)).
 
 ### It depends on the model, or on you
 
@@ -266,9 +194,9 @@ session or MCP (`X-Oddjob-Origin: agent`):
 - **An API key without the MCP server** counts as a person.
 - **A single guess**, or a few under the limit, looks like any login. The limits are
   for each host, and only for logins in a form Oddjob recognizes.
-- **Inside a script** Oddjob does not follow the code. A loop over passwords is seen
-  only by the person who reads it, and the validator's own scripts have no reader
-  unless *A person approves every proof script before it runs* is on.
+- **Inside a script** guessing is recognized by a few signs only. A `GET` that carries
+  a login in its URL can still pass as reading. *Every script needs approval* closes
+  that.
 - **nmap's curated set** makes one empty-password try each on MySQL and SQL Server,
   and its SNMP scripts use the community `public`, also when a chat or MCP client
   asks for a version scan. Missions and sessions cannot queue nmap. Use

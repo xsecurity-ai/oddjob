@@ -316,6 +316,13 @@ async def replay_refusal(session: AsyncSession, project_id: int, host: str,
     return None
 
 
+_SCRIPT_LOGIN = re.compile(
+    r"(?i)authorization[\"']?\s*[:,\]=]+\s*[bf]?[\"']*\s*basic|basicauth|\bauth\s*=\s*\("
+    r"|\bcurl\b[^\n]*\s(?:-[a-z]*u|--user|--digest|--ntlm)\b")
+
+
 def in_script(script: str) -> bool:
-    """Whether a proof script names a guessing tool or a password list."""
-    return _TOOLS.search(script or "") is not None
+    """Whether a proof script names a guessing tool or a password list, or
+    signs in with a login of its own."""
+    return (_TOOLS.search(script or "") is not None
+            or _SCRIPT_LOGIN.search(script or "") is not None)

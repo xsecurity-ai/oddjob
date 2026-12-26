@@ -17,9 +17,12 @@ the text, and a reachability check first, so a host that is down reads
 
 * a person, through `POST /api/pocs/{id}/approve`;
 * the validator (`auto_approve`), for a script the SERVER asked its own
-  model to write. Never one that carries a credential, and never one a
-  caller sent over the API or MCP. The Ghost runs these caged: no network
-  except the target and DNS.
+  model to write and `app/pocsafety.py` can see only reads. Never one that
+  carries a credential, and never one a caller sent over the API or MCP. The
+  Ghost runs these caged: the finding's host and port only.
+
+Everything else the model writes waits in Waiting Approvals
+(`app/pocapproval.py`).
 
 `nuclei` is LEGACY. Templates written before this are kept as evidence and
 are never run; ask for a new proof and it is written as a script.
@@ -29,6 +32,8 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import UTC, datetime
+
+from . import pocsafety
 
 SCRIPT_LANGUAGES = ("python", "bash")
 LEGACY = "nuclei"
@@ -123,6 +128,9 @@ def auto_approve(poc) -> None:
     if poc.needs_secret:
         raise ScriptRejected("a script that carries a credential is only run "
                              "once a person has read it")
+    why = pocsafety.why_not(poc.language, poc.template or "")
+    if why:
+        raise ScriptRejected(f"a person has to approve this script: {why}")
     poc.approved_sha256 = sha256(poc.template)
     poc.approved_by_id = None
     poc.approved_at = datetime.now(UTC)

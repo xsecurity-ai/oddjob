@@ -36,6 +36,7 @@ can deliver thousands.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -44,13 +45,14 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import holding, lineage, pocscript, roe, secretdetector, secretvalidate, slack
+from .. import holding, lineage, pocapproval, pocscript, roe, secretdetector, secretvalidate, slack
 from ..db import SessionLocal
 from ..events import broker
 from ..hosts import url_args
 from ..models import (
     SEVERITIES,
     AgentTask,
+    Approval,
     FindingSecret,
     Poc,
     Project,
@@ -95,6 +97,9 @@ async def publish(session: AsyncSession, v: Vuln, state: str,
                   reason: str | None = None, evidence: str | None = None,
                   actor: str = "validator") -> None:
     """Make a held finding a vulnerability entry. Caller commits."""
+    if v.validation_state == holding.AWAITING:
+        await pocapproval.close(session, v.validation_poc_id,
+                                "the finding was published without it")
     v.validation_state = state
     v.validation_reason = reason[:4000] if reason else None
     if evidence:
@@ -261,8 +266,11 @@ async def _judge(pid: int, vid: int) -> str:
         await add_call(session, call)
         v = await session.get(Vuln, vid, execution_options=holding.SEE)
         if v is not None and v.validation_state == holding.VALIDATING:
-            if false and v.severity in ANNOUNCE_AT:
-                # The model wrote the script that says so, after reading
+            poc = await session.get(Poc, v.validation_poc_id or 0,
+                                    execution_options=holding.SEE)
+            unread = poc is None or poc.auto_approved
+            if false and unread and v.severity in ANNOUNCE_AT:
+                # Nobody has read it. The model wrote the script that says so, after reading
                 # text the target controls. Enough to doubt a finding, not
                 # to hide one of these from everybody.
                 await out.publish(
@@ -356,10 +364,9 @@ async def _build_and_run(pid: int, vid: int) -> str:
         else:
             poc, task = await _store(session, b, language, script, held=True)
             if task is None:
-                await out.publish(
-                    session, v, holding.COULD_NOT,
-                    "a proof was written and is waiting for a person to "
-                    "approve it before it runs")
+                v.validation_state = holding.AWAITING
+                v.validation_reason = poc.verdict
+                v.validation_poc_id = poc.id
             else:
                 v.validation_state = holding.VALIDATING
                 v.validation_task_id = task.id
@@ -394,7 +401,11 @@ async def _settle_runs(session: AsyncSession, pid: int, ghost: bool,
             continue
         if task.status != "done":
             age = now - (_aware(task.created_at) or now)
-            if age > RUN_TIMEOUT or (not ghost and age > GHOST_GRACE):
+            # A script a person approved runs on any Ghost, so only an
+            # unattended one needs a Ghost that can cage it.
+            stuck = (not ghost and age > GHOST_GRACE
+                     and '"unattended": true' in (task.args or ""))
+            if age > RUN_TIMEOUT or stuck:
                 if task.status == "queued":
                     task.status = "cancelled"
                     task.finished_at = now
@@ -439,6 +450,7 @@ async def project_cycle(pid: int, now: datetime | None = None) -> dict:
         model = await session.run_sync(holding.model_ready, project)
         ghost = (await session.execute(holding.ghost_query(pid))).first() is not None
         flying, judge = await _settle_runs(session, pid, ghost, out, now)
+        await pocapproval.expire(session, pid, out, now)
 
         mine = (select(Vuln).join(Target, Target.id == Vuln.target_id)
                 .where(Target.project_id == pid,  # holder only
@@ -517,9 +529,15 @@ async def _projects() -> list[int]:
             select(Target.project_id).distinct()
             .join(Vuln, Vuln.target_id == Target.id)
             .where(Vuln.validation_state.in_((holding.CANDIDATE,
-                                              holding.VALIDATING)))
+                                              holding.VALIDATING,
+                                              holding.AWAITING)))
             .execution_options(**holding.SEE))).scalars().all()
-    return [int(p) for p in rows]
+        # A proof for an already published finding waits and expires too.
+        asked = (await session.execute(
+            select(Approval.project_id).distinct().where(
+                Approval.tool_name == pocapproval.TOOL,
+                Approval.status == "pending"))).scalars().all()
+    return sorted({int(p) for p in [*rows, *asked] if p is not None})
 
 
 class Worker:
@@ -562,6 +580,12 @@ class Worker:
             return
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.task
 
 
 worker = Worker()

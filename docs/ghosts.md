@@ -140,11 +140,18 @@ give a container the machine's real network, so run Ghosts on Linux.
 |---|---|
 | `NET_RAW`, `NET_ADMIN` | SYN scans, OS detection, masscan |
 | `NET_BIND_SERVICE` | Callback listeners on low ports |
-| `SETUID`, `SETGID` | The jailed terminal, which drops to an unprivileged user |
+| `SETUID`, `SETGID` | The jailed terminal, which drops to an unprivileged user; proof scripts, which each run as a throwaway user |
 
 Without raw sockets, nmap falls back to a connect scan without OS detection, and
 the Ghost is not offered masscan. `ghost check` tells you what a host has. On
 Windows, raw sockets need Npcap.
+
+Proof scripts also need `NET_ADMIN` and a writable `/etc/hosts`: a read-only
+script that runs without approval is confined by iptables to the finding's host
+and port, with capped connections and bytes and no DNS. A Ghost without these
+does not report `script_sandbox`, and findings are published without
+validation. See [what the sandbox does and does
+not do](reference.md#what-the-sandbox-does-and-does-not-do).
 
 ### Which address is which
 

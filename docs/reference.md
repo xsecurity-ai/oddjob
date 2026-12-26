@@ -269,3 +269,109 @@ Set any of these to `0` to stop that loop in one process:
 - Oddjob runs as one process. It does not scale to several replicas.
 - There is no login rate limit. Put a proxy in front: see
   [Full setup](setup.md#3-add-tls-and-the-proxy).
+
+## Proofs, validation and AI triage
+
+### A proof is a script
+
+Bash or Python. Exit 0 is reproduced, 1 is not reproduced, anything else is
+could not test. The target is in `POC_URL` / `POC_TARGET`, `POC_HOST` and
+`POC_PORT`; a stored credential, when used, in `POC_SECRET`. nuclei templates
+written as proofs before this are kept, marked legacy, and never run; asking
+for a proof again writes a script. nuclei *scanning* is unchanged.
+
+A script runs only while its text is approved. Site Config → Agent → *Proof
+scripts: what runs without approval* (`agent.poc_approval`):
+
+- **Read-only runs automatically, anything else needs approval** (default,
+  `read_only`). The server reads the script before queueing it
+  (`app/pocsafety.py`) and runs it unattended only when everything it does is
+  recognised as reading: `GET`/`HEAD`/`OPTIONS`, TLS handshakes, banner reads.
+  Any `POST` (whatever the body), other methods, request bodies, raw sockets
+  with an unclear payload, anything that writes to a share, database or queue,
+  `eval`, `subprocess`, values it cannot follow and code it cannot parse are
+  held.
+- **Every script needs approval** (`all`).
+
+There is no "everything automatically". Scripts that carry a credential, and
+scripts written over the API or MCP, always need a person.
+
+The static check is a safety net, not a guarantee: a script can be written to
+look like a read and not be one, and a `GET` can change data on a badly built
+service.
+
+A held script appears in **Waiting Approvals** with its text and the reason.
+Only a signed-in person with the `user` role can approve it; API keys and
+agents cannot, and *agentic auto approve* and turbo do not cover it. Approving
+runs it on a Ghost as a person's script. Declining, or no answer within
+`agent.poc_approval_days` (7), publishes the finding as `could_not_validate`
+("needs approval").
+
+### Validated before publishing
+
+When a model is configured **and** an online Ghost of the project reports
+`script_sandbox`, a finding from a scanner, import job, feed, or model
+(in-product or over MCP) is held: it is not in any findings list, count,
+export or Slack message. A finding a person files or imports is not held.
+
+| what happened | outcome |
+|---|---|
+| the proof needs a person's approval | held, shown as *waiting for approval* |
+| the proof reproduced it | published, `validated`, with the proof and output |
+| the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | not published; kept as a false positive with reason and evidence. A critical or high finding is published instead, `could_not_validate`, unless a person approved the script |
+| anything else: unreachable, error, timeout, refusal, out of scope, no capable Ghost for 15 minutes, 24 hours queued | published, `could_not_validate`, with the reason |
+| no model or no capable Ghost when it arrived | published, `not_validated` |
+
+A secret finding is never sent to the model. Its allow-listed validator
+decides: accepted is `validated`; rejected, unknown or no validator is
+`could_not_validate` (a revoked key was still found where it says).
+
+A false positive is remembered, so a re-scan does not file it again or spend
+another validation on it. Vulns → *Validation* lists what is waiting and what
+was disproved, and has *Publish anyway*, which needs a signed-in person: API
+keys and agents are refused. Work is paced, worst severity first, within the
+model token budget. Findings that already existed are not touched.
+
+A caller using an API key directly over HTTP counts as a person unless it
+sends `X-Oddjob-Origin: agent`, which the MCP server always does.
+
+`ODDJOB_VALIDATION_WORKER=0` stops the worker; `ODDJOB_FINDING_VALIDATION=0`
+turns holding off.
+
+### AI triage
+
+*Standing orders → AI triage* (`auto_triage`, **on** by default, inert without
+a model). Each new or newly published finding gets a verdict with a reason,
+from any source including hand-filed. `true_positive` needs a reproducing
+proof or a quote found in the recorded evidence; `false_positive` needs a
+proof that positively disproved it (for critical and high, one a person approved);
+anything else is `needs_investigating`. It never changes a person's or the validator's verdict and never deletes.
+Findings that existed already are queued only by *Triage untriaged*
+(`POST /api/validation/triage`). Credential findings are left to the secret
+validators. `ODDJOB_AI_TRIAGE=0` stops the worker.
+
+### What the sandbox does and does not do
+
+In the Ghost image a script runs as a uid of its own (61000-61063) with a
+clean environment, a fresh directory, limits on time, output, processes, file
+size, open files and memory; everything it started and every file it left in
+`/tmp`, `/var/tmp` and `/dev/shm` is removed. An unattended script also has:
+
+- an iptables cage: the finding's own host and port only; 5 new connections a
+  second (burst 10), 40 in all, 128 KiB sent; link-local and loopback targets
+  refused
+- no DNS: the Ghost resolves the name first and pins it in `/etc/hosts`
+- a 60 second deadline
+- guards in `curl` and Python's `http.client` that stop it at the first method
+  other than `GET`/`HEAD`/`OPTIONS`, or after 30 requests, and record the run
+  as "could not test"
+
+It needs `NET_ADMIN`, `SETUID`, `SETGID` and a writable `/etc/hosts`; a Ghost
+without them does not report `script_sandbox` and gets no unattended script.
+
+It does **not** give the script its own filesystem or process namespace (it
+can read world-readable files and other processes' command lines) and has no
+seccomp filter. The method guards live in the client libraries: a program
+that builds a request on its own socket is held by the caps and by the
+server's reading of it, not by the guards. A person-approved script is not
+caged. Windows Ghosts run approved scripts only, unconfined.

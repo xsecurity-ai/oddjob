@@ -650,7 +650,7 @@ async def edit_poc(project: str, poc_id: int, vuln_id: int | None = None,
 
 
 @tool(title="Run proof",
-      summary="Runs an approved proof script on a Ghost.",
+      summary="Runs an approved proof script from a Ghost.",
       writes=True, agent_equivalent=None)
 async def run_poc(project: str, poc_id: int, url: str | None = None) -> Any:
     """Run a recorded script proof on a Ghost.
@@ -669,8 +669,8 @@ async def run_poc(project: str, poc_id: int, url: str | None = None) -> Any:
                       json={"url": url} if url else {})
 
 
-@tool(title="Show finding validation",
-      summary="Lists findings being validated or disproved before publishing.",
+@tool(title="Check validation",
+      summary="Shows findings awaiting proof and ones disproved.",
       agent_equivalent=None)
 async def validation_status(project: str, state: str = "candidate",
                             limit: int = 100) -> Any:

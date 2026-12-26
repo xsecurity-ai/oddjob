@@ -504,6 +504,9 @@ export interface ValidationStatus {
   worker: string | null
   triage_worker: string | null
   triage_queued: number
+  /** Which proof scripts run by themselves. */
+  approval_mode: 'read_only' | 'all'
+  approval_days: number
   total: number
   items: HeldFinding[]
 }
@@ -1116,6 +1119,9 @@ export interface SettingSpec {
    *  the password masked, so you can still see which database it is. */
   type: 'text' | 'number' | 'bool' | 'select' | 'secret' | 'dsn'
   options?: string[]; default?: unknown; help?: string
+  /** What a select shows for each option, when the value itself would not
+   *  explain the choice. */
+  option_labels?: Record<string, string>
   /** Which Test button governs this field; it cannot be saved untested. */
   gate?: 'smtp' | 'google' | 'postgres'
   /** Show this field only when every named setting has the given value.
@@ -1347,7 +1353,7 @@ export interface AgentSessionBrief {
 export interface WaitingApproval extends ApprovalRow {
   project_code: string
   /** An agentic session, a task (mission) or a chat thread. */
-  source: 'session' | 'mission' | 'chat'
+  source: 'session' | 'mission' | 'chat' | 'proof'
   source_id: number | null
   title: string | null
   can_decide: boolean

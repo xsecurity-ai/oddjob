@@ -490,7 +490,8 @@ export function VulnModal({ id, onClose, onHost }: {
               {data.validation_state && (
                 <Box sx={{ fontSize: 11.5, mb: 0.5, color:
                   data.validation_state === 'validated' ? neon.green : neon.muted }}>
-                  {data.validation_state.replaceAll('_', ' ')}
+                  {data.validation_state === 'awaiting_approval'
+                    ? 'waiting for approval' : data.validation_state.replaceAll('_', ' ')}
                   {data.validation_reason ? ` — ${data.validation_reason}` : ''}
                 </Box>
               )}

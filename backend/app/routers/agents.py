@@ -77,6 +77,7 @@ from .. import (
     lookuphistory,
     nmapscripts,
     nmaptimeout,
+    pocapproval,
     pocscript,
     portargs,
     proxyauth,
@@ -2204,6 +2205,13 @@ async def _script_refusal(session: AsyncSession, task: AgentTask) -> str | None:
             or pocscript.sha256(args.get("template")) != poc.approved_sha256):
         return ("this script is not the text a person approved on proof "
                 f"{poc.id}; approve it in the proof's editor and run it again")
+    if poc.auto_approved:
+        # Asked again at the claim: the setting may have changed since it
+        # was queued.
+        why = pocapproval.why_held(poc.language, poc.template, poc.needs_secret,
+                                   await pocapproval.mode(session))
+        if why:
+            return f"this script needs a person's approval: {why}"
     return None
 
 

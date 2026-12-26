@@ -33,7 +33,6 @@ the dispatcher already orders by it.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -41,7 +40,7 @@ from datetime import UTC, datetime
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import dossier, holding, loginguess, pocscript, proofselect
+from .. import dossier, holding, pocapproval, pocscript, proofselect
 from ..db import SessionLocal
 from ..events import broker
 from ..hosts import host_port, url_host
@@ -366,19 +365,14 @@ def _tls_hint(b: _Brief) -> str | None:
             "own TLS library cannot offer is exit 2, never a disproof.")
 
 
-async def requires_approval(session: AsyncSession) -> bool:
-    """The site setting that makes even the validator's scripts wait."""
-    from ..routers.settings import load_all
-    return bool((await load_all(session)).get("agent.poc_require_approval"))
-
-
 async def _store(session: AsyncSession, b: _Brief, language: str,
                  script: str, *, held: bool = False
                  ) -> tuple[Poc, AgentTask | None]:
     """Store a checked script and queue it -> (proof, task or None).
 
-    No task when the script has to be read by a person first: it carries a
-    credential, or the site requires it.
+    No task when a person has to approve it first: anything not clearly
+    read-only, or all of them if the site says so (app/pocapproval.py). It
+    then waits in Waiting Approvals, and `proof.verdict` says why.
     """
     # The credential's own asset, not the bare host: a secret found in a JS
     # bundle is not provable at `https://host/`. An authenticating proof
@@ -388,24 +382,20 @@ async def _store(session: AsyncSession, b: _Brief, language: str,
               title=f"Proof: {b.title}"[:500], status="unconfirmed",
               template=script, language=language, target_url=url,
               needs_secret=b.auth, held=held)
-    if (not b.auth and not loginguess.in_script(script)
-            and not await requires_approval(session)):
+    why = pocapproval.why_held(language, script, b.auth,
+                               await pocapproval.mode(session))
+    if why is None:
         pocscript.auto_approve(poc)
     session.add(poc)
     await session.flush()
-    if not pocscript.approved(poc):
-        poc.verdict = ("written, waiting for a person to read and approve it "
-                       "before it runs")
+    if why is not None:
+        poc.verdict = f"waiting for approval: {why}"[:4000]
+        await pocapproval.hold(session, poc, b.project_id, b.host, b.title, why)
+        await pocapproval.announce(b.project_code)
         return poc, None
-    # Unassigned, so the project's routing policy picks the agent. The
-    # credential is a FLAG here and never a value: task args are listed.
-    args = {"poc_id": poc.id, "url": url, "template": script,
-            "language": language, "unattended": True, "needs_secret": b.auth}
-    if b.port:
-        args["port"] = b.port
-    task = AgentTask(
-        agent_id=None, project_id=b.project_id, requested_by=None,
-        kind="poc", priority=PRIORITY, status="queued", args=json.dumps(args))
+    # The credential is a FLAG in the args and never a value: they are listed.
+    task = pocapproval.run_task(poc, b.project_id, b.port, unattended=True,
+                                priority=PRIORITY)
     session.add(task)
     await session.flush()
     return poc, task
