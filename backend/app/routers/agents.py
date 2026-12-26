@@ -5701,7 +5701,7 @@ async def unpin_task(task_id: int,
                        commit=True)
     await broker.publish("agents", action="task", project=pr.code)
     return {"ok": True, "id": t.id, "unpinned": True,
-            "note": await _nobody_can_run(session, pr.id, t.kind, None, args)
+            "note": await _nobody_can_run(session, pr.id, t.kind, None, _task_args(t))
                     or "any ghost on this project can take it now"}
 
 
