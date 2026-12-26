@@ -69,6 +69,7 @@ from .routers import (
     software,
     tags,
     targets,
+    taskbulk,
     templates,
     timeline,
     toolcatalog,
@@ -922,7 +923,9 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
               toolcatalog.router,
           campaign.router, bulk.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
-          rest.router, api_index.router, agents.router, enumerate_routes.router,
+          rest.router, api_index.router,
+          # Before `agents`, whose `/tasks/{task_id}` would take "failures".
+          taskbulk.router, agents.router, enumerate_routes.router,
           approvals.router, missions.router, sessions.router,
           browser_sessions.router,
           c2.router,

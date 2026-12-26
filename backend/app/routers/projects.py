@@ -7,7 +7,7 @@ import re
 import unicodedata
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +39,7 @@ from ..schemas import (
     CategoryOut,
     ContactIn,
     ContactOut,
+    ContactPatch,
     LlmProfilesSet,
     Page,
     ProjectCreated,
@@ -49,7 +50,12 @@ from ..schemas import (
 )
 from ..scope import classify_country, classify_many
 from ..scopegate import index_for
-from ..security import get_current_user, require_project, visible_project_ids
+from ..security import (
+    get_current_user,
+    require_person,
+    require_project,
+    visible_project_ids,
+)
 from ..slack import channel_for, normalise_channel
 from ..targetshare import in_project, leave, membership
 from ..timeline import record as timeline_record
@@ -1212,6 +1218,21 @@ async def add_contact(project: str, body: ContactIn,
     return ContactOut.model_validate(c)
 
 
+@router.patch("/{project}/contacts/{contact_id}", response_model=ContactOut)
+async def edit_contact(project: str, contact_id: int, body: ContactPatch,
+                       pr: Project = Depends(require_project("admin")),
+                       session: AsyncSession = Depends(get_session)):
+    c = await session.get(ProjectContact, contact_id)
+    if c is None or c.project_id != pr.id:
+        raise HTTPException(404, f"no contact {contact_id} on {pr.code}")
+    for k, v in body.model_dump(exclude_unset=True).items():
+        if v is None and k in ("name", "primary_contact"):
+            continue
+        setattr(c, k, v)
+    await session.commit()
+    return ContactOut.model_validate(c)
+
+
 @router.delete("/{project}/contacts/{contact_id}", status_code=204)
 async def delete_contact(project: str, contact_id: int,
                          pr: Project = Depends(require_project("admin")),
@@ -1228,7 +1249,7 @@ async def delete_contact(project: str, contact_id: int,
 _STANDING_ORDER_FIELDS = (
     "auto_amass", "auto_resolve_ips", "auto_reverse_dns", "auto_vhost",
     "auto_httpx", "kitchen_sink", "auto_nmap", "auto_web", "auto_nuclei",
-    "agentic_testing", "agentic_auto_approve",
+    "agentic_testing", "agentic_auto_approve", "agentic_auto_edit",
     "auto_params", "auto_graphql", "auto_shares", "auto_xss", "auto_jwt")
 
 
@@ -1240,7 +1261,7 @@ def _order_on(field: str, value: object) -> bool:
 
 
 @router.patch("/{project}", response_model=ProjectOut)
-async def update_project(project: str, body: ProjectUpdate,
+async def update_project(project: str, body: ProjectUpdate, request: Request,
                          pr: Project = Depends(require_project("admin")),
                          user: User = Depends(get_current_user),
                          session: AsyncSession = Depends(get_session)):
@@ -1265,6 +1286,15 @@ async def update_project(project: str, body: ProjectUpdate,
     # Standing-order states before this edit, so a real off->on flip can
     # be told from a form that merely re-saved an already-on policy.
     # Captured before the setattr loop overwrites them.
+    if data.get("agentic_auto_approve") is False:
+        # Switching approval back on later must not bring this back with it.
+        data["agentic_auto_edit"] = False
+    if data.get("agentic_auto_edit") and not (
+            data.get("agentic_auto_approve") or pr.agentic_auto_approve):
+        raise HTTPException(422, "turn on auto-approve for agentic testing first")
+    if data.get("agentic_auto_approve") or data.get("agentic_auto_edit"):
+        # It releases a model's calls without asking, so no model sets it.
+        await require_person(request, user)
     orders_before = {f: _order_on(f, getattr(pr, f, None))
                      for f in _STANDING_ORDER_FIELDS}
     # A moved destination has not been seen yet, so nobody is asked about it.
@@ -1299,7 +1329,7 @@ async def update_project(project: str, body: ProjectUpdate,
         # and an authorisation is changed by saying which way.
         if k in ("validate_secrets", "nmap_aggressive",
                  "autonomy_fire_probes", "auto_version_confirm",
-                 "agentic_testing", "agentic_auto_approve", "auto_params",
+                 "agentic_testing", "agentic_auto_approve", "agentic_auto_edit", "auto_params",
                  "auto_graphql", "auto_shares", "auto_xss",
                  "auto_jwt") and v is None:
             continue
@@ -1320,6 +1350,13 @@ async def update_project(project: str, body: ProjectUpdate,
                     detail=f"{label} switched {'on' if on else 'off'}")
             elif on:
                 setattr(pr, by, user.id)   # re-affirmed by somebody current
+    if data.get("agentic_auto_edit"):
+        pr.agentic_auto_by_id = user.id      # what it releases is theirs now
+    if "agentic_auto_edit" in data and pr.agentic_auto_edit != orders_before["agentic_auto_edit"]:
+        await audit.record(
+            session, "ui", "project.agentic_auto_edit", user=user, project_code=pr.code,
+            detail="agentic sessions editing and deleting records switched "
+                   + ("on" if pr.agentic_auto_edit else "off"))
     if data.get("agentic_testing") is False:
         from ..agent import sessions
         await sessions.stop_project(

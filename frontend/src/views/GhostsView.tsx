@@ -2423,7 +2423,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       {tab !== 'fleet' ? null : (
       <>
       <Routing project={project} routing={routing} />
-      <AutoscalingPanel project={project} effective={effective} />
+      <AutoscalingPanel project={project} />
       <Box sx={{ flex: 1, minHeight: 320,
                  display: 'flex', flexDirection: 'column' }}>
       <DataTable

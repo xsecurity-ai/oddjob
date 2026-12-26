@@ -4701,6 +4701,9 @@ class TaskRow(BaseModel):
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    #: When anything about it last changed. `attempts` goes back to 0 on a
+    #: restart by hand, so this is what shows a task moved on since a list.
+    updated_at: datetime | None = None
     #: Why it failed, or why it went back in the queue. The one column
     #: that is empty on a task that behaved.
     notes: str | None = None
@@ -4933,6 +4936,7 @@ async def _task_rows(session: AsyncSession, user: User, pr: Project,
             attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
             created_at=t.created_at, started_at=t.started_at,
             finished_at=t.finished_at,
+            updated_at=t.updated_at,
             notes=(browserkinds.task_note(t.status, t.error)
                    if t.kind == browserkinds.REPLAY else t.error),
             sensitive=redact.sensitive(t.kind, t.args),
@@ -5200,6 +5204,7 @@ async def task_detail(task_id: int,
         attempts=t.attempts or 0, oom_kills=t.oom_kills or 0,
         created_at=t.created_at, started_at=t.started_at,
         finished_at=t.finished_at,
+        updated_at=t.updated_at,
         notes=(browserkinds.task_note(t.status, t.error)
                if t.kind == browserkinds.REPLAY else t.error),
         requested_by=requested_by,

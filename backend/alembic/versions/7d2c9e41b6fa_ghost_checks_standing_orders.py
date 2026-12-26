@@ -4,14 +4,14 @@ Five switches on a project, all off, so nothing starts on an upgrade; how
 far the sweep behind them has read; and the table it writes.
 
 Revision ID: 7d2c9e41b6fa
-Revises: d946bb31294f
+Revises: b21f21e08e03
 """
 import sqlalchemy as sa
 
 from alembic import op
 
 revision = "7d2c9e41b6fa"
-down_revision = "d946bb31294f"
+down_revision = "b21f21e08e03"
 branch_labels = None
 depends_on = None
 

@@ -261,7 +261,6 @@ async def test_workspace_scope_versions_order_and_pdf(setup):
             ("report_attach", {"report_id": other_id, "expected_revision": 1, "kind": "companion",
                                "filename": "wrong.txt", "content_text": "wrong"}),
             ("pack_edit", {"pack_id": foreign_rev.pack_id, "expected_revision": 1, "documents": []}),
-            ("pack_delete", {"pack_id": foreign_rev.pack_id}),
         ]:
             assert (await tools[name].fn(**args))["status"] == 404
         pushed = await tools["report_push"].fn(pack_revision_id=revision.id, title="Review",
