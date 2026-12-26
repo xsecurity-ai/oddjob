@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1182,9 +1183,15 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	// -6 every IPv4 target is. So the targets are split, each family
 	// gets its own run, and the second run's hosts are folded into the
 	// first's XML -- the importer sees one scan, as it would have if
-	// nmap could do both at once. Names stay in the IPv4 run, which is
-	// what nmap did with them before this.
+	// nmap could do both at once. Names stay in the IPv4 run unless they
+	// have only IPv6 addresses.
 	v4, v6 := splitNmapFamilies(tg)
+	// A name with only an IPv6 address fails to resolve in the IPv4 run.
+	only6, both := nameFamilies(ctx, v4)
+	if len(only6) > 0 {
+		v4 = slices.DeleteFunc(v4, func(t string) bool { return slices.Contains(only6, t) })
+		v6 = append(v6, only6...)
+	}
 	type leg struct {
 		targets []string
 		ipv6    bool
@@ -1254,6 +1261,11 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	if len(v6) > 0 {
 		sum += fmt.Sprintf(" (%d over IPv6)", len(v6))
 	}
+	if v := ipv6State.Load(); len(both) > 0 && (v == nil || v.OK) {
+		// Without working IPv6 the guard in ipv6.go has said it already.
+		sum += fmt.Sprintf(" — %s: the IPv6 side of %d name(s), scanned over IPv4 only; "+
+			"scan their IPv6 addresses to cover it: %s", noIPv6Mark, len(both), someOf(both))
+	}
 	if !priv {
 		sum += " — unprivileged, connect scan: " + advice
 	}
@@ -1307,6 +1319,7 @@ func resolveMasscanTargets(ctx context.Context, tg []string) ([]string, []string
 	unresolved := make([]string, 0)
 	seen := map[string]struct{}{}
 	for _, t := range tg {
+		t = strings.Trim(t, "[]")
 		// Already an IP literal or a CIDR: masscan takes it as-is.
 		if net.ParseIP(t) != nil || strings.Contains(t, "/") {
 			if _, ok := seen[t]; !ok {
@@ -1315,9 +1328,8 @@ func resolveMasscanTargets(ctx context.Context, tg []string) ([]string, []string
 			}
 			continue
 		}
-		// A hostname: resolve it. Both A and AAAA, because masscan is
-		// happy to scan IPv6 ranges and a name with only an AAAA record
-		// is still a target.
+		// A hostname: resolve it. Both A and AAAA: a name with only an
+		// AAAA record is still a target.
 		ips, err := net.DefaultResolver.LookupIPAddr(ctx, t)
 		if err != nil || len(ips) == 0 {
 			unresolved = append(unresolved, t)
@@ -1350,12 +1362,6 @@ func runMasscan(ctx context.Context, args map[string]any, workDir string) Result
 		// does nothing. Refusing beats a confusing crash.
 		return failed("masscan needs raw sockets: %s", advice)
 	}
-	path, cleanup, err := outFile(workDir, "masscan", "xml")
-	if err != nil {
-		return failed("staging output: %v", err)
-	}
-	defer cleanup()
-
 	ports := str(args, "ports")
 	if ports == "" {
 		ports = "80,443,8080,8443"
@@ -1377,6 +1383,28 @@ func runMasscan(ctx context.Context, args map[string]any, workDir string) Result
 	if len(unresolved) > 0 {
 		note = fmt.Sprintf(" (unresolved: %s)", strings.Join(unresolved, ", "))
 	}
+	// masscan needs an IPv6 source address and router MAC given by hand,
+	// and without them reports nothing. The built-in connect scan does
+	// the IPv6 addresses instead.
+	ipTargets, v6 := splitNmapFamilies(ipTargets)
+	var six v6Sweep
+	if len(v6) > 0 {
+		six = sweep6(ctx, args, v6, ports, rate)
+		note += six.note
+		if len(ipTargets) == 0 {
+			if six.untested {
+				return failed("masscan:%s", six.note)
+			}
+			return Result{Status: "done", Output: six.xml(""),
+				Summary: fmt.Sprintf("masscan task with IPv6 addresses only%s", six.note)}
+		}
+	}
+
+	path, cleanup, err := outFile(workDir, "masscan", "xml")
+	if err != nil {
+		return failed("staging output: %v", err)
+	}
+	defer cleanup()
 
 	argv := []string{"-oX", path, "-p", ports, "--rate", rate}
 	argv = append(argv, extraArgs(args)...)
@@ -1391,11 +1419,11 @@ func runMasscan(ctx context.Context, args map[string]any, workDir string) Result
 		if r.killed != nil || (detail == "" && r.err != nil) {
 			detail = r.err.Error()
 		}
-		return Result{Status: "failed", Output: xml, Stderr: tail(r.stderr, 4000),
+		return Result{Status: "failed", Output: six.xml(xml), Stderr: tail(r.stderr, 4000),
 			ExitCode: r.code,
 			Error:    fmt.Sprintf("masscan did not complete: %s", detail)}
 	}
-	return Result{Status: "done", Output: xml, Stderr: tail(r.stderr, 4000),
+	return Result{Status: "done", Output: six.xml(xml), Stderr: tail(r.stderr, 4000),
 		Summary: fmt.Sprintf("masscan %s at %s/s over %d address(es)%s",
 			ports, rate, len(ipTargets), note), ExitCode: r.code}
 }

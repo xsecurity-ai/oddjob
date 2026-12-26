@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -91,14 +92,42 @@ func hostsWithout(content string, uid int) string {
 	return strings.Join(keep, "")
 }
 
+var (
+	nat64 = netip.MustParsePrefix("64:ff9b::/96")
+	// AWS serves metadata, DNS and time in the first, Google Cloud metadata
+	// in the second.
+	awsServices6 = netip.MustParsePrefix("fd00:ec2::/32")
+	gcpServices6 = netip.MustParsePrefix("fd20:ce::/32")
+)
+
+func cloudServices6(a netip.Addr) bool {
+	return awsServices6.Contains(a) || gcpServices6.Contains(a)
+}
+
+func forbidden(ip net.IP, loopbackOK bool) bool {
+	return ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() ||
+		(ip.IsLoopback() && !loopbackOK)
+}
+
 // allowedAddresses splits a target's addresses by family, refusing the
 // ones an unattended script must never be pointed at: link-local (cloud
-// metadata lives there), unspecified, multicast and -- unless a test says
-// otherwise -- loopback, which is the Ghost itself.
+// metadata lives there), the clouds' own IPv6 services (metadata again, on
+// addresses that are not link-local), unspecified, multicast and -- unless a
+// test says otherwise -- loopback, which is the Ghost itself. An IPv4
+// address inside a NAT64 one is judged as itself: a gateway delivers it.
 func allowedAddresses(ips []net.IP, loopbackOK bool) (v4, v6 []string) {
 	for _, ip := range ips {
-		if ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() ||
-			(ip.IsLoopback() && !loopbackOK) {
+		inner := ip
+		if a, ok := netip.AddrFromSlice(ip); ok {
+			a = a.Unmap()
+			if cloudServices6(a) {
+				continue
+			}
+			if nat64.Contains(a) {
+				inner = ip[12:16]
+			}
+		}
+		if forbidden(ip, loopbackOK) || forbidden(inner, loopbackOK) {
 			continue
 		}
 		if ip.To4() != nil {

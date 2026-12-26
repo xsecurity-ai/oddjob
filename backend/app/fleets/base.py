@@ -59,6 +59,8 @@ class CloudApiError(cloudaws.CloudError):
     def __init__(self, message: str, code: str = "Error", status: int = 0):
         super().__init__(message)
         self.status = status
+        #: No answer arrived: the request may have been carried out.
+        self.lost = False
         self.response = {"Error": {"Code": code}}
 
 
@@ -124,8 +126,10 @@ class Http:
                     r = c.request(method, full, params=params, json=json,
                                   data=data, headers=headers)
             except httpx.HTTPError as e:
-                raise CloudApiError(f"{where}: {type(e).__name__}",
-                                    type(e).__name__) from None
+                err = CloudApiError(f"{where}: {type(e).__name__}",
+                                    type(e).__name__)
+                err.lost = True
+                raise err from None
             if r.status_code == 429 and attempt < 2:
                 SLEEP(2.0 * (attempt + 1))
                 continue
@@ -236,6 +240,15 @@ class Fleet:
 
     def ensure_eip_quota(self) -> str | None:
         return None
+
+    def prepare_ipv6(self, *, subnet_id: str | None, security_group_id: str | None,
+                     instance_type: str, reserved: int = 0) -> dict:
+        """See `AwsFleet.prepare_ipv6`."""
+        raise CloudApiError("not supported on this provider")
+
+    def open_ipv6(self, ports, *, subnet_id: str | None = None,
+                  group: str | None = None) -> None:
+        """Nothing to do where the inbound rule covers both families."""
 
     def terminate(self, instance_id: str, alloc: str | None) -> str | None:
         self.terminate_instance(instance_id)

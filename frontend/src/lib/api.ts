@@ -1896,6 +1896,11 @@ export interface GhostAgent {
   }>
   /** The agent's own answer for its internet-facing address. */
   outbound_ip: string | null
+  /** Whether its IPv6 works, proven by a connection. Null from a Ghost too
+   *  old to say; it gets no IPv6-only work either. */
+  ipv6_ok: boolean | null
+  outbound_ipv6: string | null
+  ipv6_note: string | null
   /** How it got there: public-service, host-route,
    *  container-host-netns, container-internal, interface, unknown.
    *  Null from a Ghost too old to say. The six are not
@@ -2144,6 +2149,7 @@ export interface CloudAccount {
   ghost_insecure: boolean
   /** A scoped watchtower keeps each provisioned ghost on the newest image. */
   ghost_auto_update: boolean
+  ghost_ipv6: boolean
   ghost_memory_limit_mib: number | null
   max_instances: number
   /** Minutes between scheduled IP rotations; 0 = off. */
@@ -2183,6 +2189,7 @@ export interface CloudAccountIn {
   server_url?: string | null
   ghost_insecure?: boolean
   ghost_auto_update?: boolean
+  ghost_ipv6?: boolean
   ghost_memory_limit_mib?: number | null
   max_instances?: number
   rotate_minutes?: number

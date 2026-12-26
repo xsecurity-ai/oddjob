@@ -81,6 +81,14 @@ func New(base, key string, insecure bool) *Client {
 	}
 }
 
+// IPv6 is what the agent proved about its own IPv6. OK is a pointer so
+// that "not checked yet" is left out rather than sent as no.
+type IPv6 struct {
+	OK       *bool  `json:"ipv6_ok,omitempty"`
+	Outbound string `json:"outbound_ipv6,omitempty"`
+	Note     string `json:"ipv6_note,omitempty"`
+}
+
 // RegisterReq is what this agent tells the server about itself.
 type RegisterReq struct {
 	//: runtime.GOOS: what this binary is. Correct for choosing a
@@ -117,8 +125,9 @@ type RegisterReq struct {
 	OutboundIPSource string `json:"outbound_ip_source,omitempty"`
 	//: What qualifies it: which lookup failed, what the address is
 	//: not. Prose, for a tooltip rather than a column.
-	OutboundIPNote string   `json:"outbound_ip_note,omitempty"`
-	Interfaces     []string `json:"interfaces,omitempty"`
+	OutboundIPNote string `json:"outbound_ip_note,omitempty"`
+	IPv6
+	Interfaces []string `json:"interfaces,omitempty"`
 	//: What `OutboundIP` is CALLED, asked of a public resolver
 	//: (8.8.8.8) rather than the host's own. A Ghost in a VPC or
 	//: behind split-horizon DNS gets an internal answer from its
@@ -584,6 +593,9 @@ type HeartbeatReq struct {
 	// treats as unknown rather than as yes, so the terminal is not
 	// offered on a Ghost that will not serve it.
 	HostShell bool `json:"host_shell"`
+	// IPv6 is re-checked while the agent runs: an address can be added to
+	// or taken from a running host.
+	IPv6
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req HeartbeatReq) (*HeartbeatResp, error) {

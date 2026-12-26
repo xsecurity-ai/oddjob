@@ -71,7 +71,7 @@ func runReplay(ctx context.Context, args map[string]any, _ string) Result {
 	if err != nil {
 		return failed("replay: `raw_b64` is not valid base64: %v", err)
 	}
-	host := str(args, "host")
+	host := strings.Trim(str(args, "host"), "[]")
 	if host == "" {
 		return failed("replay needs `host`: where to send it")
 	}
@@ -111,7 +111,7 @@ func runReplay(ctx context.Context, args map[string]any, _ string) Result {
 	if status > 0 {
 		out["status"] = status
 	}
-	sum := fmt.Sprintf("replay: %s:%d", host, port)
+	sum := "replay: " + net.JoinHostPort(host, strconv.Itoa(port))
 	if sendErr != nil {
 		// Reported as a RESULT, not as a failed task. "This host now
 		// refuses the connection" is a finding about the estate, and

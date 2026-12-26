@@ -60,10 +60,10 @@ import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import cloudaws
+from . import cloudaws, ipv6
 from .models import Agent, AgentTask, CloudAccount, Project, ShellSession
 from .version import VERSION
 
@@ -352,7 +352,12 @@ async def _remaining_by_kind(session: AsyncSession, project_id: int
     rows = await session.execute(
         select(AgentTask.kind, func.count())
         .where(AgentTask.project_id == project_id,
-               AgentTask.status.in_(REMAINING))
+               AgentTask.status.in_(REMAINING),
+               # Waiting for a Ghost with IPv6. New ones without it would
+               # not take this work, and more would be launched for ever.
+               ~((AgentTask.status == "queued") & ipv6.waiting())
+               | exists().where(CloudAccount.project_id == project_id,
+                                CloudAccount.ghost_ipv6.is_(True)))
         .group_by(AgentTask.kind))
     return {k: int(c) for k, c in rows}
 

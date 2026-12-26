@@ -257,6 +257,7 @@ SUITES = [
     "tests/ingestmemtest.py",
     "tests/sharetest.py",
     "tests/ipv6test.py",
+    "tests/ipv6routetest.py",
     "tests/colortest.py",
     "tests/weborigintest.py",
     # feat-05: the identity-diff authz analyzer — pure normalization and

@@ -3010,6 +3010,9 @@ async def list_ghosts(project: str) -> Any:
       process ended: memory, limit, what was in flight) say it is not.
       Tasks it was running when it died are requeued without spending an
       attempt, so `interrupted_tasks` is work redone, not work lost.
+    * `ipv6` — true only when the Ghost made a connection over IPv6. False or
+      null (it never said): work whose targets have no IPv4 address is not
+      given to it. `ipv6_note` says why not, `ipv6_address` where it comes from.
     * `cloud_provider`, `cloud_region`, `cloud_state`, `cloud_note`,
       `autoscaled` — present only for a Ghost Oddjob provisioned in a cloud.
     """
@@ -3023,6 +3026,7 @@ async def list_ghosts(project: str) -> Any:
             "platform": a.get("platform"), "arch": a.get("arch"),
             "version": a.get("version"), "hostname": a.get("hostname"),
             "raw_sockets": a.get("privileged"),
+            "ipv6": a.get("ipv6_ok"),
             "tools": sorted(a.get("tools") or {}),
             "cannot_run": a.get("cannot_run") or [],
             "missing_tools": a.get("missing_tools") or {},
@@ -3055,6 +3059,8 @@ async def list_ghosts(project: str) -> Any:
                        ("container", "container"),
                        ("address_source", "outbound_ip_source"),
                        ("address_note", "outbound_ip_note"),
+                       ("ipv6_address", "outbound_ipv6"),
+                       ("ipv6_note", "ipv6_note"),
                        ("retired_at", "retired_at"),
                        ("retired_reason", "retired_reason"),
                        ("capacity_reason", "capacity_reason"),
@@ -3566,6 +3572,9 @@ async def task_ghost(project: str, kind: str, targets: str = "",
     T:/U: prefixes (`22,80,443`, `1-1024`, `T:80,U:53`). Repeats are
     removed for you; anything else -- a flag such as `-O` -- is refused
     with a 422. Scanner flags go in `args={"extra": "..."}`.
+    For httpx that is a fixed list (docs/ghost-tools.md): -mc, -fc, -ports,
+    -path, -fr and so on. Headers go in `args={"headers": ...}`, not -H, and
+    an unknown flag is refused with a 422 that says what to use.
 
     nmap NSE SCRIPTS -- read this before any nmap task on an engagement
     with a "version / banner only" or "no vuln scripts" constraint.

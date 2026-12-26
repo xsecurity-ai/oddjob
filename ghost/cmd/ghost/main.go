@@ -38,6 +38,7 @@ is how to keep them out of the process list on a shared host:
 
   GHOST_SERVER  GHOST_KEY  GHOST_CALL_IN_KEY  GHOST_ADVERTISE
   GHOST_ENROLL_TOKEN  GHOST_WORKDIR  GHOST_PUBLIC_IP_URL
+  GHOST_IPV6=on|off  (default auto: a connection has to work first)
   GHOST_INSECURE=1 (same as --insecure)
   GOMEMLIMIT  GHOST_MEM_SHARE (ghosts sharing a host with no cgroup limit; default 4)
   GHOST_PROXY=1  (same as --proxy: consent to carry Oddjob's SOCKS proxy)

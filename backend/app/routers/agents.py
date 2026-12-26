@@ -70,6 +70,8 @@ from .. import (
     ghostip,
     heap,
     holding,
+    httpxargs,
+    ipv6,
     katanaargs,
     listeners,
     livebrowser,
@@ -678,6 +680,11 @@ class AgentOut(BaseModel):
     #: a real egress address are the same shape.
     outbound_ip_source: str | None = None
     outbound_ip_note: str | None = None
+    #: Whether its IPv6 works, proven by a connection. None: the build is
+    #: too old to say, and it gets no IPv6-only work.
+    ipv6_ok: bool | None = None
+    outbound_ipv6: str | None = None
+    ipv6_note: str | None = None
     #: What `outbound_ip` is CALLED, from a PUBLIC resolver -- the
     #: agent asks 8.8.8.8, not its own, because its own answers about
     #: its own network and this server's answers about a third one.
@@ -894,7 +901,24 @@ class EnrollIn(BaseModel):
                           "install snippet to hand the operator")
 
 
-class RegisterIn(BaseModel):
+class IPv6In(BaseModel):
+    """What a Ghost found out about its own IPv6. All None from a build
+    too old to look. Cut to fit, not refused: a refusal would lose the beat."""
+    ipv6_ok: bool | None = None
+    outbound_ipv6: str | None = None
+    ipv6_note: str | None = None
+
+    def store(self, a: Agent) -> None:
+        """Only what changed: a quiet beat writes nothing."""
+        for k in ("ipv6_ok", "outbound_ipv6", "ipv6_note"):
+            v = getattr(self, k)
+            if isinstance(v, str):
+                v = v[:45 if k == "outbound_ipv6" else 600] or None
+            if getattr(a, k) != v:
+                setattr(a, k, v)
+
+
+class RegisterIn(IPv6In):
     """What Ghost reports about itself when it connects."""
     platform: str | None = None
     arch: str | None = None
@@ -1210,6 +1234,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         interfaces=_jlist(a.interfaces),
         outbound_ip_source=a.outbound_ip_source,
         outbound_ip_note=a.outbound_ip_note,
+        ipv6_ok=a.ipv6_ok, outbound_ipv6=a.outbound_ipv6, ipv6_note=a.ipv6_note,
         public_name=a.public_name, public_name_note=a.public_name_note,
         can_bind_privileged=a.can_bind_privileged, bind_note=a.bind_note,
         host_shell=a.host_shell,
@@ -1985,7 +2010,8 @@ def _can_take(a: Agent, kind: str) -> bool:
 
 
 async def _nobody_can_run(session: AsyncSession, project_id: int, kind: str,
-                          agent: Agent | None = None) -> str | None:
+                          agent: Agent | None = None,
+                          args: dict | None = None) -> str | None:
     """A warning when no online ghost that could be handed this kind can
     run it, else None.
 
@@ -1995,8 +2021,12 @@ async def _nobody_can_run(session: AsyncSession, project_id: int, kind: str,
     take it until one does. A ghost that never said what it can run
     counts as able -- this warns on what is known, not on silence.
     """
+    needs6 = args is not None and await ipv6.Needs(session, project_id)(kind, args)
     if agent is not None:
         if _can_take(agent, kind):
+            if needs6 and not agent.ipv6_ok:
+                return (f"{agent.name} has no working IPv6 and the targets have no "
+                        f"IPv4 address; the task will wait until it has")
             return None
         return (f"{agent.name} cannot run {kind} (its build has no runner "
                 f"for it, or it lacks the tool); the task will wait until "
@@ -2007,6 +2037,8 @@ async def _nobody_can_run(session: AsyncSession, project_id: int, kind: str,
         return (f"0 of {len(online)} online ghosts can run {kind}; queued "
                 f"anyway -- it waits in the pool for a ghost whose build "
                 f"has a runner for it")
+    if needs6 and not any(x.ipv6_ok and _can_take(x, kind) for x in online):
+        return f"queued, but {ipv6.WAIT_REASON}; it waits for one that has"
     return None
 
 
@@ -2474,6 +2506,10 @@ def _prepare_args(kind: str, args: dict | None, project=None) -> dict:
         args = portargs.prepare(kind, args)
     except portargs.PortArgError as e:
         raise HTTPException(422, str(e)) from e
+    try:
+        args = httpxargs.prepare(kind, args)
+    except httpxargs.HttpxArgError as e:
+        raise HTTPException(422, str(e)) from e
     # An nmap task's `scripts` mode (#558): a banner-only or no-scripts
     # scan that also asks for -A or names its own --script is refused
     # here, before it can queue, rather than one instruction silently
@@ -2669,7 +2705,8 @@ DISPATCH_ABSENT = "absent"
 
 
 async def pick_ghost(session: AsyncSession, project_id: int,
-                     only: int | None = None) -> tuple[Agent | None, str]:
+                     only: int | None = None,
+                     host: str | None = None) -> tuple[Agent | None, str]:
     """The ghost to put one piece of interactive work on.
 
     -> (agent, where it stands) or (None, DISPATCH_ABSENT).
@@ -2700,6 +2737,9 @@ async def pick_ghost(session: AsyncSession, project_id: int,
     `only` narrows the choice to one named agent -- still required to
     be an enabled ghost OF THIS PROJECT, so naming another engagement's
     ghost answers None exactly as an empty fleet does.
+
+    `host` is where the request goes: one with only an IPv6 address is
+    sent from a Ghost with working IPv6 when there is one.
     """
     stmt = select(Agent).where(Agent.project_id == project_id,
                                Agent.status != "disabled",
@@ -2718,6 +2758,8 @@ async def pick_ghost(session: AsyncSession, project_id: int,
     # completed nothing and failed nothing, all sitting `awaiting`.
     # If none can (all of them predate saying), the old order stands.
     able = [a for a in rows if _can_take(a, "replay")] or list(rows)
+    if host and await ipv6.Needs(session, project_id)("replay", {"host": host}):
+        able = [a for a in able if a.ipv6_ok] or able
     busy = {aid for (aid,) in (await session.execute(
         select(AgentTask.agent_id).where(
             AgentTask.project_id == project_id,
@@ -2816,8 +2858,13 @@ async def _may_claim(session: AsyncSession, project: Project, agent: Agent,
         # no runner for it skips the task, and without this filter it
         # would still win the election for it -- so nobody would ever
         # take it.
+        # The same goes for one without IPv6 on work that needs it, and the
+        # dispatcher has already asked that about this agent.
         eligible = [e for e in await _eligible_agents(session, project.id)
                     if _can_take(e, task.kind)]
+        if not all(e.ipv6_ok for e in eligible) and await ipv6.Needs(
+                session, project.id)(task.kind, task.args):
+            eligible = [e for e in eligible if e.ipv6_ok]
         if not eligible:
             return False
         # The election, such as it is: the best-ranked agent that is
@@ -3970,7 +4017,7 @@ async def create_task(agent_id: int, body: TaskIn,
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
     out = _task_out(t, pr.code)
-    out.warning = await _nobody_can_run(session, pr.id, body.kind, a)
+    out.warning = await _nobody_can_run(session, pr.id, body.kind, a, task_args)
     return out
 
 
@@ -4310,7 +4357,8 @@ async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
     # Said with the receipt rather than discovered from the queue
     # depth: "71 queued" read as success while every ghost in the
     # project was a build with no runner for the kind.
-    warning = (await _nobody_can_run(session, pr.id, kind, agent)
+    warning = (await _nobody_can_run(session, pr.id, kind, agent,
+                                     {"targets": sorted(seen - set(refused))})
                if created else None)
     return {"ids": created, "refused": refused, "queued": len(created),
             "warning": warning,
@@ -4427,7 +4475,7 @@ async def create_pooled_task(body: TaskIn,
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
     out = _task_out(t, pr.code)
-    out.warning = await _nobody_can_run(session, pr.id, body.kind)
+    out.warning = await _nobody_can_run(session, pr.id, body.kind, None, task_args)
     return out
 
 
@@ -5580,7 +5628,7 @@ async def unpin_task(task_id: int,
                        commit=True)
     await broker.publish("agents", action="task", project=pr.code)
     return {"ok": True, "id": t.id, "unpinned": True,
-            "note": await _nobody_can_run(session, pr.id, t.kind, None)
+            "note": await _nobody_can_run(session, pr.id, t.kind, None, args)
                     or "any ghost on this project can take it now"}
 
 
@@ -6119,6 +6167,8 @@ async def register(body: RegisterIn, request: Request,
     a.outbound_ip = body.outbound_ip
     a.outbound_ip_source = body.outbound_ip_source or None
     a.outbound_ip_note = body.outbound_ip_note or None
+    # A build that does not say clears what a newer one said.
+    body.store(a)
     a.public_name = (body.public_name or None)
     a.public_name_note = (body.public_name_note or None)
     # NULL when the agent could not tell, not False. False is a claim
@@ -6239,7 +6289,7 @@ class BlockReport(BaseModel):
     cleared: bool = False
 
 
-class HeartbeatIn(BaseModel):
+class HeartbeatIn(IPv6In):
     """What the agent says about itself when it checks in.
 
     Optional in full: an older agent sends an empty body, and the
@@ -6676,6 +6726,9 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             and a.host_shell != body.host_shell:
         a.host_shell = body.host_shell
 
+    if body is not None and body.ipv6_ok is not None:
+        body.store(a)
+
     # The host shells this Ghost should be opening: the pending ones,
     # whole set every beat like the listeners, for the same reason --
     # reconciliation against a full list is what makes a Ghost that
@@ -7079,9 +7132,13 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                        and c.id not in express_ids)
         return running >= scan_slots
 
+    needs_ipv6 = ipv6.Needs(session, a.project_id)
+
     async def ai_first(*where) -> list[AgentTask]:
         """The dispatch window, with AI work at its head. Asked separately
         because a window full of scans would not otherwise show it."""
+        if not a.ipv6_ok:
+            where = (*where, ipv6.visible(now))
         ai = (await session.execute(_next_up(
             *where, AgentTask.mission_id.is_not(None)))).scalars().all()
         rest = (await session.execute(_next_up(*where))).scalars().all()
@@ -7180,6 +7237,9 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # would not understand it. See `_too_old`.
             passed_over("too_old")
             continue
+        if await ipv6.holds_back(needs_ipv6, a, cand, claim_at):
+            passed_over("needs_ipv6")
+            continue
         if _needs_privilege(cand) and not a.privileged:
             # Left queued, not dropped, unlike the missing-tool case
             # above: a privileged agent elsewhere in the fleet can run
@@ -7258,6 +7318,9 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 continue
             if _too_old(a, cand):
                 passed_over("too_old")
+                continue
+            if await ipv6.holds_back(needs_ipv6, a, cand, claim_at):
+                passed_over("needs_ipv6")
                 continue
             if _needs_privilege(cand) and not a.privileged:
                 # Same reasoning as the tool check: a privileged agent

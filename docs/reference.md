@@ -334,7 +334,8 @@ answering is queued again by the usual rules. A Ghost that autoscaling
 terminates gives its work back. A queued task is never touched: it is listed
 under Waiting work, to cancel or to unpin
 (`POST /api/ghosts/tasks/{id}/unpin`, MCP `unpin_ghost_task`), which lets any
-Ghost on the project take it.
+Ghost on the project take it. Work whose targets are only on IPv6 is listed there
+too, while no Ghost that could take it has [working IPv6](ghosts.md#ipv6).
 
 **MaxMind** databases are downloaded again when one is a week old, while
 lookups are on and the account is set. A failed download is retried after an
