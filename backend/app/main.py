@@ -1076,7 +1076,7 @@ if _DIST.is_dir():
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
-                  "settings", "health", "agent", "c2", "timeline", "software", "intel",
+                  "settings", "health", "agent", "c2", "timeline", "trash", "software", "intel",
                   "skills", "overview", "tools", "aitasks", "sessions", "approvals")
 
     @app.get("/{full_path:path}", include_in_schema=False)
