@@ -40,6 +40,7 @@ from ..security import (
     hash_password,
     is_site_admin_member,
     new_api_key,
+    require_person,
     require_project,
     require_site_admin,
     verify_password,
@@ -805,6 +806,29 @@ async def create_key(name: str, user: User = Depends(get_current_user),
     session.add(k)
     await session.commit()
     return ApiKeyCreated(**ApiKeyOut.model_validate(k).model_dump(), key=raw)
+
+
+class KeyPatch(BaseModel):
+    bypass_approvals: bool
+
+
+@router.patch("/auth/keys/{key_id}", response_model=ApiKeyOut)
+async def edit_key(key_id: int, body: KeyPatch,
+                   user: User = Depends(require_person),
+                   session: AsyncSession = Depends(get_session)):
+    """Let tools called with this key skip Require Approval, or stop that.
+    Its owner only: the calls run with their rights."""
+    k = await session.get(ApiKey, key_id)
+    if k is None or k.user_id != user.id or k.revoked:
+        raise HTTPException(404, f"no api key {key_id}")
+    if k.bypass_approvals != body.bypass_approvals:
+        k.bypass_approvals = body.bypass_approvals
+        await audit.record(
+            session, "ui", "key.bypass_approvals", user=user,
+            detail=f"approval bypass switched "
+                   f"{'on' if k.bypass_approvals else 'off'} for API key {k.name!r}")
+        await session.commit()
+    return ApiKeyOut.model_validate(k)
 
 
 @router.delete("/auth/keys/{key_id}", status_code=204)

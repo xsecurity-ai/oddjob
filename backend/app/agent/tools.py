@@ -39,7 +39,16 @@ from sqlalchemy import select as select_
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetsearch, dnsrecords, dossier, logbook, ranking, redact, trafficcrypto
+from .. import (
+    assetsearch,
+    dnsrecords,
+    dossier,
+    logbook,
+    ranking,
+    redact,
+    tooldefs,
+    trafficcrypto,
+)
 from ..hosts import InvalidHost, dns_subject, validate_host
 from ..intel_guide import FINDING_OR_INTEL
 from ..models import (
@@ -75,12 +84,46 @@ from .untrusted import frame
 
 class Tool:
     def __init__(self, name: str, description: str, schema: dict,
-                 fn: Callable, writes: bool = False):
+                 fn: Callable, writes: bool = False, *,
+                 title: str = "", summary: str = ""):
         self.name = name
+        # What the Tools page shows a person. `description` is written for
+        # the model, and is the only one it is sent.
+        self.title = title
+        self.summary = summary
         self.description = description
         self.schema = schema
         self.fn = fn
         self.writes = writes
+        #: Set on a tool from `app/tooldefs.py`, which asks the approval gate
+        #: itself, once it knows what the call would do.
+        self.op: tooldefs.Op | None = None
+
+
+def _record_tools(project: Project, user: User, allow_writes: bool,
+                  role: str | None, focus: Focus | None) -> list[Tool]:
+    """The create/edit/delete tools of `app/tooldefs.py` this person may use.
+    What they hold is checked again on every call."""
+    rank = ROLE_ORDER.get(role or "", -1)
+    site = user is None or user.is_site_admin      # None: the Tools page
+    # Not at the top: a migration imports this package, and toolrun needs a
+    # configured database to import.
+    from .. import toolrun
+    caller = toolrun.Caller(user=user, project=project, via="agent", focus=focus)
+    out = []
+    for op in tooldefs.OPS:
+        may = site if op.role == "site" else rank >= ROLE_ORDER[op.role]
+        if not op.agent or not may or (op.writes and not allow_writes):
+            continue
+
+        async def fn(_op=op, **args):
+            return await toolrun.call(_op, args, caller)
+
+        tool = Tool(op.name, op.description, op.schema(), fn, op.writes,
+                    title=op.title, summary=op.summary)
+        tool.op = op
+        out.append(tool)
+    return out
 
 
 def _obj(props: dict, required: list[str] | None = None) -> dict:
@@ -335,7 +378,9 @@ def build(session: AsyncSession, project: Project | None, user: User,
         return in_projects(scope_ids) if scope_ids else sa_false()
 
     visible = [pid] if pid is not None else scope_ids
-    return [_with_record(t, session, visible, tscoped, user, supplied, touched)
+    records = (_record_tools(project, user, allow_writes, role, focus)
+               if project is not None else [])
+    return records + [_with_record(t, session, visible, tscoped, user, supplied, touched)
             for t in _build(session, project, user, allow_writes, scope_ids,
                             role, focus, supplied)]
 
@@ -1140,7 +1185,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(stmt.limit(n))).all()
-        return _rows([{"host": h, "title": p.title, "status": p.status,
+        return _rows([{"id": p.id, "host": h, "title": p.title, "status": p.status,
                        # 0 reproduced | 1 not reproduced | 2 could not
                        # test. Three answers, and the third is not the
                        # second: "could not test" is a gap, not a pass.
@@ -1178,7 +1223,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(stmt.order_by(Service.port).limit(n))).all()
-        return _rows([{"host": h, "port": s.port, "protocol": s.protocol,
+        return _rows([{"id": s.id, "host": h, "port": s.port, "protocol": s.protocol,
                        "state": s.state, "service": s.name, "banner": s.banner}
                       for s, h in rows], MAX_ROWS, total)
 
@@ -1200,7 +1245,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(stmt.order_by(WebAddress.url).limit(n))).all()
-        return _rows([{"host": h, "url": w.url, "status": w.status_code,
+        return _rows([{"id": w.id, "host": h, "url": w.url, "status": w.status_code,
                        "title": w.title, "sources": w.sources,
                        "has_login": w.has_login} for w, h in rows],
                      MAX_ROWS, total)
@@ -1430,7 +1475,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             stmt.order_by(ProjectScope.included.desc(), ProjectScope.kind,
                           ProjectScope.value).limit(n))).scalars().all()
         return _rows([{
-            "value": r.value, "kind": r.kind,
+            "id": r.id, "value": r.value, "kind": r.kind,
             # Exclusions live in the same list and out always trumps
             # in. Flattening them to one boolean per row is why they
             # are shown rather than filtered out.
@@ -1705,7 +1750,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         # The secret is deliberately not returned. The agent can reason about
         # which accounts were captured without the plaintext passing through
         # a third-party model.
-        return _rows([{"host": c.host, "username": c.username, "kind": c.kind,
+        return _rows([{"id": c.id, "host": c.host, "username": c.username,
+                       "kind": c.kind,
                        "service": c.service, "port": c.port,
                        "validated": c.validated, "secret_captured": bool(c.secret)}
                       for c in rows], MAX_ROWS, total)
@@ -1865,7 +1911,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             select(Event).where(Event.target_id == t.id)
             .order_by(Event.at.desc()).limit(max(1, min(int(limit), MAX_ROWS))))).scalars().all()
         return {"host": t.host, "entries": [
-            {"at": e.at.isoformat() if e.at else None, "kind": e.kind,
+            {"id": e.id, "at": e.at.isoformat() if e.at else None, "kind": e.kind,
              "summary": summary, "actor": e.actor, "detail": (detail or "")[:800]}
             for e in rows for summary, detail in [logbook.shown_event(e.summary, e.detail)]]}
 
@@ -3368,39 +3414,6 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                           pr=project, user=user,
                           session=session)
 
-    async def delete_waf_observation(host: str, observation_id: int) -> dict:
-        """Withdraw one recorded observation the engagement wrote.
-
-        For a mistake -- wrong endpoint, a record of somebody else's
-        finding. The withdrawal stays in the project's audit trail, which
-        is where the record of it lives; the shared target timeline gets
-        nothing, deliberately (see the router). The confirmation repeats
-        the endpoint so a model that deleted the wrong row is told.
-        """
-        from ..routers.targets import delete_waf_observation as _delete
-        if (bad := _needs("user")):
-            return bad
-        t = await _target(host)
-        if t is None:
-            return {"error": f"no target {host!r} in {project.code}"}
-        rows, _total = await _waf_rows(t, limit=WAF_PAGE)
-        found = [r for r in rows if r["id"] == int(observation_id)]
-        if not found:
-            # Only this engagement's records are visible, so another
-            # engagement's id and a non-existent id answer the same way --
-            # which is the point: a lookup cannot be used to probe for
-            # records on a shared host.
-            return {"error": f"no WAF observation {observation_id} on "
-                             f"{t.host} in {project.code}"}
-        await _via(_delete, project=project.code, host=host,
-                   obs_id=int(observation_id), pr=project,
-                   user=user, session=session)
-        return {"ok": True, "deleted": int(observation_id),
-                "host": t.host,
-                "endpoint": found[0]["endpoint"],
-                "note": "withdrawn; the withdrawal is in the project's "
-                        "audit trail"}
-
     async def edit_finding(finding_id: int, title: str = "", description: str = "",
                            remediation: str = "", severity: str = "",
                            status: str = "", external_id: str = "",
@@ -3968,16 +3981,6 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                              "description": "comma-separated fields to empty"}},
                   ["host", "observation_id"]),
              edit_waf_observation, writes=True),
-        Tool("delete_waf_observation",
-             "Withdraw one WAF observation recorded by mistake, by its `id`. "
-             "The withdrawal stays in the project's audit trail and writes "
-             "nothing to the shared target timeline. Only this engagement's "
-             "records can be deleted: another engagement's id answers "
-             "'no such observation'.",
-             _obj({"host": {"type": "string"},
-                   "observation_id": {"type": "integer"}},
-                  ["host", "observation_id"]),
-             delete_waf_observation, writes=True),
         Tool("edit_finding",
              "Edit a finding's title, description, remediation, severity, "
              "status, external_id or cvss_vector (CVSS 3.1 base; the score is "
@@ -4445,13 +4448,16 @@ async def run(tool: Tool, args: dict,
     def wrap(body: str) -> str:
         return frame((scrub(body) if scrub else body)[:60000])
 
-    decision = await gate.decide(tool.name, args or {})
+    # A tool of `app/tooldefs.py` asks the gate itself, after the preview.
+    decision = None if tool.op else await gate.decide(tool.name, args or {})
     if decision is not None and not decision.allow:
         return wrap(json.dumps({"error": decision.reason,
                                 "approval_required": True,
                                 "decided_by": decision.decided_by,
                                 "approval_id": decision.approval_id}))
-    edecision = await egress.guard(tool.name, args or {})
+    # Those name records, not places to send traffic; two of them do send some.
+    edecision = (None if tool.op and tool.name not in ("run_poc", "request_poc")
+                 else await egress.guard(tool.name, args or {}))
     if edecision is not None and not edecision.allow:
         return wrap(json.dumps({"error": edecision.reason,
                                 "egress_blocked": True,

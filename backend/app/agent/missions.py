@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
 
+from .. import tooldefs
 from ..db import SessionLocal, release
 from ..dossier import preload
 from ..models import (
@@ -327,6 +328,7 @@ async def _turn(mission_id: int, token: str) -> None:
         m.turns_used += 1
         thread, project_id, owner_id = sess.id, pr.id, user.id
         target_id = m.target_id
+        turbo, turbo_by = bool(sess.turbo), sess.turbo_by_id
         await s.commit()
 
     done: dict[str, str] = {}
@@ -350,6 +352,11 @@ async def _turn(mission_id: int, token: str) -> None:
             turn = missionctx.Turn(mission_id, token, thread, focus.names)
             reads = (READ_TOOLS - sessions.NOT_READ) | sessions.EXTRA_READ
             writes = WRITE_TOOLS | sessions.EXTRA_WRITE
+        # Changing or deleting records is for a run somebody switched to
+        # auto-approve: with nobody reading along, each would stop it.
+        if turbo or (is_session and await sessions.auto_approver(
+                ts, project_id, target_id) is not None):
+            writes = writes | {op.name for op in tooldefs.OPS if op.unattended}
         tools = [t for t in build(ts, pr, user, allow, role=role, focus=focus,
                                   supplied=supplied, touched=touched)
                  if t.name in (writes if t.writes else reads)]
@@ -396,7 +403,8 @@ async def _turn(mission_id: int, token: str) -> None:
         error = ""
         started = _now()
         gate_ctx = gate.GateContext(project_id=project_id, session_id=thread,
-                                    turbo=False)
+                                    turbo=turbo, turbo_by_id=turbo_by,
+                                    user_id=owner_id)
         if is_session:
             async def _auto():
                 async with SessionLocal() as s:
@@ -404,10 +412,12 @@ async def _turn(mission_id: int, token: str) -> None:
 
             gate_ctx = gate.GateContext(
                 project_id=project_id, session_id=thread, hold=sessions.holds,
-                auto=_auto, sticky_denials=True)
+                turbo=turbo, turbo_by_id=turbo_by, auto=_auto,
+                sticky_denials=True, user_id=owner_id)
             # What was approved while it waited is run now, as it was asked.
             async with SessionLocal() as s:
                 approved = await sessions.take_approved(s, thread)
+            gate_ctx.claimed.update(a[0] for a in approved)
             by_name = {t.name: t for t in tools}
             ran = []
             with gate.active(gate_ctx), missionctx.active(turn):

@@ -954,35 +954,61 @@ project" may mean "not yours".
 
 | | |
 |---|---|
-| **Engagements** | `list_projects` `create_project` `stats` `overview` `usage_series` `whoami` |
+| **Engagements** | `list_projects` `create_project` `stats` `overview` `usage_series` `whoami` `list_categories` `create_category` `edit_category` `delete_categories` `set_project_categories` `list_engagement_templates` `create_engagement_template` `edit_engagement_template` `delete_engagement_templates` `list_contacts` `add_contact` `edit_contact` `delete_contacts` |
 | **AI Tasks** | `list_missions` `get_mission` `stop_mission` |
-| **Agentic testing** | `list_agentic_sessions` `get_agentic_session` `list_waiting_approvals` `start_agentic_session` `stop_agentic_session` `set_agentic_testing` (no tool approves, denies or switches auto-approval on) |
-| **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` |
-| **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
+| **Agentic testing** | `list_agentic_sessions` `get_agentic_session` `list_waiting_approvals` `start_agentic_session` `stop_agentic_session` `set_agentic_testing` `check_approval` (no tool approves or denies, or turns an approval off) |
+| **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` `edit_scope_entry` `delete_scope_entries` |
+| **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` `edit_target` `merge_targets` `delete_targets` `edit_timeline_entry` `delete_timeline_entries` |
 | **WAF evidence** | `list_waf_observations` `add_waf_observation` `edit_waf_observation` `delete_waf_observation` |
-| **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
-| **Target intel** | `intel_ls` `intel_find` `intel_grep` `intel_read` `intel_change` |
-| **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
-| **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `validate_finding_secret` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` |
-| **Provisioned accounts** | `list_test_accounts` `get_test_session` |
+| **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` `edit_logbook_entry` `delete_logbook_entries` |
+| **Target intel** | `intel_ls` `intel_find` `intel_grep` `intel_read` `intel_change` `delete_intel_files` |
+| **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` `delete_services` |
+| **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `validate_finding_secret` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` `reset_finding_severity` `set_finding_secret` `delete_findings` `add_web_page` `edit_web_page` `delete_web_pages` `list_takeovers` `edit_takeover` `add_credential` `edit_credential` `set_target_credentials` `delete_credentials` |
+| **Provisioned accounts** | `list_test_accounts` `get_test_session` `retire_test_account` `delete_test_accounts` |
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
-| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc_template` `poc_status` `list_actions` |
-| **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_lint` `report_save` `report_attach` `reports_guide` |
-| **Skills** | `list_skills` `get_skill` `run_skill` |
-| **Working memory** | `read_facts` `record_fact` |
+| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc_template` `poc_status` `list_actions` `request_poc` `run_poc` `delete_pocs` |
+| **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_lint` `report_save` `report_attach` `reports_guide` `archive_report` `unarchive_report` `restore_report_revision` `delete_reports` `delete_report_file` |
+| **Skills** | `list_skills` `get_skill` `run_skill` `create_skill` `edit_skill` `set_skill_visibility` `delete_skill` |
+| **Working memory** | `read_facts` `record_fact` `edit_fact` `delete_facts` |
 | **Orchestration** | `plan_campaign` `fanout_campaign` `run_campaign` `confirm_campaign` |
-| **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
+| **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` `delete_software` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
-| **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
-| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` |
-| **Ghost — cloud** | `cloud_regions` `deploy_cloud_ghosts` `cycle_ghost_ip` `set_cloud_autoscale` |
+| **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` `resume_import` `discard_held_import` |
+| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` `edit_ghost` `pause_ghost` `resume_ghost` `delete_ghosts` |
+| **Ghost — cloud** | `cloud_regions` `deploy_cloud_ghosts` `cycle_ghost_ip` `set_cloud_autoscale` `terminate_cloud_ghost` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` `traffic_targets` `traffic_search` `traffic_get` |
 | **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` `web_research` |
+| **Browsers & shells** | `list_browser_sessions` `close_browser_sessions` `list_listeners` `edit_listener` `delete_listeners` `list_shell_sessions` `label_shell_session` `close_shell_session` |
 | **Deployment** | `site_health` |
+
+### Require Approval
+
+Every tool that changes something has a **Require Approval** switch on the
+Tools page, which a site admin sets. It starts on for deletes, bulk changes,
+credentials, wider scope, skills, and launching or stopping Ghosts. With it
+on, the call waits under **AI → Waiting Approvals** for a person who holds the
+role the change needs. The built-in agent carries on once it is approved. An
+MCP client gets `approval_required` and an `approval_id`: it reads
+`check_approval` and, once approved, repeats the same call, which runs once.
+
+A delete takes two calls. The first deletes nothing and answers with what
+would go, what goes with it, and a `confirm_token`. The second repeats the
+call with the token, which works once, for that person, project and list, and
+is refused if any of it changed meanwhile. A list holds at most 50 ids.
+
+Three switches skip the wait, **deletes and admin changes included**: Turbo on
+a chat, auto-approve on a project's agentic sessions, and **Skip approvals** on
+an API key (Profile → API keys, off until its owner turns it on). They never
+skip the preview, the caller's role or the project boundary, and the audit log
+records which switch it was. No tool and no API key can throw them, decide an
+approval, or change Require Approval.
+
+Require Approval covers tools. A script calling the HTTP API with a key is
+held to that key's role only.
 
 Set **Ghost memory limit (MiB)** under the project or site **Cloud accounts**
 settings. It is a Go soft limit for that account's new Ghosts; blank uses automatic

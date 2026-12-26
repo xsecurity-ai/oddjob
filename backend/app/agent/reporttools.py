@@ -259,15 +259,6 @@ def build_report_tools(session, project, user, allow_writes, role):
             name=row.name, manifest=detail["manifest"], documents=documents,
             expected_revision=expected_revision, note=note), user=user, session=session)
 
-    async def pack_delete(pack_id: int) -> dict:
-        if not _can_write():
-            return {"error": "writing is not enabled for this conversation"}
-        row, bad = await _pack_for(pack_id)
-        if bad or row.project_id is None:
-            return bad or {"error": "only project report types can be deleted"}
-        result = await _via(packapi.delete_pack, pack_id=pack_id, user=user, session=session)
-        return result if isinstance(result, dict) and "error" in result else {"deleted": pack_id}
-
     ids_schema = {"type": "array", "items": {"type": "integer"}}
     docs_schema = {"type": "array", "items": {"type": "object", "properties": {
         "path": {"type": "string"}, "text": {"type": "string"}}, "required": ["path", "text"]}}
@@ -324,8 +315,6 @@ def build_report_tools(session, project, user, allow_writes, role):
              _obj({"pack_id": {"type": "integer"}, "expected_revision": {"type": "integer"},
                    "documents": docs_schema, "note": {"type": "string"}},
                   ["pack_id", "expected_revision", "documents"]), pack_edit, writes=True),
-        Tool("pack_delete", "Delete an unused project type; report pins protect used types.",
-             _obj({"pack_id": {"type": "integer"}}, ["pack_id"]), pack_delete, writes=True),
         Tool("report_create", "Create an unshared defensive draft from explicitly selected "
              "findings in this engagement and/or defensive notes. Use pack_index for "
              "latest_revision_id, or pass an explicitly selected available revision. "

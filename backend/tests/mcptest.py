@@ -302,12 +302,11 @@ check("site_health is not field-filtered, so a new version key survives",
       "_req(\"GET\", \"/api/health/site\")" in src)
 
 print("\n--- missions, overview and cloud Ghosts are reachable over MCP ---")
-_OUTSIDE = ("list_missions", "get_mission", "stop_mission",
-            "overview", "usage_series", "cloud_regions", "deploy_cloud_ghosts",
-            "cycle_ghost_ip", "set_cloud_autoscale")
-for n in _OUTSIDE:
-    check(f"{n} is present and a recorded MCP-only decision",
-          n in MANIFEST and n in MCP_ONLY and MANIFEST[n].agent_equivalent is None)
+for n in ("list_missions", "get_mission", "stop_mission", "overview",
+          "usage_series", "cloud_regions", "deploy_cloud_ghosts",
+          "cycle_ghost_ip", "set_cloud_autoscale"):
+    check(f"{n} is present, and the agent has it too",
+          n in MANIFEST and MANIFEST[n].agent_equivalent == n)
 check("launching, autoscaling and stopping are marked destructive",
       all(MANIFEST[n].destructive for n in
           ("deploy_cloud_ghosts", "set_cloud_autoscale", "stop_mission")))
@@ -319,8 +318,9 @@ check("no tool starts a mission", "start_mission" not in MANIFEST)
 _mcp_source = (_pathlib.Path(__file__).parent.parent / "oddjob_mcp.py").read_text()
 check("no tool can decide an approval",
       "/decide" not in _mcp_source and "/api/approvals" not in _mcp_source
-      and [n for n in MANIFEST if "approv" in n] == ["list_waiting_approvals"]
-      and not MANIFEST["list_waiting_approvals"].writes)
+      and {n for n in MANIFEST if "approv" in n}
+      == {"list_waiting_approvals", "check_approval"}
+      and not any(MANIFEST[n].writes for n in MANIFEST if "approv" in n))
 
 print("\n--- the ghost's own protocol routes are not offered ---")
 # These authenticate with an agent credential, not a user API key. A tool
@@ -1648,13 +1648,28 @@ check("another engagement's target shows none of it",
 _x = run(M.edit_waf_observation("MCPX", "edge.acme.example", _row["id"],
                                 note="not yours"))
 check("...nor can it be edited by id", "error" in (_x or {}), str(_x)[:160])
-_x = run(M.delete_waf_observation("MCPX", "edge.acme.example", _row["id"]))
+_gone = {"host": "edge.acme.example", "observation_id": _second["id"]}
+_x = run(M.delete_waf_observation(project="MCPX", **_gone))
 check("...nor withdrawn by id", "error" in (_x or {}), str(_x)[:160])
 
-_d = run(M.delete_waf_observation("MCPW", "edge.acme.example",
-                                  _second["id"]))
-check("delete_waf_observation withdraws it",
-      (_d or {}).get("ok") is True, str(_d)[:160])
+_d = run(M.delete_waf_observation(project="MCPW", **_gone))
+check("delete_waf_observation shows what it would withdraw first",
+      (_d or {}).get("deleted") == 0 and _d.get("confirm_token"), str(_d)[:300])
+_gone["confirm_token"] = _d["confirm_token"]
+_d = run(M.delete_waf_observation(project="MCPW", **_gone))
+check("...then waits for a person", _d.get("approval_required") is True, str(_d)[:300])
+_said = run(M.check_approval(_d["approval_id"]))
+check("check_approval says it is pending", _said.get("status") == "pending", _said)
+call(f"/api/approvals/{_d['approval_id']}/decide?project=MCPW", "POST",
+     {"decision": "approve"}, admin)
+_d = run(M.delete_waf_observation(project="MCPW", **_gone))
+check("...and withdraws it once approved",
+      (_d or {}).get("deleted") == 1, str(_d)[:300])
+_b = run(M._waiting(MANIFEST["bulk_import"], (), {"project": "MCPW", "targets": []}))
+check("an older dangerous tool asks the server first",
+      (_b or {}).get("approval_required") is True, _b)
+check("...and an ordinary one runs", run(M._waiting(
+    MANIFEST["add_target"], (), {"project": "MCPW", "host": "x.acme.example"})) is None)
 _l = run(M.list_waf_observations("MCPW", "edge.acme.example"))
 check("...and only that one", (_l or {}).get("total") == 1, str(_l)[:160])
 st, _obs = call("/api/targets/MCPW/edge.acme.example/waf-observations",
@@ -1679,8 +1694,9 @@ NEVER_EXPOSED = {
     "/agent/missions": "STARTING an unattended agent run is a person's decision; "
                        "a client with its own model is already that agent. "
                        "Reading and stopping one are exposed",
-    "/tools": "the catalogue of these tools, for the web page; an MCP client "
-              "already has the list from the protocol",
+    "/tools": "the catalogue of these tools, for the web page, and its Require "
+              "Approval switches, which no model may throw; `run`, `gate` and "
+              "`approvals` are how this server calls them",
     "/settings": "site configuration, including the Slack bot token and "
                  "SMTP credentials",
     "/users": "account administration",
@@ -1735,24 +1751,10 @@ NEVER_EXPOSED = {
                 "and `step` is an operator's decision to let the engine act. "
                 "The first slice ships the endpoints and no MCP tool, so "
                 "there is nothing to reach yet",
-    "/categories": "engagement-grouping vocabulary, an operator's "
-                   "organisational labels over projects; the feat-12 first "
-                   "slice ships no MCP tool for it (a follow-up could), so "
-                   "there is nothing to reach yet",
-    "/templates": "engagement templates seed a NEW project's defaults at "
-                  "create time from the UI; the feat-12 first slice ships no "
-                  "MCP tool for managing them, so there is nothing to reach "
-                  "yet",
-    "/browser-sessions": "operator browser take-over (feat-11): holding a "
-                         "live, cookie-bearing browser against an in-scope "
-                         "host, and driving it, is an operator's action -- an "
-                         "agent reaching it to start or steer its own session "
-                         "is the same thing `/approvals` and `/planner` are "
-                         "withheld to stop. The inert first slice ships only "
-                         "the lifecycle endpoints, with no MCP tool; "
-                         "agent-initiated starts and intents are a follow-up "
-                         "routed through the feat-03 gate, so there is nothing "
-                         "to reach yet",
+    **dict.fromkeys(("/categories", "/templates", "/browser-sessions"),
+                    "reached through POST /api/tools/run, which holds the list "
+                    "in app/tooldefs.py; tests/toolcoverage.py accounts for "
+                    "every one of its routes"),
 }
 
 _mcp_text = (_pathlib.Path(__file__).resolve().parents[1] / "oddjob_mcp.py").read_text()
@@ -1794,7 +1796,8 @@ check("every API surface is either reachable from MCP or deliberately not",
 # GETs under the same prefix hand back the VALUES (withheld). So this
 # check compares paths, not prefixes, with that one write allowed.
 # Missions likewise: list, read and stop are under `/agent`; start is not a tool.
-_EXPOSED_UNDER_WITHHELD = {"/api/secrets/finding", "/api/agent/missions",
+_EXPOSED_UNDER_WITHHELD = {"/api/tools/run", "/api/tools/gate",
+                           "/api/tools/approvals/{int", "/api/secrets/finding", "/api/agent/missions",
                            "/api/agent/missions/warnings",
                            "/api/agent/missions/{int"}
 _called_paths = set(re.findall(r'/api/[a-z0-9\-_{}/]+', _src))
@@ -2169,9 +2172,9 @@ check("edit_poc on a proof from another engagement is not found",
       "error" in run(M.edit_poc("MCPT", _UID, title="nope")))
 check("poc_status now carries vuln_id, path and notes",
       {"vuln_id", "path", "notes"} <= set(run(M.poc_status("MCPR", _UID))))
-check("edit_poc is a write tool, recorded MCP-only",
-      M.MANIFEST["edit_poc"].writes and "edit_poc" in MCP_ONLY
-      and M.MANIFEST["edit_poc"].agent_equivalent is None)
+check("edit_poc is a write tool, on both surfaces",
+      M.MANIFEST["edit_poc"].writes
+      and M.MANIFEST["edit_poc"].agent_equivalent == "edit_poc")
 
 
 print(f"\n{ok} passed, {fail} failed")

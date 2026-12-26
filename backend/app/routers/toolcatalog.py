@@ -1,17 +1,35 @@
 """What a model can call here: the built-in agent's tools and the MCP server's.
 
-Read from the two registries themselves, so the page cannot fall behind them.
-Names, descriptions and argument shapes only; nothing is callable from here.
+    GET    /api/tools                 every tool, and whether it waits for a person
+    PATCH  /api/tools/{name}          change that (site admin, signed in)
+    POST   /api/tools/run             run a tool of app/tooldefs.py (the MCP server)
+    POST   /api/tools/gate            may this call of another MCP tool run now?
+    GET    /api/tools/approvals/{id}  what became of a call that had to wait
+
+The list is read from the two registries themselves, so the page cannot fall
+behind them.
 """
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import audit, tooldefs, toolrun
+from ..agent import gate
 from ..agent.tools import build
-from ..models import User
-from ..security import get_current_user
+from ..db import get_session, release
+from ..models import ROLE_ORDER, Approval, Project, Target, ToolPolicy, User, Vuln
+from ..security import (
+    effective_role,
+    get_current_user,
+    is_site_admin_member,
+    require_person,
+    visible_project_ids,
+)
 
 router = APIRouter(prefix="/api/tools", tags=["tools"])
 
@@ -48,22 +66,173 @@ def catalog() -> list[dict]:
     # `create_project` only without one.
     anywhere = build(None, None, None, True)
     inside = build(None, SimpleNamespace(id=0, code=""), None, True, role="admin")
-    rows = {t.name: {"name": t.name, "agent": True, "mcp": [], "writes": t.writes,
+    rows = {t.name: {"name": t.name, "title": t.title, "summary": t.summary,
+                     "agent": True, "mcp": [], "writes": t.writes,
                      "description": t.description, "args": _agent_args(t.schema)}
             for t in (*anywhere, *inside)}
     for m in oddjob_mcp.MANIFEST.values():
         row = rows.get(m.agent_equivalent or m.name)
         if row is None:
             row = rows[m.name] = {
-                "name": m.name, "agent": False, "mcp": [], "writes": m.writes,
+                "name": m.name, "title": m.title, "summary": m.summary,
+                "agent": False, "mcp": [], "writes": m.writes,
                 "description": m.description, "args": []}
-        row["mcp"].append({"name": m.name, "description": m.description, "args": [
+        row["mcp"].append({"name": m.name, "title": m.title,
+                           "description": m.description, "args": [
             {"name": n, "type": p["annotation"], "required": p["required"],
              "description": ""} for n, p in m.params.items()]})
         row["writes"] = row["writes"] or m.writes
+    for row in rows.values():
+        row["kind"] = tooldefs.kind_of(row["name"], row["writes"])
     return sorted(rows.values(), key=lambda r: r["name"])
 
 
 @router.get("")
-async def tools(_: User = Depends(get_current_user)):
-    return {"items": catalog()}
+async def tools(user: User = Depends(get_current_user),
+                session: AsyncSession = Depends(get_session)):
+    changed = await toolrun.policies(session)
+    items = catalog()
+    for row in items:
+        name = row["name"]
+        row["approval_default"] = tooldefs.default_approval(name)
+        row["require_approval"] = row["writes"] and changed.get(
+            name, row["approval_default"])
+    return {"items": items,
+            "can_edit": await is_site_admin_member(session, user.id)}
+
+
+class PolicyIn(BaseModel):
+    require_approval: bool
+
+
+@router.patch("/{name}")
+async def set_policy(name: str, body: PolicyIn,
+                     user: User = Depends(require_person),
+                     session: AsyncSession = Depends(get_session)):
+    """Whether calls of this tool wait for a person, on the whole site."""
+    if not await is_site_admin_member(session, user.id):
+        raise HTTPException(403, "only a site admin can change Require Approval")
+    row = next((t for t in catalog() if t["name"] == name), None)
+    if row is None or not row["writes"]:
+        raise HTTPException(404, f"no tool {name!r} that changes anything")
+    default = tooldefs.default_approval(name)
+    policy = await session.get(ToolPolicy, name)
+    if body.require_approval == default:
+        if policy is not None:
+            await session.delete(policy)
+    elif policy is None:
+        session.add(ToolPolicy(name=name, require_approval=body.require_approval,
+                               updated_by_id=user.id))
+    else:
+        policy.require_approval, policy.updated_by_id = body.require_approval, user.id
+    await audit.record(
+        session, "ui", "tool.require_approval", user=user,
+        detail=f"Require Approval switched "
+               f"{'on' if body.require_approval else 'off'} for {name}")
+    await session.commit()
+    return {"name": name, "require_approval": body.require_approval,
+            "approval_default": default}
+
+
+class CallIn(BaseModel):
+    tool: str = Field(max_length=128)
+    project: str | None = Field(default=None, max_length=64)
+    args: dict = Field(default_factory=dict)
+
+
+async def _project(session: AsyncSession, user: User, code: str | None) -> Project | None:
+    """The project a call names, or None where it names none this person sees."""
+    if not code:
+        return None
+    pr = (await session.execute(
+        select(Project).where(Project.code == code.strip().upper()))).scalar_one_or_none()
+    if pr is None or await effective_role(session, user, pr.id) is None:
+        return None
+    return pr
+
+
+def _context(request: Request, user: User, project: Project | None,
+             rules: bool) -> gate.GateContext:
+    key = getattr(request.state, "api_key_name", None)
+    return gate.GateContext(
+        project_id=project.id if project else None, session_id=None,
+        user_id=user.id, rules=rules,
+        key_bypass=key if getattr(request.state, "api_key_bypass", False) else None)
+
+
+@router.post("/run")
+async def run_tool(body: CallIn, request: Request,
+                   user: User = Depends(get_current_user),
+                   session: AsyncSession = Depends(get_session)):
+    """Run one of the shared tools as the holder of this API key.
+
+    A refusal is an answer (`error`), not an HTTP error: the model reads it.
+    """
+    op = tooldefs.BY_NAME.get(body.tool)
+    if op is None or not op.mcp:
+        raise HTTPException(404, f"no tool {body.tool!r}")
+    pr = await _project(session, user, body.project)
+    if pr is None and (op.project_bound or body.project):
+        raise HTTPException(404, f"no project {body.project!r}" if body.project
+                            else f"{op.name} needs a project")
+    ctx = _context(request, user, pr, rules=True)
+    caller = toolrun.Caller(
+        user=user, project=pr, via="mcp",
+        key=getattr(request.state, "api_key_name", None),
+        authorization=request.headers.get("Authorization"))
+
+    # The tool works in sessions of its own; do not hold this one open.
+    await release(session)
+    with gate.active(ctx):
+        return await toolrun.call(op, body.args, caller)
+
+
+@router.post("/gate")
+async def may_run(body: CallIn, request: Request,
+                  user: User = Depends(get_current_user),
+                  session: AsyncSession = Depends(get_session)):
+    """Whether an MCP tool that calls a route of its own may do so now.
+
+    The route still applies the caller's role. Rules written for the built-in
+    agent are not applied: they name that agent's arguments.
+    """
+    pr = await _project(session, user, body.project)
+    if pr is None and body.tool == "triage_findings":
+        ids = body.args.get("ids") or []
+        if isinstance(ids, list) and ids and all(type(i) is int for i in ids):
+            pids = set((await session.execute(
+                select(Target.project_id).join(Vuln, Vuln.target_id == Target.id)
+                .where(Vuln.id.in_(ids[:2000])))).scalars())
+            if len(pids) == 1 and await effective_role(session, user, min(pids)):
+                pr = await session.get(Project, pids.pop())
+    if pr is not None:
+        role = await effective_role(session, user, pr.id)
+        need = tooldefs.min_role(body.tool)
+        if need != "site" and ROLE_ORDER[role] < ROLE_ORDER[need]:
+            return {"allow": True}      # refused by the route, not by a person
+    with gate.active(_context(request, user, pr, rules=False)):
+        d = await gate.decide(body.tool, body.args)
+    if d is None or d.allow:
+        return {"allow": True}
+    return {"allow": False, "error": d.reason, "approval_required": True,
+            "approval_id": d.approval_id}
+
+
+@router.get("/approvals/{approval_id}")
+async def approval_status(approval_id: int,
+                          user: User = Depends(get_current_user),
+                          session: AsyncSession = Depends(get_session)):
+    a = await session.get(Approval, approval_id)
+    ids = await visible_project_ids(session, user)
+    if a is None or not (ids is None or a.requested_by_id == user.id
+                         or a.project_id in ids):
+        raise HTTPException(404, f"no approval {approval_id}")
+    said = {
+        "pending": "Nobody has decided yet. It has not run.",
+        "denied": "A person refused it. Do not try it another way.",
+        "approved": ("It already ran." if a.ran_at else
+                     f"Approved. Call {a.tool_name} again with exactly the same "
+                     "arguments to run it, once."),
+    }
+    return {"id": a.id, "tool": a.tool_name, "status": a.status, "note": a.note,
+            "ran": a.ran_at is not None, "next": said[a.status]}

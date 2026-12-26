@@ -503,8 +503,9 @@ export function StandingOrdersControls({ project }: { project: string }) {
         help={'Approves, with nobody looking, what agentic testing would wait '
           + 'for: starting a session on each finished target, and inside it '
           + 'hand-written requests, nuclei runs and fuzzing against that '
-          + 'target. Recorded as approved automatically, under your name. It '
-          + 'allows nothing more: scope, rules of engagement, deny rules, the '
+          + 'target. It also covers changing and deleting what is recorded on '
+          + 'that target. Recorded as approved automatically, under your name. '
+          + 'It allows nothing more: scope, rules of engagement, deny rules, the '
           + 'Ghost-only rule and budgets still apply, and a host shared with '
           + 'another project still asks a person.'}>
         <FormControlLabel

@@ -45,7 +45,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictBool
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1366,6 +1366,36 @@ async def unarchive_report(report_id: int,
         await session.refresh(report)
         await _publish("unarchive", pr.code, report.id)
     return await _out(session, report, pr.code, user)
+
+
+@router.delete("/{report_id}", status_code=204)
+async def delete_report(report_id: int,
+                        user: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    """Delete an archived report for good: revisions, files and history.
+
+    Archived first, so that a report in use is not one request from gone. A
+    report of the retired generator cannot be archived and goes directly.
+    """
+    report, pr = await _project_for_report(session, user, "admin", report_id, lock=True)
+    if report.archived_at is None and not legacy.is_legacy(report):
+        raise HTTPException(409, "archive this report first; only an archived "
+                                 "report can be deleted")
+    held = (await session.execute(
+        select(ReportFile.blob_id).join(
+            ReportRevision, ReportRevision.id == ReportFile.revision_id)
+        .where(ReportRevision.report_id == report.id).distinct())).scalars().all()
+    await _audit(session, user, "report.delete", report, pr.code,
+                 f"report {report.id} {report.title!r}, {report.revision} revision(s)")
+    await session.delete(report)
+    await session.flush()
+    # A file's bytes are shared by everything that attached the same ones.
+    await session.execute(delete(ReportBlob).where(
+        ReportBlob.id.in_(held),
+        ~select(ReportFile.id).where(ReportFile.blob_id == ReportBlob.id).exists())
+        .execution_options(synchronize_session=False))
+    await session.commit()
+    await _publish("delete", pr.code, report_id)
 
 
 @router.post("/{report_id}/upgrade", response_model=ReportDetail)

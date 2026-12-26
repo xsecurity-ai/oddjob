@@ -35,7 +35,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import roe, targetshare
+from .. import roe, targetshare, tooldefs
 from ..cooperate import Slicer
 from ..events import broker
 from ..models import (
@@ -637,6 +637,9 @@ async def take_approved(session: AsyncSession, thread: int) -> list[tuple[int, s
         .order_by(Approval.id).with_for_update())).scalars().all()
     out = []
     for a in rows:
+        if tooldefs.MASK in a.subject:
+            # A secret is not in the record: the agent makes the call again.
+            continue
         a.ran_at = _now()
         if (args := call_of(a)) is not None:
             out.append((a.id, a.tool_name, args))

@@ -205,6 +205,9 @@ SUITES = [
     # Server: the approval gate end to end -- rules over HTTP, and the
     # enforcement/turbo/provenance through the tool chokepoint.
     "tests/approvaltest.py",
+    # Server + DB: the create/edit/delete tools on both surfaces, delete
+    # confirmation, Require Approval and every switch that skips it.
+    "tests/toolcrudtest.py",
     # Server + DB: unattended missions, with the model faked in-process and
     # the server's own mission worker off so the suite drives it.
     "tests/missionstest.py",

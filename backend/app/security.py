@@ -183,6 +183,7 @@ async def get_current_user(request: Request,
                 # it, so "who tried this" says "claude-laptop" rather
                 # than only the person who minted the key.
                 request.state.api_key_name = k.name
+                request.state.api_key_bypass = k.bypass_approvals
                 return u
             break
         raise HTTPException(401, "invalid or revoked api key")
@@ -197,6 +198,17 @@ async def get_current_user(request: Request,
     # back and detached the ORM user.
     request.state.audit_actor = _AuditActor(u.id, u.username)
     return u
+
+
+async def require_person(request: Request,
+                         user: User = Depends(get_current_user)) -> User:
+    """Somebody signed in to the UI: not an API key, and not a tool a model
+    called. What releases a model's calls is decided here and nowhere else."""
+    from .toolrun import IN_TOOL
+    if getattr(request.state, "api_key_name", None) is not None or IN_TOOL.get():
+        raise HTTPException(403, "a person signed in to Oddjob has to do this; "
+                                 "an API key or an agent cannot")
+    return user
 
 
 async def require_site_admin(user: User = Depends(get_current_user),

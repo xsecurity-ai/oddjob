@@ -1,17 +1,23 @@
 import { useMemo, useState } from 'react'
 import {
-  Box, Dialog, DialogContent, DialogTitle, Link, MenuItem, TextField, Typography,
+  Alert, Box, Dialog, DialogContent, DialogTitle, Link, MenuItem, Switch, TextField, Typography,
 } from '@mui/material'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
 import { req } from '../lib/api'
 import type { ColumnDef } from '../lib/columns'
 import { neon } from '../theme'
 
 interface Arg { name: string; type: string; required: boolean; description: string }
+type Kind = 'read' | 'create' | 'update' | 'delete'
 interface ToolRow {
-  name: string; description: string; agent: boolean; writes: boolean
+  name: string; title: string; summary: string; description: string; agent: boolean; writes: boolean
+  kind: Kind; require_approval: boolean
   args: Arg[]; mcp: { name: string; description: string; args: Arg[] }[]
+}
+
+const KIND_COLOR: Record<Kind, string> = {
+  read: neon.muted, create: neon.green, update: neon.orange, delete: neon.pink,
 }
 
 const who = (t: ToolRow) => [t.agent && 'agent', t.mcp.length > 0 && 'MCP']
@@ -35,21 +41,35 @@ function Args({ title, args }: { title: string; args: Arg[] }) {
   )
 }
 
-/** Every tool the built-in agent and the MCP server offer. Read only. */
+/** Every tool the built-in agent and the MCP server offer, and which of them
+ *  wait for a person. A site admin changes that here. */
 export function ToolsView() {
   const [surface, setSurface] = useState<'all' | 'agent' | 'mcp'>('all')
+  const [kind, setKind] = useState<'all' | Kind>('all')
+  const [approval, setApproval] = useState<'all' | 'yes' | 'no'>('all')
   const [open, setOpen] = useState<ToolRow | null>(null)
+  const qc = useQueryClient()
   const list = useQuery({ queryKey: ['tools'],
-    queryFn: () => req<{ items: ToolRow[] }>('/api/tools') })
+    queryFn: () => req<{ items: ToolRow[]; can_edit: boolean }>('/api/tools') })
+  const canEdit = list.data?.can_edit ?? false
+  const { mutate: require, isPending, error: failed } = useMutation({
+    mutationFn: (v: { name: string; on: boolean }) =>
+      req(`/api/tools/${encodeURIComponent(v.name)}`, {
+        method: 'PATCH', body: JSON.stringify({ require_approval: v.on }) }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['tools'] }),
+  })
   const rows = useMemo(() => (list.data?.items ?? [])
     .filter((t) => surface === 'all' || (surface === 'agent' ? t.agent : t.mcp.length > 0))
+    .filter((t) => kind === 'all' || t.kind === kind)
+    .filter((t) => approval === 'all' || t.require_approval === (approval === 'yes'))
     .map((t) => {
       // The agent's arguments where it has the tool; otherwise what MCP asks for.
       const args = t.agent ? t.args : t.mcp[0]?.args ?? []
-      return { ...t, id: t.name, offered: who(t), access: t.writes ? 'writes' : 'reads',
+      return { ...t, id: t.name, offered: who(t),
+        approval: t.require_approval ? 'required' : '',
         mcpNames: t.mcp.map((m) => m.name).join(', '),
         arguments: args.map((a) => `${a.name}${a.required ? '*' : ''}`).join(', ') }
-    }), [list.data, surface])
+    }), [list.data, surface, kind, approval])
   const columns = useMemo<ColumnDef[]>(() => [
     { field: 'name', headerName: 'Tool', flex: 1, minWidth: 220,
       // A button, so a keyboard reaches what the row click does.
@@ -64,24 +84,35 @@ export function ToolsView() {
       ) },
     { field: 'description', headerName: 'Description', flex: 3, minWidth: 340 },
     { field: 'offered', headerName: 'Offered to', width: 130 },
-    { field: 'access', headerName: 'Access', width: 100,
+    { field: 'kind', headerName: 'Type', width: 90,
       renderCell: ({ row: t }) => (
-        <Box component="span" sx={{ color: t.writes ? neon.orange : neon.muted }}>
-          {t.access}
-        </Box>
+        <Box component="span" sx={{ color: KIND_COLOR[t.kind as Kind] }}>{t.kind}</Box>
       ) },
+    { field: 'approval', headerName: 'Require Approval', width: 175,
+      renderCell: ({ row: t }) => (!t.writes ? '' : canEdit ? (
+        <Switch size="small" checked={t.require_approval} disabled={isPending}
+          slotProps={{ input: { 'aria-label': `Require Approval for ${t.name}` } }}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => require({ name: t.name, on: e.target.checked })} />
+      ) : t.approval) },
     { field: 'arguments', headerName: 'Arguments (* required)', flex: 1, minWidth: 240 },
     { field: 'mcpNames', headerName: 'MCP name', width: 200 },
-  ], [])
+  ], [canEdit, isPending, require])
 
   return (
     <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0, display: 'flex',
                flexDirection: 'column' }}>
+      {failed && <Alert severity="error">{failed.message}</Alert>}
+      <Typography sx={{ fontSize: 12, color: neon.muted, mb: 1 }}>
+        A tool with Require Approval waits for a person under AI, Waiting Approvals.
+        Auto-approve on a chat, a project or an API key skips that, deletes and admin changes
+        included.
+      </Typography>
       <DataTable rows={rows} columns={columns} tableId="tools" siteWideExport
         loading={list.isLoading} error={list.error}
         initialSort={{ field: 'name', sort: 'asc' }}
         onRowClick={(t: ToolRow) => setOpen(t)} activeRowId={open?.name}
-        extraActions={
+        extraActions={<>
           <TextField select size="small" label="Offered to" value={surface}
             onChange={(e) => setSurface(e.target.value as 'all' | 'agent' | 'mcp')}
             sx={{ minWidth: 140 }}>
@@ -89,7 +120,20 @@ export function ToolsView() {
             <MenuItem value="agent">The agent</MenuItem>
             <MenuItem value="mcp">MCP clients</MenuItem>
           </TextField>
-        } />
+          <TextField select size="small" label="Type" value={kind}
+            onChange={(e) => setKind(e.target.value as 'all' | Kind)} sx={{ minWidth: 110 }}>
+            {['all', 'read', 'create', 'update', 'delete'].map((k) => (
+              <MenuItem key={k} value={k}>{k}</MenuItem>
+            ))}
+          </TextField>
+          <TextField select size="small" label="Approval" value={approval}
+            onChange={(e) => setApproval(e.target.value as 'all' | 'yes' | 'no')}
+            sx={{ minWidth: 130 }}>
+            <MenuItem value="all">all</MenuItem>
+            <MenuItem value="yes">required</MenuItem>
+            <MenuItem value="no">not required</MenuItem>
+          </TextField>
+        </>} />
       <Dialog open={!!open} onClose={() => setOpen(null)} fullWidth maxWidth="md">
         <DialogTitle>{open?.name}</DialogTitle>
         <DialogContent>
