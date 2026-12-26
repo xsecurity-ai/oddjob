@@ -66,7 +66,7 @@ async def list_checks(pr: Project = Depends(require_project("readonly")),
         try:
             out.append(_row(parse(r.definition), r))
         except BadCheck as e:
-            out.append({"slug": r.slug, "name": r.slug, "description": str(e),
+            out.append({"slug": r.slug, "name": r.slug, "description": e.reason,
                         "category": "custom", "noise": "normal", "references": [],
                         "built_in": False, "state": "off", "created_by": r.created_by,
                         "reviewed_by": r.reviewed_by})

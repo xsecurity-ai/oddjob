@@ -23,7 +23,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import ssl
 import stat
 import subprocess
@@ -205,7 +204,7 @@ class GitServer(BaseHTTPRequestHandler):
     def _say(self, status, data, **h):
         self.send_response(status)
         for k, v in h.items():
-            self.send_header(k, re.sub(r"[\r\n]", "", v))
+            self.send_header(k, v.replace("\r", "").replace("\n", ""))
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

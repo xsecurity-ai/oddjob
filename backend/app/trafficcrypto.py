@@ -79,6 +79,10 @@ ENV_KEY = secretcrypto.ENV_KEY
 class WebBodyDecryptError(Exception):
     """A sealed body is present but cannot be opened with the current key."""
 
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
 
 def _raw() -> str | None:
     """The configured key material, or None when the feature is off.
