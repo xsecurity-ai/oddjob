@@ -46,7 +46,9 @@ export interface RepoLink {
 export interface RepositoryDetail extends RepositoryRow {
   web_url: string | null; refusal: string | null; confirmable: boolean
   pulls: PullRow[]; scans: ScanRow[]; links: RepoLink[]; leads: Record<string, number>
-  dependencies: number; ghosts: GhostChoice[]
+  dependencies: number; ghosts: GhostChoice[]; scanned_automatically: boolean
+  /** Which model would read the source, and why it may not. */
+  source_model: { provider: string | null; model: string | null; local: boolean; refusal: string | null }
 }
 export interface RepoCheck {
   provider: string; url: string; owner: string | null; name: string; scheme: string; host: string
@@ -122,6 +124,7 @@ export const repositoriesApi = {
   leads: (id: number) => req<Lead[]>(at(id, '/leads')),
   lead: (id: number, lead: number, action: 'link' | 'queue' | 'dismiss' | 'reset') =>
     post(at(id, `/leads/${lead}`), { action }),
+  test: (id: number, target_id: number) => post<{ session_id: number; host: string }>(at(id, '/test'), { target_id }),
   link: (id: number, body: { target_id?: number; software_id?: number; host?: string }) => post(at(id, '/links'), body),
   unlink: (id: number, link: number) => req<void>(at(id, `/links/${link}`), { method: 'DELETE' }),
 }

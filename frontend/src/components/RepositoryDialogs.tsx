@@ -5,6 +5,7 @@ import {
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
+import { push } from '../lib/route'
 import {
   ACCESS_LABEL, PROVIDER_LABEL, SCANNERS, SCANNER_LABEL, openRepository, pullOrigin, repositoriesApi,
   type CredentialIn, type GhostChoice, type RepoCheck, type RepositoryDetail,
@@ -246,6 +247,37 @@ export function ScanDialog({ repo, onClose }: { repo: RepositoryDetail; onClose:
     </Stack></DialogContent>
     <DialogActions><Button onClick={onClose}>Cancel</Button>
       <Button variant="contained" disabled={!scan.length || run.isPending} onClick={() => run.mutate()}>Scan</Button></DialogActions>
+  </Dialog>
+}
+
+/** A session that reads the code and tests the host running it. */
+export function TestFromSourceDialog({ repo, targetId, onClose }: {
+  repo: RepositoryDetail; targetId?: number; onClose: () => void
+}) {
+  const hosts = repo.links.filter((l) => l.target_id && l.host)
+  const [target, setTarget] = useState(String(targetId ?? hosts[0]?.target_id ?? ''))
+  const run = useMutation({ mutationFn: () => repositoriesApi.test(repo.id, Number(target)), onSuccess: () => {
+    onClose()
+    push({ view: 'sessions', project: repo.project_code })
+  } })
+  const m = repo.source_model
+  const name = [m.provider, m.model].filter(Boolean).join(', ') || 'No model is set up'
+  return <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+    <DialogTitle>Test from source</DialogTitle>
+    <DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
+      <Typography variant="body2">Opens an agentic session that looks for flaws in {repo.name}, then tests them on one
+        host through a Ghost. This project's approval settings apply, as in any session.</Typography>
+      {hosts.length ? <TextField select size="small" label="Host that runs this code" value={target} onChange={(e) => setTarget(e.target.value)}>
+        {hosts.map((l) => <MenuItem key={l.id} value={String(l.target_id)}>{l.host}</MenuItem>)}
+      </TextField> : <Alert severity="info">Link this repository to the host that runs it first, on the Summary tab.</Alert>}
+      {m.refusal ? <Alert severity="error">{m.refusal}</Alert>
+        : <Alert severity={m.local ? 'info' : 'warning'}>{m.local
+          ? `Source code will be read by your local model (${name}).`
+          : `Source code from this repository will be sent to an outside model (${name}). Site Config, Agent can limit this to local models.`}</Alert>}
+      {run.error && <Alert severity="error">{run.error.message}</Alert>}
+    </Stack></DialogContent>
+    <DialogActions><Button onClick={onClose}>Cancel</Button>
+      <Button variant="contained" disabled={!target || !!m.refusal || run.isPending} onClick={() => run.mutate()}>Start session</Button></DialogActions>
   </Dialog>
 }
 

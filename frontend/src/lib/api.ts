@@ -67,6 +67,7 @@ export interface Project {
   agentic_testing: boolean
   /** Standing order: approve what those sessions would wait for. */
   agentic_auto_approve: boolean
+  auto_repo_scan: boolean
   /** "off", or the lowest severity worth proving — the value is a
    *  floor, so "medium" covers medium, high and critical. */
   auto_poc: string

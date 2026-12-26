@@ -1274,6 +1274,7 @@ async def update_project(project: str, body: ProjectUpdate,
     # Captured before the setattr loop overwrites them.
     orders_before = {f: _order_on(f, getattr(pr, f, None))
                      for f in _STANDING_ORDER_FIELDS}
+    repo_scan_before = pr.auto_repo_scan
     # A moved destination has not been seen yet, so nobody is asked about it.
     moving = ["slack_channel", "slack_token", "slack_delivery"]
     if not data.get("slack_channel", pr.slack_channel):
@@ -1306,7 +1307,8 @@ async def update_project(project: str, body: ProjectUpdate,
         # and an authorisation is changed by saying which way.
         if k in ("validate_secrets", "nmap_aggressive",
                  "autonomy_fire_probes", "auto_version_confirm",
-                 "agentic_testing", "agentic_auto_approve") and v is None:
+                 "agentic_testing", "agentic_auto_approve",
+                 "auto_repo_scan") and v is None:
             continue
         setattr(pr, k, v)
     # Who switched each agentic standing order on: sessions act with those
@@ -1325,6 +1327,12 @@ async def update_project(project: str, body: ProjectUpdate,
                     detail=f"{label} switched {'on' if on else 'off'}")
             elif on:
                 setattr(pr, by, user.id)   # re-affirmed by somebody current
+    if data.get("auto_repo_scan") is not None and data["auto_repo_scan"] != repo_scan_before:
+        await audit.record(
+            session, "ui", "project.auto_repo_scan", user=user, project_code=pr.code,
+            detail=f"repository scanning switched {'on' if pr.auto_repo_scan else 'off'}")
+        from ..repos.work import worker as _repo_worker
+        _repo_worker.wake()
     if data.get("agentic_testing") is False:
         from ..agent import sessions
         await sessions.stop_project(

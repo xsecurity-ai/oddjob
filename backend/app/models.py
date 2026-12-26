@@ -395,6 +395,10 @@ class Project(Base, TimestampMixin):
     #: Approve what those sessions would otherwise hold for a person. It
     #: widens nothing: scope, the rules of engagement, deny rules and
     #: budgets apply as before. A separate decision from the one above.
+    #: "Scan repositories": every pull is followed by the scanners, and
+    #: repositories are pulled again on a schedule (repos/service.py).
+    auto_repo_scan: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
     agentic_auto_approve: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
     #: Who switched each on. Sessions act with the first one's rights, and
@@ -5868,6 +5872,9 @@ class AgentMission(Base, TimestampMixin):
     #: The port-scan task that began the scan generation a session answers.
     #: Not a foreign key: it is a mark, and outlives the task row.
     scan_gen: Mapped[int | None] = mapped_column(Integer)
+    #: "Test from source": the repository a session reads while it tests.
+    repository_id: Mapped[int | None] = mapped_column(
+        ForeignKey("repositories.id", ondelete="SET NULL"), index=True)
     #: Since when a session has been unable to act (approval, no Ghost).
     #: That time is not charged against its time budget.
     blocked_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

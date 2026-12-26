@@ -3,7 +3,7 @@ import { Alert, Box, Button, Chip, CircularProgress, Link, Stack, Tab, Tabs, Tex
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { humanBytes } from '../lib/evidence'
 import { DataTable } from './DataTable'
-import { DeleteRepositoryDialog, EditRepositoryDialog, PullDialog, ScanDialog } from './RepositoryDialogs'
+import { DeleteRepositoryDialog, EditRepositoryDialog, PullDialog, ScanDialog, TestFromSourceDialog } from './RepositoryDialogs'
 import { RepositoryFiles } from './RepositoryFiles'
 import { useAuth } from '../lib/auth'
 import type { ColumnDef } from '../lib/columns'
@@ -23,7 +23,7 @@ const place = (path: string | null, line: number | null) => (path ? `${path}${li
 export function RepositoryDetails({ id, onClose }: { id: number; onClose: () => void }) {
   const { canWrite } = useAuth()
   const [tab, setTab] = useTab(TABS, 'summary', useRouteParam('tab'))
-  const [dialog, setDialog] = useState<'pull' | 'scan' | 'edit' | 'delete' | null>(null)
+  const [dialog, setDialog] = useState<'pull' | 'scan' | 'edit' | 'delete' | 'test' | null>(null)
   const q = useQuery({ queryKey: ['repository', id], queryFn: () => repositoriesApi.get(id), retry: false,
     refetchInterval: (x) => ['queued', 'pulling'].includes(x.state.data?.status ?? '')
       || x.state.data?.scans.some((s) => ['queued', 'running'].includes(s.status)) ? 4000 : false })
@@ -50,6 +50,7 @@ export function RepositoryDetails({ id, onClose }: { id: number; onClose: () => 
         {repo.provider !== 'upload' && <Button size="small" variant="outlined" disabled={busy || !!repo.refusal} onClick={() => setDialog('pull')}>
           {repo.commit ? 'Pull again' : 'Pull'}</Button>}
         <Button size="small" variant="outlined" disabled={!repo.commit || !!repo.refusal} onClick={() => setDialog('scan')}>Scan</Button>
+        <Button size="small" variant="outlined" disabled={!repo.commit || !!repo.refusal} onClick={() => setDialog('test')}>Test from source</Button>
         <Button size="small" onClick={() => setDialog('edit')}>Edit</Button>
         <Button size="small" color="error" onClick={() => setDialog('delete')}>Delete</Button>
       </>}
@@ -70,6 +71,7 @@ export function RepositoryDetails({ id, onClose }: { id: number; onClose: () => 
     </Box>
     {dialog === 'pull' && <PullDialog repo={repo} onClose={() => setDialog(null)} />}
     {dialog === 'scan' && <ScanDialog repo={repo} onClose={() => setDialog(null)} />}
+    {dialog === 'test' && <TestFromSourceDialog repo={repo} onClose={() => setDialog(null)} />}
     {dialog === 'edit' && <EditRepositoryDialog repo={repo} onClose={() => setDialog(null)} />}
     {dialog === 'delete' && <DeleteRepositoryDialog repo={repo} onClose={() => setDialog(null)} onDeleted={onClose} />}
   </Box>
@@ -106,6 +108,7 @@ function Summary({ repo, write }: { repo: RepositoryDetail; write: boolean }) {
     ['Default branch', repo.default_branch ?? '—'], ['Pulled branch, tag or commit', repo.ref ?? 'Default branch'],
     ['History', repo.full_history ? `Full (${(repo.commits ?? 0).toLocaleString()} commits)` : 'Latest commit only'],
     ['Last pulled', when(repo.pulled_at)],
+    ['Standing order', repo.scanned_automatically ? 'Scan repositories is on' : 'Scan repositories is off'],
     ['Size', repo.commit ? `${repo.file_count.toLocaleString()} files, ${humanBytes(repo.size_bytes)}` : '—'],
     ...(skipped.length ? [['Left out', skipped.map(([k, n]) => `${k}: ${n}`).join(', ')] as [string, string]] : []),
   ]

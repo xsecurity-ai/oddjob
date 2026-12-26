@@ -522,6 +522,15 @@ SPEC = [
              "cannot create, edit or delete anything. Turn it on only when "
              "you want it filing findings and adding targets on your behalf."},
 
+    {"key": "agent.source_code", "group": "Agent",
+     "label": "Repository source code and models", "type": "select",
+     "options": ["configured", "local", "never"], "default": "configured",
+     "help": "Which models may read files of the repositories pulled into a "
+             "project. Configured: the model set above, wherever it runs, and "
+             "MCP clients. Local: only the local provider. Never: no model; "
+             "people can still browse. Findings quote file names and may quote "
+             "a line, and are not covered by this."},
+
     {"key": "agent.egress_enforce", "group": "Agent",
      "label": "Scope on agent-directed external requests", "type": "select",
      "options": ["enforce", "warn"], "default": "enforce",
@@ -632,6 +641,9 @@ SPEC = [
      "label": "Largest single file (MB)", "type": "number", "default": 5,
      "help": "A larger file is left out of the copy and counted, so the page "
              "says how many are missing."},
+    {"key": "repos.repull_hours", "group": "Repositories",
+     "label": "Hours between automatic pulls", "type": "number", "default": 24,
+     "help": "For projects with the Scan repositories standing order on."},
     {"key": "repos.osv_lookup", "group": "Repositories",
      "label": "Check dependencies against osv.dev", "type": "bool",
      "default": True,

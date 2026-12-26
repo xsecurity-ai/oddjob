@@ -160,6 +160,8 @@ class Worker:
             if scan is not None:
                 await scans.run(s, scan)
                 return True
+            if await service.standing_order(s):
+                return True
         return False
 
     async def _loop(self) -> None:

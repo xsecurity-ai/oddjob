@@ -2641,6 +2641,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
     ]
     from .softwaretools import build_software_tools
     reads += build_software_tools(session, project, user, allow_writes, scope_ids, role)
+    from .repotools import build_repository_tools
+    reads += build_repository_tools(session, project, user, allow_writes, scope_ids, role)
     # Response headers of captured exchanges (issue #431): read-only.
     from .webheadertools import build_webheader_tools
     reads += build_webheader_tools(session, tscoped)

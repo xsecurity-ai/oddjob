@@ -73,6 +73,10 @@ router = APIRouter(prefix="/api/repositories", tags=["repositories"],
 
 Access = Literal["public", "client_provided", "credential_found", "exposed_git"]
 Tool = Literal["semgrep", "trufflehog", "osv"]
+#: Who will read the answer; see `service.source_refusal`. Stated by the
+#: caller, as the MCP server does: it is how an honest client says that a
+#: model is on the other end, and not a permission.
+Audience = Literal["person", "agent", "mcp"]
 
 
 # --------------------------------------------------------------- shapes
@@ -203,6 +207,12 @@ def _out(r: Repository, code: str, findings: int = 0) -> RepoOut:
            if k not in ("project_code", "credential", "skipped", "findings")}
     return RepoOut(**own, project_code=code, credential=r.cred_kind,
                    skipped=json.loads(r.skipped or "{}"), findings=findings)
+
+
+def _label(r: Repository) -> str:
+    """owner/name for a prompt: one line, plain characters."""
+    return "".join(c if c.isalnum() or c in "._/-" else "-"
+                   for c in "/".join(x for x in (r.owner, r.name) if x))[:120]
 
 
 def _parse(url: str, access: str) -> urls.Location:
@@ -476,7 +486,58 @@ async def get_repository(repo_id: int, user: User = Depends(get_current_user),
                   for ln, host, sw in links],
         "leads": leads, "dependencies": deps or 0,
         "ghosts": await _ghosts(session, pr),
+        "source_model": await service.source_model(session),
+        "scanned_automatically": pr.auto_repo_scan,
     }
+
+
+@router.get("/{repo_id}/map")
+async def read_map(repo_id: int, user: User = Depends(get_current_user),
+                   session: AsyncSession = Depends(get_session)):
+    """What is known of the code without reading its files."""
+    repo, _ = await _load(session, user, repo_id)
+    return await service.code_map(session, repo)
+
+
+class TestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_id: int
+
+
+@router.post("/{repo_id}/test", status_code=201)
+async def test_from_source(repo_id: int, body: TestIn,
+                           user: User = Depends(get_current_user),
+                           session: AsyncSession = Depends(get_session)):
+    """Open an agentic session on a linked host that reads this repository.
+
+    An ordinary session in every other way: the standing order must be on, the
+    host in scope and its scans over, it waits for approval, and everything it
+    sends goes through a Ghost.
+    """
+    from ..agent import sessions
+    repo, pr = await _load(session, user, repo_id, "user")
+    if why := (await service.source_refusal(session, "agent")
+               or await service.refusal(session, pr, repo)):
+        raise HTTPException(403, why)
+    if not repo.snapshot:
+        raise HTTPException(409, "pull this repository first")
+    linked = await session.scalar(select(RepositoryLink.id).where(
+        RepositoryLink.repository_id == repo.id,
+        RepositoryLink.target_id == body.target_id))
+    target = await session.get(Target, body.target_id) if linked else None
+    if target is None or target.kind != "host" or \
+            pr.id not in await targetshare.projects_of(session, target.id):
+        raise HTTPException(409, "link this repository to the host that runs it first")
+    rid, code, host, label = repo.id, pr.code, target.host, _label(repo)
+    try:
+        made = await sessions.start_by_hand(session, pr, target, user, (rid, label))
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    await audit.record(session, audit.current_actor(), "agentic.start", user=user,
+                       project_code=code,
+                       detail=f"session {made} on {host} from repository {rid}")
+    await session.commit()
+    return {"session_id": made, "host": host}
 
 
 @router.patch("/{repo_id}", response_model=RepoOut)
@@ -601,9 +662,11 @@ async def scan_repository(repo_id: int, body: ScanIn,
 #
 # Contributor and up: source code carries credentials, and a reader's view
 # of a finding is redacted for that reason.
-async def _files(session: AsyncSession, user: User, repo_id: int) -> Repository:
+async def _files(session: AsyncSession, user: User, repo_id: int,
+                 audience: str) -> Repository:
     repo, pr = await _load(session, user, repo_id, "user")
-    if why := await service.refusal(session, pr, repo):
+    if why := (await service.source_refusal(session, audience)
+               or await service.refusal(session, pr, repo)):
         raise HTTPException(403, why)
     return repo
 
@@ -619,19 +682,21 @@ async def _read(fn, *args, **kw):
 
 @router.get("/{repo_id}/files")
 async def list_files(repo_id: int, path: str = Query("", max_length=1000),
+                     audience: Audience = "person",
                      user: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
     """One directory of the pulled copy."""
-    return await _read(paths.listing, await _files(session, user, repo_id), path)
+    return await _read(paths.listing, await _files(session, user, repo_id, audience), path)
 
 
 @router.get("/{repo_id}/file")
 async def read_file(repo_id: int, path: str = Query(max_length=1000),
                     start: int = Query(1, ge=1), count: int = Query(2000, ge=1, le=5000),
+                    audience: Audience = "person",
                     user: User = Depends(get_current_user),
                     session: AsyncSession = Depends(get_session)):
     """Lines of one text file."""
-    repo = await _files(session, user, repo_id)
+    repo = await _files(session, user, repo_id, audience)
     out = await _read(paths.read, repo, path, start, count)
     rows = (await session.execute(select(
         Vuln.id, Vuln.line_number, Vuln.title, Vuln.severity).where(
@@ -646,10 +711,11 @@ async def read_file(repo_id: int, path: str = Query(max_length=1000),
 async def search_files(repo_id: int, q: str = Query(min_length=2, max_length=200),
                        path: str = Query("", max_length=1000),
                        limit: int = Query(200, ge=1, le=500),
+                       audience: Audience = "person",
                        user: User = Depends(get_current_user),
                        session: AsyncSession = Depends(get_session)):
     """Fixed text, in file names and contents. Not a pattern."""
-    return await _read(paths.search, await _files(session, user, repo_id), q,
+    return await _read(paths.search, await _files(session, user, repo_id, audience), q,
                        under=path, limit=limit)
 
 

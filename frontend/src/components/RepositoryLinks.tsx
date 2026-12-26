@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Alert, Button, Link, MenuItem, Stack, TextField, Typography } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { TestFromSourceDialog } from './RepositoryDialogs'
 import { STATUS_LABEL, openRepository, repositoriesApi } from '../lib/repositories'
 
 /** The repositories linked to one target or one software record. */
@@ -10,6 +11,8 @@ export function RepositoryLinks({ project, targetId, softwareId, canWrite, onFol
   const qc = useQueryClient()
   const by = targetId ? { target_id: targetId } : { software_id: softwareId }
   const [adding, setAdding] = useState(false)
+  const [testing, setTesting] = useState<number | null>(null)
+  const detail = useQuery({ queryKey: ['repository', testing], queryFn: () => repositoriesApi.get(testing!), enabled: !!testing })
   const linked = useQuery({ queryKey: ['repositories', project, by], queryFn: () => repositoriesApi.list(project, by) })
   const all = useQuery({ queryKey: ['repositories', project], queryFn: () => repositoriesApi.list(project), enabled: adding })
   const link = useMutation({ mutationFn: (id: number) => repositoriesApi.link(id, by),
@@ -19,10 +22,14 @@ export function RepositoryLinks({ project, targetId, softwareId, canWrite, onFol
   return <Stack spacing={0.5} sx={{ alignItems: 'flex-start' }}>
     {linked.error && <Alert severity="warning">Could not load repositories: {linked.error.message}</Alert>}
     {linked.isSuccess && !rows.length && <Typography variant="caption" color="text.secondary">No repositories are linked.</Typography>}
-    {rows.map((r) => <Link key={r.id} component="button" sx={{ textAlign: 'left' }} onClick={() => {
+    {rows.map((r) => <Stack key={r.id} direction="row" spacing={1} sx={{ alignItems: 'center' }}><Link component="button" sx={{ textAlign: 'left' }} onClick={() => {
       onFollow?.()
       openRepository(project, r.id)
-    }}>{[r.owner, r.name].filter(Boolean).join('/')} ({STATUS_LABEL[r.status] ?? r.status}, {r.findings} findings)</Link>)}
+    }}>{[r.owner, r.name].filter(Boolean).join('/')} ({STATUS_LABEL[r.status] ?? r.status}, {r.findings} findings)</Link>
+      {targetId && canWrite && r.commit && <Button size="small" onClick={() => setTesting(r.id)}>Test from source</Button>}
+    </Stack>)}
+    {testing && detail.data && <TestFromSourceDialog repo={detail.data} targetId={targetId} onClose={() => setTesting(null)} />}
+    {testing && detail.error && <Alert severity="error">{detail.error.message}</Alert>}
     {canWrite && !adding && <Button size="small" onClick={() => setAdding(true)}>Link repository</Button>}
     {adding && <TextField select size="small" label="Repository" value="" sx={{ minWidth: 260 }} disabled={link.isPending}
       helperText={all.isSuccess && !rest.length ? 'There is no other repository in this project.' : undefined}

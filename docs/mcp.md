@@ -110,6 +110,7 @@ replay_status("ACME", 4211)
 | **Working memory** | `read_facts` `record_fact` |
 | **Orchestration** | `plan_campaign` `fanout_campaign` `run_campaign` `confirm_campaign` |
 | **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
+| **Repositories** | `list_repositories` `get_repository` `list_repository_files` `read_repository_file` `search_repository` `add_repository` `pull_repository` `scan_repository` `delete_repository` `test_from_source` (a person confirms authorization, uploads, and pulls an exposed `.git`) |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` |

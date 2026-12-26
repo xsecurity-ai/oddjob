@@ -19,7 +19,7 @@ import shutil
 import signal
 import sys
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import func, select, update
@@ -32,6 +32,8 @@ from ..models import (
     AgentTask,
     Project,
     Repository,
+    RepositoryDependency,
+    RepositoryLead,
     RepositoryPull,
     RepositoryScan,
     Target,
@@ -453,7 +455,12 @@ async def _switch(session: AsyncSession, pull: RepositoryPull, repo: Repository,
     await anchor(session, repo)
     # The code map is network-free and is what makes the page useful, so it
     # follows every pull. Scanners run only when somebody asked for them.
-    for tool in ("map", *(x for x in (pull.then_scan or "").split(",") if x)):
+    # The standing order is somebody asking for them after every pull.
+    asked = [x for x in (pull.then_scan or "").split(",") if x]
+    project = await session.get(Project, repo.project_id)
+    if project.auto_repo_scan:
+        asked = list(dict.fromkeys((*asked, *SCANNERS)))
+    for tool in ("map", *asked):
         await queue_scan(session, repo, tool, by=pull.requested_by,
                          changed_only=old is not None and tool in ("semgrep", "trufflehog"),
                          history=tool == "trufflehog" and pull.full_history)
@@ -491,6 +498,110 @@ async def queue_scan(session: AsyncSession, repo: Repository, tool: str, *,
     session.add(s)
     await session.flush()
     return s
+
+
+async def standing_order(session: AsyncSession) -> int:
+    """`Project.auto_repo_scan`: pull again what was last pulled long enough
+    ago. The scans follow from the pull (`_switch`). -> pulls queued.
+
+    Only what a person has already authorized and pulled once. An exposed
+    `.git` is a person's click every time, and an upload has nowhere to be
+    pulled from. A refusal waits for the next interval like a failure does,
+    so a Ghost being offline is not asked about every few seconds.
+    """
+    from ..routers.settings import load_all
+    hours = (await load_all(session)).get("repos.repull_hours")
+    hours = max(1, hours) if isinstance(hours, int) else 24
+    now = datetime.now(UTC)
+    last = (select(func.max(RepositoryPull.created_at))
+            .where(RepositoryPull.repository_id == Repository.id).scalar_subquery())
+    rows = (await session.execute(
+        select(Repository, Project).join(Project, Project.id == Repository.project_id)
+        .where(Project.auto_repo_scan.is_(True), Project.status == "active",
+               Repository.provider != "upload", Repository.access != "exposed_git",
+               Repository.authorized_at.is_not(None), Repository.snapshot.is_not(None),
+               last < now - timedelta(hours=hours))
+        .order_by(Repository.pulled_at).limit(20))).all()
+    made = 0
+    for repo, project in rows:
+        if _held.get(repo.id, now) > now:
+            continue
+        rid, code = repo.id, project.code
+        try:
+            await request_pull(session, project, repo, user=None, source="automation",
+                               full_history=repo.full_history)
+        except (Refused, urls.BadLocation) as e:
+            await session.rollback()
+            _held[rid] = now + timedelta(minutes=30)
+            log.info("standing order: repository %s not pulled: %s", rid, e)
+            return made      # the rollback expired the other rows
+        await session.commit()
+        await changed(code)
+        made += 1
+    return made
+
+
+#: repository id -> when the standing order may ask about it again.
+_held: dict[int, datetime] = {}
+
+
+async def source_refusal(session: AsyncSession, audience: str) -> str | None:
+    """Why source code may not go to a model, or None.
+
+    `audience` is who is asking: "person" (the browser), "agent" (the
+    assistant, whose provider this site chose) or "mcp" (somebody's own
+    client, whose model this site knows nothing about).
+    """
+    if audience == "person":
+        return None
+    from ..routers.settings import load_all
+    cfg = await load_all(session)
+    mode = cfg.get("agent.source_code") or "configured"
+    if mode == "never":
+        return ("reading repository files is off for models on this site "
+                "(Site Config, Agent)")
+    if mode == "local" and (audience == "mcp" or cfg.get("agent.provider") != "local"):
+        return ("this site sends source code to a local model only, and this is "
+                "not one (Site Config, Agent)")
+    return None
+
+
+async def source_model(session: AsyncSession) -> dict:
+    """Which model would read the source, for the notice beside the button."""
+    from ..routers.settings import load_all
+    cfg = await load_all(session)
+    provider = cfg.get("agent.provider")
+    return {"provider": provider, "model": cfg.get(f"agent.{provider}_model") or None,
+            "local": provider == "local",
+            "refusal": await source_refusal(session, "agent")}
+
+
+async def code_map(session: AsyncSession, repo: Repository, limit: int = 150) -> dict:
+    """What is known of the code without reading it: where it answers, what it
+    talks to, what the scanners said. The text in it is the repository's."""
+    leads = (await session.execute(select(RepositoryLead).where(
+        RepositoryLead.repository_id == repo.id, RepositoryLead.state != "dismissed")
+        .order_by(RepositoryLead.kind.desc(), RepositoryLead.value))).scalars().all()
+    by: dict[str, list] = {"route": [], "host": [], "spec": []}
+    for r in leads:
+        by[r.kind].append({"value": f"{r.detail} {r.value}" if r.kind == "route" and r.detail
+                           else r.value, "at": f"{r.file_path}:{r.line_number or 1}"})
+    vulns = (await session.execute(select(Vuln).where(
+        Vuln.repository_id == repo.id, Vuln.triage != "false_positive")
+        .order_by(Vuln.id.desc()).limit(limit))).scalars().all()
+    deps = (await session.execute(select(RepositoryDependency).where(
+        RepositoryDependency.repository_id == repo.id,
+        RepositoryDependency.advisories.is_not(None),
+        RepositoryDependency.advisories != "[]").limit(limit))).scalars().all()
+    return {"repository_id": repo.id, "commit": repo.commit, "files": repo.file_count,
+            "routes": by["route"][:limit], "hosts": by["host"][:limit],
+            "api_descriptions": by["spec"][:limit],
+            "findings": [{"id": v.id, "title": v.title, "severity": v.severity,
+                          "at": f"{v.file_path}:{v.line_number or 1}"} for v in vulns],
+            "vulnerable_dependencies": [
+                {"name": d.name, "version": d.version, "in": d.file_path,
+                 "advisories": json.loads(d.advisories)} for d in deps],
+            "not_listed": {k: len(v) - limit for k, v in by.items() if len(v) > limit}}
 
 
 async def changed(project_code: str) -> None:

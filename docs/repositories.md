@@ -66,5 +66,22 @@ again. Copies are a client's source and often hold secrets, so treat that
 volume as you treat the database. Deleting a repository or its project deletes
 the copy. Findings are kept when only the repository is deleted.
 
+**Scan repositories** is a standing order, off by default. Each pull is then
+followed by all three scans, and repositories that have been pulled once are
+pulled again on a schedule (`repos.repull_hours`, 24), scanning only changed
+files. Uploads and exposed `.git` directories are never pulled by themselves.
+
+**Test from source** opens an agentic session on a linked host. The session is
+given the code map, can read that one repository, and tests what it finds on
+the host through a Ghost. Nothing else about sessions changes: agentic testing
+must be on, the host's scans must be over, and approvals apply.
+
+**Which models may read source code** is `agent.source_code`: the configured
+model wherever it runs (the default, named in the dialog before a session
+starts), local models only, or none. Text from a repository reaches a model
+inside the untrusted-data frame with stored credentials masked. The assistant
+and MCP clients can list, add, pull, scan and delete repositories and read
+files; they cannot confirm that one is authorized, and take no token.
+
 Reading files needs write access to the project, because source code contains
 credentials and a reader's view of a finding is redacted for that reason.
