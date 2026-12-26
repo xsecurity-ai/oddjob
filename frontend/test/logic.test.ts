@@ -9,6 +9,7 @@
  * (symptom: severity listed critical, high, info, low, medium, which
  * reads as a ranking and is the wrong one).
  */
+import { moveColumn, orderColumns } from '../src/lib/columnOrder'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { elapsed, elapsedLong } from '../src/components/GhostTasksTable'
@@ -2770,6 +2771,25 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
   }
   ;(globalThis as { window?: unknown }).window = had
 }
+
+// ---------------------------------------------------------------
+// Columns dragged into another order
+// ---------------------------------------------------------------
+{
+  const cols = ['a', 'b', 'c'].map((field) => ({ field }))
+  const names = (x: { field: string }[]) => x.map((c) => c.field).join('')
+  check('no saved order leaves the view\'s own', names(orderColumns(cols, [])) === 'abc')
+  check('a saved order is applied', names(orderColumns(cols, ['c', 'a', 'b'])) === 'cab')
+  check('a column added since keeps its place after its neighbour',
+        names(orderColumns(cols, ['c', 'a'])) === 'cab')
+  check('a saved name that no longer exists is ignored',
+        names(orderColumns(cols, ['z', 'b', 'a', 'c'])) === 'bac')
+  check('move before', moveColumn(['a', 'b', 'c'], 'c', 'a', false).join('') === 'cab')
+  check('move after', moveColumn(['a', 'b', 'c'], 'a', 'b', true).join('') === 'bac')
+  check('a drop on itself changes nothing',
+        moveColumn(['a', 'b'], 'a', 'a', true).join('') === 'ab')
+}
+
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)
 process.exit(fail ? 1 : 0)

@@ -23,6 +23,7 @@ import { TableFooter } from './TableFooter'
 import type { ExportTable } from '../lib/tableExport'
 import { TableToolbar } from './TableToolbar'
 import { EmptyRows, TableGrid } from './TableGrid'
+import { moveColumn, orderColumns } from '../lib/columnOrder'
 import type { ServerTable } from '../lib/useServerTable'
 import { EntityDialog } from './EntityDialog'
 import { neon, glow } from '../theme'
@@ -137,13 +138,19 @@ export function DataTable({
   // the alternative is a filter that comes back as a 400 and looks like
   // the table is broken. Marking it unfilterable also keeps it out of
   // the search box, which is how Credentials keeps secrets out of it.
-  const shownColumns = useMemo(() => {
+  const allowed = useMemo(() => {
     const ok = server?.filterable
     if (!ok) return columns
     const allow = new Set(ok)
     return columns.map((c) =>
       allow.has(c.field) ? c : { ...c, filterable: false })
   }, [columns, server?.filterable])
+  // In the order the user dragged them into: the grid, the column picker
+  // and an export all follow it.
+  const shownColumns = useMemo(
+    () => orderColumns(allowed, view.order), [allowed, view.order])
+  const moveTo = (moved: string, target: string, after: boolean) => view.setOrder(
+    moveColumn(shownColumns.map((c) => c.field), moved, target, after))
 
   const [clientPage, setClientPage] = useState(0)
   const [clientSize, setClientSize] = useState(view.pagination.pageSize || 100)
@@ -418,6 +425,7 @@ export function DataTable({
           onRowSelectionChange={setSelection}
           widths={view.widths}
           onWidth={view.setWidth}
+          onMove={moveTo}
           renderDetail={renderDetail}
           expanded={effExpanded}
           onExpand={effOnExpand}
