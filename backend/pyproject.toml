@@ -50,6 +50,10 @@ dependencies = [
     # with the operator's own licence key and are not vendored, because
     # GeoLite2 may not be redistributed and this repository is public.
     "maxminddb>=2.6",
+    # Approval-rule regexes run on text a model or an API caller chose. RE2
+    # never backtracks, so no pattern can hold the event loop the way `re`
+    # can. BSD-3-Clause; wheels (0.6 MB) for both image platforms.
+    "google-re2>=1.1.20261208",
     # Parsing the nuclei templates the agent writes before they are
     # stored or sent. `safe_load` only -- the document comes from a
     # model, and `yaml.load` on that would be arbitrary object

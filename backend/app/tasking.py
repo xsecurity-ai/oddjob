@@ -15,9 +15,10 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, not_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import redact
 from .cooperate import Slicer
 from .models import AgentTask
 
@@ -57,6 +58,91 @@ def was_sent():
                AgentTask.claimed_at.is_not(None))
 
 
+#: The status of a sweep that ran and could tell nothing: the site gives a
+#: name that does not exist the same answer as one that does. Neither
+#: `failed` (nothing went wrong, and a retry gets the same) nor `done`
+#: (which reads as "looked, and found nothing").
+NOT_TESTED = "not_tested"
+
+#: How such a result opens its error (ghost/internal/tasks/notfound.go). The
+#: Ghost sends it as `done`, so a server that predates this files it as a
+#: finished task with the reason beside it. The second kind stopped partway
+#: and carries what it found before that.
+NOT_TESTED_MARK = "not tested: "
+PARTLY_TESTED_MARK = "not fully tested: "
+NOT_TESTED_KINDS = ("gobuster", "vhost")
+
+#: When a standing order may try such a site again. The interval
+#: `versionmatch.RECHECK_AFTER` uses, for the same reason: sites change, and
+#: nothing announces it. A person can rerun one at any time.
+RETEST_AFTER = timedelta(days=7)
+
+
+def finished_as(kind: str, error: str | None) -> str:
+    """The status to store for a result a Ghost reported as done."""
+    if kind in NOT_TESTED_KINDS and (error or "").startswith(
+            (NOT_TESTED_MARK, PARTLY_TESTED_MARK)):
+        return NOT_TESTED
+    return "done"
+
+
+def has_findings(t: AgentTask) -> bool:
+    """Whether a finished task's output is worth importing. An empty import
+    would record that the host was looked at, which is what did not happen."""
+    return t.status == "done" or (
+        t.status == NOT_TESTED and (t.error or "").startswith(PARTLY_TESTED_MARK))
+
+
+def _spent():
+    """SQL: could not be tested, long enough ago to ask again."""
+    return and_(AgentTask.status == NOT_TESTED,
+                func.coalesce(AgentTask.finished_at, AgentTask.created_at)
+                < datetime.now(UTC) - RETEST_AFTER)
+
+
+async def not_tested(session: AsyncSession, project_id: int,
+                     kinds: tuple[str, ...] = NOT_TESTED_KINDS) -> list[dict]:
+    """The subjects whose newest finished run could not test them, and why."""
+    rows = (await session.execute(
+        select(AgentTask.id, AgentTask.kind, AgentTask.args, AgentTask.error,
+               AgentTask.finished_at)
+        .where(AgentTask.project_id == project_id, AgentTask.kind.in_(kinds),
+               AgentTask.status == NOT_TESTED)
+        .order_by(AgentTask.id))).all()
+    if not rows:
+        return []
+    slicer = Slicer()
+    out: dict[tuple[str, str], dict] = {}
+    for tid, kind, raw, error, at in rows:
+        await slicer.tick()
+        for sub in _targets(raw):
+            out[(kind, sub.lower())] = {
+                "kind": kind, "subject": sub, "task_id": tid,
+                "partly": (error or "").startswith(PARTLY_TESTED_MARK),
+                # The reason can quote where a signed-in request was sent.
+                "reason": (redact.MASK if redact.sensitive(kind, raw)
+                           else error or ""),
+                "finished_at": at.isoformat() if at else None}
+    # Settled since by a run that did work.
+    for tid, kind, raw in (await session.execute(
+            select(AgentTask.id, AgentTask.kind, AgentTask.args)
+            .where(AgentTask.project_id == project_id, AgentTask.kind.in_(kinds),
+                   AgentTask.status == "done", AgentTask.id > rows[0][0]))).all():
+        await slicer.tick()
+        for sub in _targets(raw):
+            held = out.get((kind, sub.lower()))
+            if held and held["task_id"] < tid:
+                del out[(kind, sub.lower())]
+    return sorted(out.values(), key=lambda r: (r["subject"], r["kind"]))
+
+
+def _targets(raw: str | None) -> list[str]:
+    try:
+        return [str(s) for s in json.loads(raw or "{}").get("targets") or []]
+    except (ValueError, AttributeError):
+        return []
+
+
 async def tasked_subjects(
         session: AsyncSession, project_id: int,
         kinds: tuple[str, ...]) -> set[tuple[str, str]]:
@@ -79,6 +165,9 @@ async def tasked_subjects(
 
     A queue cleanup must not make an untouched subject look complete.
 
+    `not_tested` counts too, until `RETEST_AFTER`: the traffic was sent, and
+    asking again at once would get the same answer for ever.
+
     `args` is JSON, so it is parsed here rather than matched in SQL --
     a LIKE against a serialised blob would match `a.example` inside
     `xa.example` and silently skip a host.
@@ -96,7 +185,7 @@ async def tasked_subjects(
             select(AgentTask.kind, AgentTask.args).where(
                 AgentTask.project_id == project_id,
                 AgentTask.kind.in_(kinds),
-                was_sent()))).all():
+                was_sent(), not_(_spent())))).all():
         await slicer.tick()
         try:
             a = json.loads(raw or "{}")
@@ -246,7 +335,7 @@ async def prune_task_output(session, days: int | None = None) -> tuple[int, int]
     task row, its status, timing and `summary` are kept: what a Ghost
     was asked and what became of it is engagement history.
 
-    Only `done` and `cancelled` tasks, and only past the window.
+    Only `done`, `not_tested` and `cancelled` tasks, and only past the window.
 
     **`failed` is deliberately exempt.** A failed task's output is the
     only account of HOW it failed, there is no imported result standing
@@ -264,7 +353,7 @@ async def prune_task_output(session, days: int | None = None) -> tuple[int, int]
     if d <= 0:
         d = DEFAULT_OUTPUT_RETAIN_DAYS
     cutoff = datetime.now(UTC) - timedelta(days=d)
-    stale = (AgentTask.status.in_(("done", "cancelled")),
+    stale = (AgentTask.status.in_(("done", NOT_TESTED, "cancelled")),
              AgentTask.created_at < cutoff,
              or_(AgentTask.output.is_not(None),
                  AgentTask.stderr.is_not(None),

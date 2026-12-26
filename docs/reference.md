@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | **Reference** · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | **Reference** · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -44,6 +44,24 @@ More of the vocabulary and tables is in [CONTEXT.md](../CONTEXT.md).
 | `host` | host name or IP address | not resolved yet |
 | `mobile` | bundle or package ID | nothing to resolve |
 | `cloud` | host name, ARN or resource path | it may have none |
+
+### Out of scope, but kept
+
+**Targets → Collateral Damage** lists what was seen and is not being tested. You can
+also move a target there, or a bare name:
+
+```bash
+curl -X POST 'localhost:8000/api/collateral/move?project=FALCON-1' \
+  -H "Authorization: Bearer msk_…" -H 'Content-Type: application/json' \
+  -d '{"hosts": ["old.acme.example"], "reason": "Run by a supplier"}'
+```
+
+- Findings, log book and history stay on the target, and it still opens by name. It
+  leaves the target lists, the ranking and the scope violations.
+- A name that is in scope is refused. With `"bar": true`, which needs project admin,
+  it goes on the out-of-scope list as well.
+- `POST /api/collateral/move-back` with the same `hosts` undoes it, including that
+  scope entry. A scope change that lets the name in brings it back by itself.
 
 ### What is not a host
 
@@ -164,7 +182,7 @@ The full list of routes, with their fields, is at `/docs` on your own install.
 | Overview | `GET /api/overview`, `GET /api/overview/usage?bucket=day\|hour\|minute` |
 | CVSS | `cvss_vector` on `/api/vulns`, `GET /api/vulns/cvss/score?vector=` |
 | Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |
-| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` (one cloud), `memory-limit`; `GET`/`PUT`/`DELETE autoscale-policy` (all clouds). Site default: `/api/site/cloud/autoscale-policy` |
+| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` (one cloud), `memory-limit`; `GET`/`PUT`/`DELETE autoscale-policy` (all clouds); `POST autoscale-try` (one try of a cloud that is waiting; signed-in people only). Site default: `/api/site/cloud/autoscale-policy` |
 | Tools | `GET /api/tools` |
 
 ## Paging the task list and other lists
@@ -187,6 +205,10 @@ rows. `limit` is at most 5,000 a page.
 `GET /api/ghosts/tasks/summary` (tool `ghost_task_summary`) takes the same
 filters and returns `total`, `by_state`, `by_status` and `by_kind`, counted in
 SQL. Use it for report figures instead of paging.
+
+`not tested` (stored as `not_tested`) is a web brute force that ran and
+[could not tell](ghost-tools.md#gobuster-and-virtual-hosts) a real page from a
+missing one. Count it apart from `complete` and `failed`.
 
 ### Reading many tasks
 
@@ -344,8 +366,9 @@ in neither half of it.
 | API keys (your own) | `list_api_keys` |  |  |  | `revoke_api_keys`\* |
 | Site settings |  | `get_site_settings` |  | `edit_site_settings`\*, `test_site_settings`\* | `reset_site_settings`\* |
 | Cloud accounts |  | `get_cloud_account`, `get_site_cloud_account` | `set_cloud_account`\*, `set_site_cloud_account`\* | `set_cloud_account`\*, `set_site_cloud_account`\*, `test_cloud_account`, `test_site_cloud_account` | `delete_cloud_account`\*, `delete_site_cloud_account`\* |
-| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\* | `delete_scope_entries`\* |
+| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\*, `move_to_collateral`, `move_from_collateral` | `delete_scope_entries`\* |
 | Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
+| Trash | `list_trash` |  |  | `restore_from_trash` |  |
 | Services | `list_services` |  | `add_service` | `edit_service` | `delete_services`\* |
 | Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`, `set_finding_severity`, `reset_finding_severity`, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
 | PoCs | `list_pocs` | `get_poc` | `create_poc`, `request_poc` | `edit_poc`, `run_poc` | `delete_pocs`\* |
@@ -377,7 +400,8 @@ No model has a tool for these routes:
 
 | Why | Routes |
 |---|---|
-| Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
+| Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `PATCH /api/approval-rules/{rule_id}`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
+| Skips the wait between launches that failed, so a model could launch in a loop | `POST /api/ghosts/cloud/autoscale-try` |
 | How the MCP server runs tools | `POST /api/tools/run`, `POST /api/tools/gate` |
 | A person's own sign-in and profile | `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `PATCH /api/auth/me`, `POST /api/auth/magic-link`, `POST /api/projects/{project}/slack/me`, `POST /api/projects/{project}/slack/me/adopt`, `POST /api/projects/{project}/slack/me/decline` |
 | Answers with a new secret | `POST /api/auth/keys`, `POST /api/ghosts/{agent_id}/reenroll`, `PUT /api/projects/{project}/decepticon` |
@@ -390,9 +414,11 @@ No model has a tool for these routes:
 | Called by Slack or Decepticon with their own credential | `POST /api/slack/events`, `POST /api/slack/commands`, `POST /api/slack/interactive`, `POST /api/decepticon/ingest` |
 | Turns certificate checks off for an account: a person's call | `PATCH /api/credentials/accounts/{account_id}/tls` |
 | Takes a whole table at once; the tools take lists of ids | `POST /api/bulk/delete`, `POST /api/bulk/patch`, `POST /api/projects/{project}/scope/apply`, `POST /api/projects/{project}/scope/conflicts/resolve` |
+| A site admin's one-time repair, after reading what it would remove | `POST /api/software/cleanup`, `POST /api/software/cleanup/runs/{run}/restore` |
 | Picks one of several answers a person was asked about | `POST /api/enumerate/resolve` |
-| Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
+| Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/assets/recheck-locations`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
 | Layout or versioning choices of the person writing the report | `POST /api/reports/{report_id}/move`, `POST /api/reports/{report_id}/upgrade`, `POST /api/reports/packs/{pack_id}/archive` |
+| Destroys evidence that could still be restored: a person's call | `POST /api/projects/{project}/trash/purge`, `PUT /api/projects/{project}/trash/retention` |
 | Limits on proxied traffic for the whole site, set by its operator | `PUT /api/ghosts/traffic/policy` |
 | Which clouds may spend money by default, and going back to that default | `PUT /api/site/cloud/autoscale-policy`, `DELETE /api/site/cloud/autoscale-policy`, `DELETE /api/ghosts/cloud/autoscale-policy` |
 

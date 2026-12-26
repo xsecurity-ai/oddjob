@@ -7,6 +7,7 @@ import CheckCircleIcon from '@mui/icons-material/CheckCircle'
 import ScienceIcon from '@mui/icons-material/Science'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type SettingSpec } from '../lib/api'
+import { PurgeWarning, RetentionField } from '../components/RetentionField'
 import { neon, glow } from '../theme'
 import { ConfigSections } from '../components/ConfigSections'
 import { CloudAccountEditor } from '../components/CloudAccountPanel'
@@ -38,6 +39,8 @@ const GATE_LABEL: Record<Gate, string> = {
 /** A pass, and the values it was a pass for. */
 interface Pass { token: string; snapshot: string }
 
+const TRASH = 'trash.retention_days'
+
 export function SiteConfigView() {
   const qc = useQueryClient()
   const { data, isLoading, error } = useQuery({ queryKey: ['settings'], queryFn: api.settings })
@@ -45,6 +48,7 @@ export function SiteConfigView() {
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null)
   const [testTo, setTestTo] = useState('')
   const [busy, setBusy] = useState(false)
+  const [trashWarning, setTrashWarning] = useState<string | null>(null)
   const [passed, setPassed] = useState<Partial<Record<Gate, Pass>>>({})
 
   useEffect(() => { if (data) setDraft({ ...data.values }) }, [data])
@@ -126,12 +130,16 @@ export function SiteConfigView() {
     } finally { setBusy(false) }
   }
 
-  const save = async () => {
-    setBusy(true); setMsg(null)
+  const save = async (confirmTrash = false) => {
+    setBusy(true); setMsg(null); setTrashWarning(null)
     const tokens: Record<string, string> = {}
     for (const g of GATES) if (passed[g]) tokens[g] = passed[g]!.token
     try {
-      await api.saveSettings(draft, tokens)
+      if (!confirmTrash && draft[TRASH] !== data.values[TRASH]) {
+        const im = await api.trashImpact(null, Number(draft[TRASH]))
+        if (im.lowers) { setTrashWarning(im.warning); return }
+      }
+      await api.saveSettings(draft, tokens, confirmTrash)
       await qc.invalidateQueries({ queryKey: ['settings'] })
       setPassed({})
       setMsg({ kind: 'ok', text: 'Saved.' })
@@ -152,6 +160,14 @@ export function SiteConfigView() {
 
   const field = (f: SettingSpec) => {
     const v = draft[f.key]
+    if (f.key === TRASH) {
+      return (
+        <Box key={f.key}>
+          <RetentionField label={f.label} value={Number(v ?? 30)} onChange={(d) => set(f.key, d)} />
+          {f.help && <Help text={f.help} />}
+        </Box>
+      )
+    }
     if (f.type === 'bool') {
       const g = f.gate as Gate | undefined
       const locked = !!g && !!f.gate && !configured(g)
@@ -297,6 +313,11 @@ export function SiteConfigView() {
   return (
     <Box sx={{ flex: 1, overflow: 'auto', p: { xs: 1.5, sm: 2.5 } }}>
       <Stack spacing={2.5} sx={{ maxWidth: 860, mx: 'auto' }}>
+        {trashWarning && (
+          <PurgeWarning title="Keep deleted items for less time?" action="Save" busy={busy}
+            warning={`${trashWarning} This is about every project that follows the site.`}
+            onCancel={() => setTrashWarning(null)} onConfirm={() => void save(true)} />
+        )}
         {msg && (
           <Alert severity={msg.kind === 'ok' ? 'success' : msg.kind === 'warn' ? 'warning' : 'error'}
                  variant="outlined" sx={{ fontSize: 12.5 }} onClose={() => setMsg(null)}>
@@ -384,7 +405,7 @@ export function SiteConfigView() {
               alignItems: "center",
               flexWrap: "wrap"
             }}>
-            <Button variant="outlined" disabled={busy || blocked.length > 0} onClick={save}
+            <Button variant="outlined" disabled={busy || blocked.length > 0} onClick={() => void save()}
               sx={{ color: neon.pink, borderColor: alpha(neon.pink, 0.6),
                     '&:hover': { borderColor: neon.pink } }}>
               {busy ? '…' : 'Save configuration'}
