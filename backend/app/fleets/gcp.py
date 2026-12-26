@@ -24,6 +24,7 @@ from .base import (
     CloudApiError,
     Fleet,
     Http,
+    LaunchUncertain,
     cached_token,
     name_slug,
     not_found,
@@ -35,6 +36,10 @@ SCOPE = "https://www.googleapis.com/auth/compute"
 IMAGE = "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64"
 _NAT = "external-nat"
 _EPHEMERAL = "eph:"
+
+
+class _OperationFailed(CloudApiError):
+    """Google finished the operation and said no: nothing is left pending."""
 
 
 def _token(email: str, private_key: str) -> str:
@@ -57,6 +62,7 @@ def _token(email: str, private_key: str) -> str:
 
 class GcpFleet(Fleet):
     ip_noun = "external IP"
+    extra_security_group = True     # it is a network tag
 
     def __init__(self, email: str, private_key: str, project: str, region: str):
         super().__init__(region)
@@ -128,15 +134,17 @@ class GcpFleet(Fleet):
                 errs = (op.get("error") or {}).get("errors") or []
                 if errs:
                     code = str(errs[0].get("code") or "OperationFailed")
-                    raise CloudApiError(
+                    raise _OperationFailed(
                         f"{op.get('operationType')}: {code}: "
                         f"{errs[0].get('message', '')}"[:400], code)
                 return
             link = str(op.get("selfLink") or "")
             if not link.startswith(API + "/"):
                 raise CloudApiError("operation link was not a Compute Engine URL")
-            self._sleep(0.5)
-            op = self.http.call("POST", link + "/wait")   # blocks up to 2 min
+            # A plain GET, not `.../wait`: that one holds the request open
+            # for up to two minutes, past the client's timeout.
+            self._sleep(2)
+            op = self.http.call("GET", link)
         raise CloudApiError(f"{op.get('operationType')}: did not finish")
 
     def _ensure_network(self) -> str:
@@ -211,16 +219,40 @@ class GcpFleet(Fleet):
                     {"key": "user-data", "value": user_data},
                     {"key": "block-project-ssh-keys", "value": "true"}]},
             }
+            iid = f"{zone}/{inst}"
             try:
-                self._wait(self.http.call(
-                    "POST", f"/zones/{zone}/instances", json=body))
-                return f"{zone}/{inst}"
+                op = self.http.call("POST", f"/zones/{zone}/instances", json=body)
             except CloudApiError as e:
-                code = e.response["Error"]["Code"]
-                if "RESOURCE_POOL_EXHAUSTED" not in code:
+                if 0 < e.status < 500:          # refused: nothing was made
+                    raise
+                self._abandon(iid, e)
+            try:
+                self._wait(op)
+                return iid
+            except _OperationFailed as e:
+                if "RESOURCE_POOL_EXHAUSTED" not in e.response["Error"]["Code"]:
                     raise
                 last = e
+            except CloudApiError as e:
+                self._abandon(iid, e)
         raise last or CloudApiError(f"no zone in {self.region} took the instance")
+
+    def _abandon(self, instance_id: str, why: CloudApiError) -> None:
+        """An insert that may have been accepted, with no answer to say how it
+        went. Delete the instance if it is there; always raises."""
+        try:
+            if self._ours(instance_id) is not None:
+                self.terminate_instance(instance_id)
+                removed = True
+            else:
+                removed = False         # not visible yet is not "not coming"
+        except CloudApiError:
+            removed = False
+        if removed:
+            raise CloudApiError(f"{why}; the instance was deleted") from why
+        raise LaunchUncertain(
+            f"{why}; instance {instance_id} may still appear: kill this Ghost "
+            f"to terminate it", instance_id) from why
 
     def _path(self, instance_id: str) -> str:
         zone, _, name = instance_id.partition("/")

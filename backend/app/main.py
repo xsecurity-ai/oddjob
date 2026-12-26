@@ -437,6 +437,12 @@ async def lifespan(app: FastAPI):
         # restart sweeps everything once, which is harmless.
         last_sweep: dict[int, datetime] = {}
 
+        try:
+            async with _Sess() as s0:
+                await cloudaws.recover_interrupted_cycles(s0)
+        except Exception as e:                       # noqa: BLE001
+            print(f"cloud: could not recover interrupted cycles: {e}")
+
         await asyncio.sleep(120)      # after the readiness window
         while True:
             try:
@@ -455,6 +461,7 @@ async def lifespan(app: FastAPI):
                         accts = (await s.execute(
                             select(CloudAccount))).scalars().all()
                         now = datetime.now(UTC)
+                        pairs = []
                         for acct in accts:
                             if acct.rotate_minutes <= 0:
                                 continue
@@ -480,25 +487,25 @@ async def lifespan(app: FastAPI):
                                 held = await cloudaws.agents_with_open_listener(
                                     s, [a.id for a in due])
                                 due = [a for a in due if a.id not in held]
-                            for a in due:
-                                # The other clouds take far longer per cycle
-                                # than EC2. Start no more once half the
-                                # block's budget is spent: a cycle cancelled
-                                # by the timeout is left "cycling". The rest
-                                # are still due next minute.
-                                if (acct.provider != "aws"
-                                        and (datetime.now(UTC) - now).total_seconds()
-                                        > CLOUD_ROTATE_TIMEOUT / 2):
-                                    break
-                                try:
-                                    ip = await cloudaws.cycle_ip(s, a, acct)
-                                    pr = await s.get(Project, a.project_id)
-                                    await broker.publish(
-                                        "agents", action="update",
-                                        project=pr.code if pr else None)
-                                    print(f"cloud: rotated {a.name} -> {ip}")
-                                except cloudaws.CloudError as e:
-                                    print(f"cloud: rotate {a.name} failed: {e}")
+                            pairs += [(acct, a) for a in due]
+                        pairs = cloudaws.oldest_due_first(pairs)
+                        # The other clouds take far longer per cycle than EC2,
+                        # so each runs on its own, outside this block's budget.
+                        for acct, a in pairs:
+                            if acct.provider != "aws":
+                                cloudaws.start_cycle(a.id, acct.id)
+                        for acct, a in pairs:
+                            if acct.provider != "aws":
+                                continue
+                            try:
+                                ip = await cloudaws.cycle_ip(s, a, acct)
+                                pr = await s.get(Project, a.project_id)
+                                await broker.publish(
+                                    "agents", action="update",
+                                    project=pr.code if pr else None)
+                                print(f"cloud: rotated {a.name} -> {ip}")
+                            except cloudaws.CloudError as e:
+                                print(f"cloud: rotate {a.name} failed: {e}")
                         # Elastic IP sweep: recorded leaks and orphaned
                         # oddjob-tagged addresses. Only for accounts that can
                         # be reached at all; one failing account does not stop

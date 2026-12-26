@@ -109,9 +109,13 @@ function ProviderAutoscaling({ project, effective, provider, picker }: {
     const rows = regionsData?.regions ?? []
     const picked = regions.length
       ? rows.filter((r) => regions.includes(r.region)) : rows
-    const free = picked.reduce((s, r) => s + (r.free ?? 0), 0)
+    // DigitalOcean's limits are account-wide: every region reports the same
+    // room, so it is counted once.
+    const free = provider === 'digitalocean'
+      ? Math.max(0, ...picked.map((r) => r.free ?? 0))
+      : picked.reduce((s, r) => s + (r.free ?? 0), 0)
     return { headroom: rows.length ? free : null, headroomRegions: picked.length }
-  }, [regionsData, regions])
+  }, [regionsData, regions, provider])
 
   const mn = Number(min)
   const mx = Number(max)

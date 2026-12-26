@@ -58,7 +58,7 @@ PROVIDERS: dict[str, Provider] = {p.key: p for p in (
                 ("s-2vcpu-4gb", 2, 4), ("c-2", 2, 4), ("s-4vcpu-8gb", 4, 8),
                 ("c-4", 4, 8), ("s-8vcpu-16gb", 8, 16))),
     Provider("gcp", "Google Cloud", "Service account key (JSON)", "us-central1",
-             r"^[a-z]+-[a-z]+\d$", "e2-medium", r"^[a-z0-9-]{2,32}$", GCP_IMAGE,
+             r"^[a-z]+-[a-z]+\d+$", "e2-medium", r"^[a-z0-9-]{2,32}$", GCP_IMAGE,
              _t(("e2-small", 2, 2), ("e2-medium", 2, 4), ("e2-standard-2", 2, 8),
                 ("e2-highcpu-4", 4, 4), ("e2-standard-4", 4, 16),
                 ("e2-highcpu-8", 8, 8), ("e2-standard-8", 8, 32))),

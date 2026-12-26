@@ -62,6 +62,15 @@ class CloudApiError(cloudaws.CloudError):
         self.response = {"Error": {"Code": code}}
 
 
+class LaunchUncertain(CloudApiError):
+    """A launch that may have made an instance Oddjob could not confirm or
+    remove. `instance_id` goes on the Ghost, so it can still be terminated."""
+
+    def __init__(self, message: str, instance_id: str):
+        super().__init__(message, "LaunchUncertain")
+        self.instance_id = instance_id
+
+
 def not_found(message: str) -> CloudApiError:
     return CloudApiError(message, "Resource.NotFound", 404)
 
@@ -201,6 +210,9 @@ class Fleet:
     """Base class: the parts that are the same, and the no-ops."""
 
     ip_noun = "public IP"
+    #: True where an operator's `security_group_id` only adds to Oddjob's own
+    #: inbound rule, which must then still be made.
+    extra_security_group = False
     #: Shell lines that install Docker on this provider's default image.
     host_setup = (
         "export DEBIAN_FRONTEND=noninteractive\n"
