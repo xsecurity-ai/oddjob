@@ -542,8 +542,7 @@ sf = run(M.add_secret_finding("MCPT", "web.acme.example",
 check("add_secret_filing makes the finding", (sf or {}).get("finding", {}).get("title")
       == "Hardcoded AWS key", str(sf)[:80])
 check("...and returns the value it stored",
-      (sf or {}).get("secret", {}).get("secret") == "AKIA" + "X" * 16,
-      str((sf or {}).get("secret"))[:40])
+      (sf or {}).get("secret", {}).get("secret") == "AKIA" + "X" * 16)
 v2 = run(M.list_vulns(project="MCPT"))
 check("list_vulns sees both findings now", v2["total"] == 2, v2)
 
@@ -591,7 +590,7 @@ check("an unknown id is an error, not an empty finding",
 secret_id = sf["finding"]["id"]
 gs = run(M.get_vuln(secret_id))
 check("get_vuln says a secret finding holds a credential",
-      gs.get("has_secret") is True, gs.get("has_secret"))
+      gs.get("has_secret") is True)
 check("...and the value is nowhere in it", "AKIA" + "X" * 16 not in json.dumps(gs))
 
 tv = run(M.triage_vulns([nid, 999999], "false_positive",
@@ -1853,11 +1852,11 @@ check("...and the one route that starts a mission is never posted to",
 # The prefix check above cannot see this one: the reveal route lives under
 # /vulns, which IS exposed (get_vuln, triage_vulns). So the secret routes
 # are matched by their last segment, wherever they hang.
-_secret_routes = sorted(p for p in _called_paths
+_withheld_routes = sorted(p for p in _called_paths
                         if re.search(r"/secret(/|$)", p)
                         and p not in _EXPOSED_UNDER_WITHHELD)
 check("no finding's secret route is called, under /vulns or anywhere",
-      not _secret_routes, "NOW REACHABLE: " + ", ".join(_secret_routes))
+      not _withheld_routes, "NOW REACHABLE: " + ", ".join(_withheld_routes))
 
 
 # --------------------------------------------------------------- TLS trust
