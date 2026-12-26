@@ -340,7 +340,7 @@ export function VulnModal({ id, onClose, onHost }: {
     enabled: id != null,
   })
 
-  //: Writing a proof: a model composes a nuclei template for this
+  //: Writing a proof: a model composes a script for this
   //: finding and a Ghost runs it. Refused with a 409 naming the
   //: missing half when either is absent -- a proof that silently
   //: never validates reads exactly like one that failed.
@@ -487,6 +487,13 @@ export function VulnModal({ id, onClose, onHost }: {
               {/* Why, who and when (#533). The reason is what lets a
                   reviewer tell "verified safe" from "untested by policy"
                   without re-testing it. */}
+              {data.validation_state && (
+                <Box sx={{ fontSize: 11.5, mb: 0.5, color:
+                  data.validation_state === 'validated' ? neon.green : neon.muted }}>
+                  {data.validation_state.replaceAll('_', ' ')}
+                  {data.validation_reason ? ` — ${data.validation_reason}` : ''}
+                </Box>
+              )}
               {data.triage_note && (
                 <Typography sx={{ fontSize: 12.5, mt: 1, whiteSpace: 'pre-wrap',
                                   wordBreak: 'break-word' }}>
@@ -572,7 +579,7 @@ export function VulnModal({ id, onClose, onHost }: {
                 </Alert>
               )}
               <Typography sx={{ fontSize: 11, color: neon.muted, mt: 0.5 }}>
-                A model writes a nuclei template for this finding and a
+                A model writes a bash or python proof for this finding and a
                 Ghost runs it against the host. Re-runnable, so the same
                 check later answers whether it has been fixed. Needs a
                 model configured and a Ghost online; it will say which is

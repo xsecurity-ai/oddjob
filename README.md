@@ -966,7 +966,7 @@ project" may mean "not yours".
 | **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `validate_finding_secret` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` |
 | **Provisioned accounts** | `list_test_accounts` `get_test_session` |
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
-| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc_template` `poc_status` `list_actions` |
+| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc` `validation_status` `triage_untriaged` `poc_status` `list_actions` |
 | **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_lint` `report_save` `report_attach` `reports_guide` |
 | **Skills** | `list_skills` `get_skill` `run_skill` |
 | **Working memory** | `read_facts` `record_fact` |
@@ -1017,10 +1017,11 @@ replay_request("ACME", url="https://app.acme.example/login.do")
 replay_status("ACME", 4211)
 ```
 
-`run_poc_template` records a nuclei-template proof and queues it on a
-Ghost in one call; `poc_status` reads the verdict and the newest run's
-matches. Nuclei only: a python or bash proof still waits for a person to
-approve its text in the UI.
+`run_poc` runs a script proof a person has approved; `poc_status` reads the
+verdict. No tool approves a script or publishes over a false-positive verdict.
+A finding a model files is held until validated when a model and a capable
+Ghost are available (see *Proofs, validation and AI triage* in
+[docs/reference.md](docs/reference.md)).
 
 **The log book** is what was tried against a target and how it went —
 success, failure, partial, inconclusive or info — written by people, the
@@ -1311,6 +1312,15 @@ A mission can do less than a chat, never more:
   findings are not proved automatically.
 
 `ODDJOB_MISSION_WORKER=0` leaves the worker off.
+
+## Proofs and validation
+
+Proofs are bash or Python scripts, run by a Ghost in a sandbox. When a model
+and such a Ghost are available, a finding from a scanner, import job, feed or
+model is held until a proof has been tried: it is published as validated, or
+as "could not validate" with the reason, and only a positive disproof keeps it
+out. Findings can then be triaged by the model, never over a person's verdict.
+Rules and limits: [docs/reference.md](docs/reference.md).
 
 ## Exploits and CVEs, held locally
 

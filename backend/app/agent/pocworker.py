@@ -8,19 +8,19 @@ saturates a shared inference server.
 
 What it does per finding, and the order is deliberate:
 
-    1. ask the model for a nuclei template     (agent/pocbuild.py)
-    2. check what came back                    (pocbuild.check)
+    1. ask the model for a bash/python script  (agent/pocbuild.py)
+    2. check what came back                    (pocbuild.parse)
     3. store it as a Poc row
     4. queue a `poc` task at HIGH PRIORITY     the Ghost runs it
     5. the verdict comes home                  (app/pocwork.py)
 
 Steps 1-3 happen here; 4 is a row in the task table and 5 is the
 result handler. Nothing in this module sends anything at a client --
-it writes a template and asks for it to be run, and the thing that
+it writes a script and asks for it to be run, and the thing that
 runs it is the thing the rules of engagement already govern.
 
 **It needs both halves of the agent and refuses without them.** No
-model configured and there is nothing to write the template; no Ghost
+model configured and there is nothing to write the script; no Ghost
 online and there is nothing to run it, so the proof would sit forever
 reading "not validated" with no way to tell that from a failure. Both
 are reported as the reason rather than looking idle.
@@ -41,13 +41,12 @@ from datetime import UTC, datetime
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import dossier, proofselect
+from .. import dossier, holding, pocscript, proofselect
 from ..db import SessionLocal
 from ..events import broker
 from ..hosts import host_port, url_host
 from ..models import (
     SEVERITIES,
-    Agent,
     AgentTask,
     FindingSecret,
     Poc,
@@ -56,9 +55,9 @@ from ..models import (
     Vuln,
 )
 from ..targetshare import in_project
-from . import writeback
+from . import untrusted, writeback
 from .llmcontent import add_call
-from .pocbuild import SECRET_VAR, SYSTEM, Rejected, check
+from .pocbuild import SYSTEM, Rejected, parse
 
 log = logging.getLogger("oddjob.pocworker")
 
@@ -103,19 +102,21 @@ async def _next(session: AsyncSession, project_id: int,
     which reads as the button having done nothing.
     """
     has_poc = select(Poc.id).where(Poc.vuln_id == Vuln.id).exists()
-    wanted = [Vuln.poc_requested_at.is_not(None)]
+    # Somebody who asks gets a script even where a legacy template is on
+    # file. The floor leaves those alone: they are regenerated on request.
+    wanted = [and_(Vuln.poc_requested_at.is_not(None), ~_has_poc(Vuln.id))]
     if severities:
         # A mission's own finding is not proved unasked: the proof is a
-        # template a model writes and a Ghost runs, and may sign in.
+        # script a model writes and a Ghost runs, and may sign in.
         from . import missionctx
         held = await missionctx.hold(session, project_id)
-        wanted.append(and_(Vuln.severity.in_(severities),
+        wanted.append(and_(Vuln.severity.in_(severities), ~has_poc,
                            Vuln.mission_id.is_(None),
                            Target.id.not_in(held.target_ids)))
     return (await session.execute(
         select(Vuln)
         .join(Target, Target.id == Vuln.target_id)
-        .where(in_project(project_id), or_(*wanted), ~has_poc)
+        .where(in_project(project_id), or_(*wanted))
         # `is_(None)` sorts False(0) before True(1), so "has a
         # request" lands above "has none" without a DESC that would
         # also flip the severity rank under it.
@@ -151,19 +152,12 @@ async def _secret_for(session: AsyncSession, vuln: Vuln) -> FindingSecret | None
 def _auth_brief(sec: FindingSecret) -> list[str]:
     """What the model is told when the ask is "does this key work".
 
-    **Still no value.** The model writes the SHAPE of the check and
-    nuclei substitutes `{{secret}}` at run time from a value the
-    Ghost fetches with its own identity. So the credential reaches
-    the service it belongs to and nothing else -- not the model, not
-    the prompt logs, not the stored template, not the task args.
-
-    **Only against the host being tested.** A leaked key's natural
-    validator is the third party that issued it, and that host is not
-    in the engagement's scope: presenting a client's credential to a
-    service nobody authorised us to touch is a different act from
-    testing the client's own system. `check(carries_secret=True)`
-    refuses a template that addresses anything but `{{BaseURL}}`, and
-    the model is told to say so rather than write one.
+    **Still no value.** The script reads it from POC_SECRET, which the
+    Ghost fills at run time from a value it fetches with its own identity.
+    A script that carries a credential is never run unattended: a person
+    reads and approves it first (`pocscript.auto_approve` refuses it),
+    which is what keeps a model's script from sending a client's key
+    somewhere else.
     """
     where = sec.asset_url or sec.path or "(location not recorded)"
     return [
@@ -173,45 +167,23 @@ def _auth_brief(sec: FindingSecret) -> list[str]:
         f"Seen in: {where}" + (f" line {sec.line}" if sec.line else ""),
         f"Detector: {sec.detector}" if sec.detector else None,
         "",
-        "Write a template that presents the credential to the host under "
-        "test and matches on a reply that only a VALID credential "
-        "produces — an authenticated response body, a principal or "
-        "account identifier, a 200 where an invalid key gives 401 or 403. "
-        "Matching merely 'not 401' is not enough: many endpoints answer "
-        "200 to anyone.",
-        "",
-        f"Use {SECRET_VAR} wherever the credential goes. You are not "
-        f"given its value and must not invent one; it is substituted at "
-        f"run time.",
-        "",
-        "Send ONLY to {{BaseURL}}. If this kind of credential can only be "
-        "validated against a third-party service — a cloud provider, a "
-        "SaaS API — then it cannot be checked here, because that host is "
-        "not in this engagement's scope. Reply cannot-prove and say so.",
-        "Do not use `raw`.",
-        "Do not change anything: authenticate and read, never write, "
-        "delete or rotate.",
+        "Read the credential from the POC_SECRET environment variable; you "
+        "are not given its value. Present it ONLY to the target, and exit 0 "
+        "only on a reply that a VALID credential alone produces. If it can "
+        "only be validated against a third-party service, reply "
+        "cannot-prove: that host is not in this engagement's scope.",
+        "Authenticate and read; never write, delete or rotate.",
     ]
 
 
 def _secret_brief(sec: FindingSecret) -> list[str]:
     """What the model is told about an exposed credential.
 
-    **The value is not in here and must never be.** `FindingSecret`
-    exists precisely so a credential stays out of everything that
-    leaves the platform -- descriptions, exports, reports, Slack --
-    and the model is the furthest-travelling of those: the prompt
-    goes to a third party and may be logged there, and a key found
-    on a client's estate is still live after the engagement ends.
-    The same argument already keeps `get_finding_secret` off MCP.
-
-    What CAN go is where it was seen and what kind of thing it is,
-    which is not the secret. That is enough for a real check: fetch
-    the asset and match the detector's key FORMAT. A proof that says
-    "this URL still serves something shaped like an AWS access key"
-    is evidence the exposure is unfixed, and it is the honest limit
-    of what can be proved without replaying the credential at the
-    service -- which would be using it, not testing it.
+    **The value is not in here and must never be.** The prompt goes to a
+    third party and may be logged there, and a key found on a client's
+    estate is still live after the engagement ends. Where it was seen and
+    what kind of thing it is, is not the secret, and is enough to check
+    that the asset still serves something of that shape.
     """
     where = sec.asset_url or sec.path or "(location not recorded)"
     return [
@@ -220,12 +192,11 @@ def _secret_brief(sec: FindingSecret) -> list[str]:
         f"Seen in: {where}" + (f" line {sec.line}" if sec.line else ""),
         f"Detector: {sec.detector}" if sec.detector else None,
         "The credential's VALUE is deliberately withheld from you, and a "
-        "template that tries to authenticate with it would be using the "
-        "credential rather than testing the exposure. Prove instead that "
-        "the asset above STILL SERVES a value of this kind: request it and "
-        "match on the key's well-known format for that detector. If you do "
-        "not know a format specific enough to avoid matching ordinary "
-        "text, say cannot-prove rather than writing a loose matcher.",
+        "script that authenticates with it would be using the credential "
+        "rather than testing the exposure. Check instead that the asset "
+        "above STILL SERVES a value of this kind, matching the well-known "
+        "format for that detector, and never print the matched value. If "
+        "you do not know a specific enough format, say cannot-prove.",
     ]
 
 
@@ -311,7 +282,7 @@ async def _with_model(session: AsyncSession, project: Project,
 
     provider, token, model, _src, base_url, cfg = await _resolve(
         session, project)
-    # Drafting a PoC template is cheap work; route it to the model an operator
+    # Drafting a PoC script is cheap work; route it to the model an operator
     # configured for it, falling back to the resolved default (Phase 0.2).
     model = modelroute.route(cfg, modelroute.POC, model)
     target = await session.get(Target, b.target_id)
@@ -320,7 +291,8 @@ async def _with_model(session: AsyncSession, project: Project,
                    base_url=base_url)
 
 
-async def _ask(b: _Brief):
+async def _ask(b: _Brief, *, system: str = SYSTEM, body: str | None = None,
+               kind: str = "poc"):
     """Put one finding to the model. -> (raw reply, usage row to store).
 
     Takes no session, deliberately: nothing here may run inside a
@@ -330,13 +302,14 @@ async def _ask(b: _Brief):
     from .accounting import llm_call_from_reply
     from .providers import anthropic_chat, openai_chat
 
-    body = "\n".join(x for x in [
+    body = body or "\n".join(x for x in [
         f"Title: {b.title}",
         f"Severity: {b.severity}",
         f"Host: {b.host}" + (f":{b.port}" if b.port else ""),
         f"Reference: {b.external_id}" if b.external_id else None,
         "",
-        (b.description or "(no description was recorded)")[:8000],
+        untrusted.frame((b.description or "(no description was recorded)")[:8000]),
+        _tls_hint(b),
         *([] if b.secret is None else
            _auth_brief(b.secret) if b.mode == AUTH else _secret_brief(b.secret)),
         *([] if not b.history else
@@ -345,19 +318,19 @@ async def _ask(b: _Brief):
                "above.", b.history]),
     ] if x is not None)
 
-    args = (b.token, b.model, SYSTEM, [{"role": "user", "content": body}],
+    args = (b.token, b.model, system, [{"role": "user", "content": body}],
             [], _no_tools, 0)
     started = datetime.now(UTC)
     reply = (await anthropic_chat(*args) if b.provider == "anthropic"
              else await openai_chat(*args, base_url=b.base_url))
     call = llm_call_from_reply(
         reply, provider=b.provider, model=b.model, project_id=b.project_id,
-        kind="poc", label=f"vuln:{b.vuln_id}",
+        kind=kind, label=f"vuln:{b.vuln_id}",
         started_at=started, finished_at=datetime.now(UTC))
     return (reply.text or "").strip(), call
 
 
-async def _no_tools(_tool, _args):      # writing a template gets no tools
+async def _no_tools(_tool, _args):      # writing a script gets no tools
     return "{}"
 
 
@@ -377,85 +350,62 @@ def _url_for(vuln: Vuln, host: str) -> str:
     return f"{scheme}://{url_host(host)}"
 
 
-async def _queue_testssl(session: AsyncSession, b: _Brief,
-                         plan: proofselect.Plan) -> Poc:
-    """Prove a transport-crypto finding with a Ghost `testssl` probe.
-
-    A weak-TLS / POODLE / weak-cipher finding is not an HTTP check: a
-    nuclei template pointed at it only ever reports "could not test". The
-    right proof is a TLS handshake, which Ghost's `testssl` task already
-    runs. Record the proof as a `testssl` Poc stub bound to the finding and
-    queue the task against the finding's own `host:port`; its crypto/tls
-    findings come home through the testssl importer.
-    """
-    # No `template` and the default (non-script) language: this Poc is a
-    # RECORD that a TLS probe was queued, not a runnable script. Its presence
-    # stops the forward worker re-picking the finding (`has_poc`); retest only
-    # re-runs PoCs already validated (`validated_at`), so it is left alone.
-    target = f"{b.host}:{b.port}" if b.port else b.host
-    poc = Poc(target_id=b.target_id, vuln_id=b.vuln_id,
-              title=f"Proof: {b.title}"[:500],
-              status="unconfirmed", target_url=target,
-              verdict=(f"queued a TLS-posture probe (testssl) against "
-                       f"{target} — {plan.reason}")[:4000])
-    session.add(poc)
-    await session.flush()
-    session.add(AgentTask(
-        agent_id=None, project_id=b.project_id, requested_by=None,
-        kind="testssl", import_as="testssl", priority=PRIORITY,
-        status="queued",
-        args=json.dumps({"targets": [target], "poc_id": poc.id})))
-    return poc
-
-
-def _tls_plan(b: _Brief) -> proofselect.Plan | None:
-    """The `testssl` plan when the finding is transport crypto, else None.
-
-    Pick the proof method from what the finding IS. A transport-crypto
-    finding routes to a Ghost `testssl` probe instead of a nuclei
-    template (proofselect.py). An explicit auth-replay request still
-    takes the template path; everything else falls through unchanged.
-    """
+def _tls_hint(b: _Brief) -> str | None:
+    """What to add when the finding is transport crypto (proofselect.py)."""
     if b.auth:
         return None
     plan = proofselect.choose(
         title=b.title, severity=b.severity, port=b.port, scanner=b.scanner,
         has_secret=b.secret is not None, has_request=b.asset_id is not None)
-    return plan if plan.task_kind == "testssl" else None
+    if plan.task_kind != "testssl":
+        return None
+    return ("This is a TLS finding. Check it with a handshake (python's ssl "
+            "module), not an HTTP request. A protocol or cipher the script's "
+            "own TLS library cannot offer is exit 2, never a disproof.")
 
 
-async def _store(session: AsyncSession, b: _Brief, template: str) -> Poc:
-    """Store a checked template as a Poc and queue its validation."""
-    # The credential's own asset, not the bare host. A secret found
-    # in a JS bundle is not provable at `https://host/` -- the check
-    # has to fetch the file it is in, and pointing it anywhere else
-    # produces a proof that reports "could not test" for ever.
-    #
-    # An authenticating proof goes at the SERVICE, not at the file the
-    # key was found in: you present a credential to something that
-    # checks it, and a JS bundle does not.
+async def requires_approval(session: AsyncSession) -> bool:
+    """The site setting that makes even the validator's scripts wait."""
+    from ..routers.settings import load_all
+    return bool((await load_all(session)).get("agent.poc_require_approval"))
+
+
+async def _store(session: AsyncSession, b: _Brief, language: str,
+                 script: str, *, held: bool = False
+                 ) -> tuple[Poc, AgentTask | None]:
+    """Store a checked script and queue it -> (proof, task or None).
+
+    No task when the script has to be read by a person first: it carries a
+    credential, or the site requires it.
+    """
+    # The credential's own asset, not the bare host: a secret found in a JS
+    # bundle is not provable at `https://host/`. An authenticating proof
+    # goes at the SERVICE instead.
     url = _url_for(b, b.host) if b.auth else _target_url(b, b.host, b.secret)
     poc = Poc(target_id=b.target_id, vuln_id=b.vuln_id,
-              title=f"Proof: {b.title}"[:500],
-              status="unconfirmed", template=template, target_url=url,
-              needs_secret=b.auth)
+              title=f"Proof: {b.title}"[:500], status="unconfirmed",
+              template=script, language=language, target_url=url,
+              needs_secret=b.auth, held=held)
+    if not b.auth and not await requires_approval(session):
+        pocscript.auto_approve(poc)
     session.add(poc)
     await session.flush()
-
-    # Unassigned, so the project's routing policy picks the agent --
-    # the same way every other queued task is placed.
-    #
-    # `needs_secret` is a FLAG, not the credential. The value stays
-    # out of `args` because the tasks view lists them: a key written
-    # here would be a key on screen for anyone who can see the queue,
-    # which is the whole thing `FindingSecret` exists to prevent. The
-    # agent fetches it over its own route when it runs the task.
-    session.add(AgentTask(
+    if not pocscript.approved(poc):
+        poc.verdict = ("written, waiting for a person to read and approve it "
+                       "before it runs")
+        return poc, None
+    # Unassigned, so the project's routing policy picks the agent. The
+    # credential is a FLAG here and never a value: task args are listed.
+    args = {"poc_id": poc.id, "url": url, "template": script,
+            "language": language, "unattended": True, "needs_secret": b.auth}
+    if b.port:
+        args["port"] = b.port
+    task = AgentTask(
         agent_id=None, project_id=b.project_id, requested_by=None,
-        kind="poc", priority=PRIORITY, status="queued",
-        args=json.dumps({"poc_id": poc.id, "url": url,
-                         "template": template, "needs_secret": b.auth})))
-    return poc
+        kind="poc", priority=PRIORITY, status="queued", args=json.dumps(args))
+    session.add(task)
+    await session.flush()
+    return poc, task
 
 
 async def build_one(session: AsyncSession, vuln: Vuln, project: Project,
@@ -475,18 +425,19 @@ async def build_one(session: AsyncSession, vuln: Vuln, project: Project,
     below begin a fresh transaction, which the caller commits as before.
     """
     b = await _brief(session, vuln, project, host, mode)
-    plan = _tls_plan(b)
-    if plan is not None:
-        return await _queue_testssl(session, b, plan)
     b = await _with_model(session, project, b)
     await session.commit()
     raw, call = await _ask(b)
     await add_call(session, call)
-    return await _store(session, b, check(raw, carries_secret=b.auth))
+    language, script = parse(raw, carries_secret=b.auth)
+    poc, _task = await _store(session, b, language, script)
+    return poc
 
 
-def _has_poc(vuln_id: int):
-    return select(Poc.id).where(Poc.vuln_id == vuln_id).exists()
+def _has_poc(vuln_id):
+    return select(Poc.id).where(
+        Poc.vuln_id == vuln_id,
+        Poc.language.in_(pocscript.SCRIPT_LANGUAGES)).exists()
 
 
 async def _one(project_id: int, severities: tuple[str, ...]) -> str:
@@ -509,16 +460,6 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
         try:
             b = await _brief(session, vuln, project, target.host,
                              vuln.poc_request_mode)
-            plan = _tls_plan(b)
-            if plan is not None:
-                # No model involved: queue it in this same short session.
-                poc = await _queue_testssl(session, b, plan)
-                await session.commit()
-                await broker.publish("pocs", action="create",
-                                     project=project.code, id=poc.id)
-                await broker.publish("agents", action="task",
-                                     project=project.code)
-                return "done"
             b = await _with_model(session, project, b)
         except Exception as e:                   # noqa: BLE001
             log.warning("poc for vuln %s failed: %s", vuln.id, e)
@@ -543,12 +484,12 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
         if vuln is None or (await session.execute(
                 select(_has_poc(b.vuln_id)))).scalar():
             await session.commit()
-            log.info("poc for vuln %s arrived meanwhile; agent's template "
+            log.info("poc for vuln %s arrived meanwhile; agent's script "
                      "discarded", b.vuln_id)
             return "skipped"
 
         try:
-            template = check(raw, carries_secret=b.auth)
+            language, script = parse(raw, carries_secret=b.auth)
         except Rejected as e:
             # A real answer, recorded as one. "We could not write a
             # check for this" is not "we wrote one and it failed",
@@ -566,7 +507,7 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
             log.info("poc for vuln %s not written: %s", b.vuln_id, e)
             return "skipped"
 
-        poc = await _store(session, b, template)
+        poc, _task = await _store(session, b, language, script)
         await session.commit()
     await broker.publish("pocs", action="create", project=b.project_code,
                          id=poc.id)
@@ -599,7 +540,7 @@ async def _projects() -> list[tuple[int, str, tuple[str, ...]]]:
                  .join(Target, Target.id == Vuln.target_id)
                  .where(in_project(Project.id),
                         Vuln.poc_requested_at.is_not(None),
-                        ~select(Poc.id).where(Poc.vuln_id == Vuln.id).exists())
+                        ~_has_poc(Vuln.id))
                  .exists())
         rows = (await session.execute(
             select(Project).where(or_(
@@ -607,10 +548,7 @@ async def _projects() -> list[tuple[int, str, tuple[str, ...]]]:
                 asked)))).scalars()
         for pr in rows:
             sev = poc_severities(str(pr.auto_poc or "off"))
-            live = (await session.execute(
-                select(Agent.id).where(Agent.project_id == pr.id,
-                                       Agent.status == "online")
-                .limit(1))).first()
+            live = (await session.execute(holding.ghost_query(pr.id))).first()
             if live is None:
                 continue
             out.append((pr.id, pr.code, sev))

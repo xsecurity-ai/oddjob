@@ -221,6 +221,11 @@ them from root, and without them a jailed terminal's shell fails to start
 grant the right to drop privilege, not to gain any. Leave them off and
 everything but the jailed terminal still works.
 
+**Proof scripts** need the same `SETUID`/`SETGID` (each runs as its own
+throwaway uid) and `NET_ADMIN` (an unattended one is confined to its target by
+iptables). Without them the Ghost does not report `script_sandbox`, and
+findings are published without validation.
+
 ### `--network host`, and why the example has it
 
 **Leave it off and the Ghost cannot catch a callback.** On the default

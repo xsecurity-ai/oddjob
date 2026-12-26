@@ -200,6 +200,9 @@ function useStandingOrders(project: string) {
   // Default on, like `aggressive`.
   const versionConfirm = Boolean(opt.value(keyOf('auto_version_confirm'),
                                            pr.data?.auto_version_confirm ?? true))
+  // Default on. Inert without a model.
+  const aiTriage = Boolean(opt.value(keyOf('auto_triage'),
+                                     pr.data?.auto_triage ?? true))
   // What is ACTUALLY in force. With the sink open every policy is at
   // its most thorough regardless of the columns underneath, and a
   // panel that showed the stored values would be showing something
@@ -227,6 +230,7 @@ function useStandingOrders(project: string) {
     pending: (f: string) => opt.pending(keyOf(f)),
     save, on, nmap, aggressive, web, nuclei, poc, live: inForce, sink,
     versionConfirm,
+    aiTriage,
   }
 }
 
@@ -311,9 +315,9 @@ function Row({ label, help, children }: {
  *  be read without the chrome around it. */
 export function StandingOrdersControls({ project }: { project: string }) {
   const { admin, busy, pending, save, on, nmap, aggressive, web, nuclei, poc,
-          sink, versionConfirm, agentic, autoApprove } = useStandingOrders(project)
+          sink, versionConfirm, aiTriage, agentic, autoApprove } = useStandingOrders(project)
   const anyPending = ['kitchen_sink', 'auto_nmap', 'nmap_aggressive',
-    'auto_web', 'auto_nuclei', 'auto_poc', 'auto_version_confirm',
+    'auto_web', 'auto_nuclei', 'auto_poc', 'auto_version_confirm', 'auto_triage',
     'agentic_testing', 'agentic_auto_approve',
     ...SWITCHES.map((s) => s.field)]
     .some(pending)
@@ -479,6 +483,24 @@ export function StandingOrdersControls({ project }: { project: string }) {
           + 'written for the occasion rather than a scanner’s own '
           + 'traffic, which is why the kitchen sink leaves it alone.'}>
         {pick('auto_poc', 'prove findings', poc, POC)}
+      </Row>
+
+      <Row label="AI triage"
+        help={'The model records true positive or needs investigating on '
+          + 'each new finding, with its reason; false positive only when a '
+          + 'proof disproved it. A person\u2019s verdict is never changed. '
+          + 'Findings already here are only triaged when you ask (Vulns, '
+          + 'Validation). Needs the agent configured.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={aiTriage}
+              disabled={!admin || busy}
+              slotProps={{ input: { 'data-order': 'auto_triage' } as object }}
+              onChange={(e) => void save('auto_triage', e.target.checked,
+                `turn AI triage ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
       </Row>
 
       {/* Not part of the kitchen sink, either of them. */}

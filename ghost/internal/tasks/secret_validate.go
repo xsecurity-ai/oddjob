@@ -111,6 +111,13 @@ func runSecretValidate(ctx context.Context, args map[string]any, _ string) Resul
 	return validationResult(out, value)
 }
 
+// scrub removes a credential from anything leaving this host.
+func scrub(res Result, secret string) Result {
+	res.Output = redact(res.Output, secret)
+	res.Summary = redact(res.Summary, secret)
+	return res
+}
+
 // validationResult is the one place a result is built, so the scrub
 // cannot be skipped by one return path.
 func validationResult(v *secretValidation, secret string) Result {

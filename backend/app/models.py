@@ -384,6 +384,11 @@ class Project(Base, TimestampMixin):
     #: "is this real" now and "has it been fixed" on any later run.
     auto_poc: Mapped[str] = mapped_column(
         String(16), default="off", server_default="off")
+    #: Standing order: the model triages each new finding (app/agent/
+    #: triage.py). On by default; inert without a model, and it never
+    #: reaches back over findings that existed already.
+    auto_triage: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true())
 
     #: Start an agentic testing session on each target once its
     #: deterministic testing has finished (app/agentic.py). Off by default,
@@ -1298,6 +1303,38 @@ class Vuln(Base, TimestampMixin):
     #: become the one that authenticates.
     poc_request_mode: Mapped[str | None] = mapped_column(String(16))
 
+    # ---- validated before publishing --------------------------------
+    #
+    # See app/holding.py. `candidate`, `validating` and `false_positive`
+    # rows are NOT vulnerability entries and no ordinary query returns
+    # them; the other values say how a published one got there. NULL is a
+    # finding a person entered, or one older than this column.
+    validation_state: Mapped[str | None] = mapped_column(String(24), index=True)
+    #: Why it could not be validated, or why it was judged false.
+    validation_reason: Mapped[str | None] = mapped_column(Text)
+    #: What the proof printed, kept with the verdict.
+    validation_evidence: Mapped[str | None] = mapped_column(Text)
+    validation_queued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    #: Model calls that failed, so one finding cannot be retried for ever.
+    validation_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
+    #: The `poc` task and proof in flight. Plain ids: either may be
+    #: deleted, and the worker reads a missing one as "no answer".
+    validation_task_id: Mapped[int | None] = mapped_column(Integer)
+    validation_poc_id: Mapped[int | None] = mapped_column(Integer)
+    validation_finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
+    # ---- AI triage (app/agent/triage.py) ------------------------------
+    #: Waiting for the model to triage it. Set when a finding is created
+    #: or published in a project with `auto_triage` on, or by the
+    #: "triage untriaged" action; never swept over old rows by itself.
+    ai_triage_queued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True)
+    ai_triage_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
+
     # ---- formal verification: proof strength and status ------------
     #
     # See `app/verification.py`. These say what was DEMONSTRATED about a
@@ -1662,18 +1699,23 @@ class Poc(Base, TimestampMixin):
     exit_code: Mapped[int | None] = mapped_column(Integer)
     notes: Mapped[str | None] = mapped_column(Text)
 
-    #: The proof itself: a nuclei template (YAML), or a python or bash
-    #: script when `language` says so. See app/pocscript.py.
-    #:
-    #: Templates stay the default, and the only thing a model writes on
-    #: its own (`auto_poc`): YAML with matchers cannot open a socket of
-    #: its own choosing, and a script on the engagement's own
-    #: infrastructure can. A script runs only once a person has
-    #: approved its exact text (`approved_sha256`).
+    #: The proof itself: a bash or python script (legacy rows: a nuclei
+    #: template, never run). See app/pocscript.py. A script runs only
+    #: while its text hashes to `approved_sha256`: set by a person, or by
+    #: the validator for its own credential-free scripts.
     template: Mapped[str | None] = mapped_column(Text)
-    #: nuclei | python | bash
+    #: bash | python. `nuclei` is LEGACY: a template written before proofs
+    #: became scripts. It is kept, never run, and can be written again.
     language: Mapped[str] = mapped_column(
-        String(8), default="nuclei", server_default="nuclei")
+        String(8), default="bash", server_default="nuclei")
+    #: The proof of a finding that is not published yet. Hidden with it.
+    held: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
+    #: The server's own validator wrote this script and marked it to run
+    #: without a person reading it. Only ever set for a script that holds
+    #: no credential; the Ghost cages those (no egress but the target).
+    auto_approved: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
     #: Who approved the script, when, and the SHA-256 of the exact text
     #: they approved. A script runs only while its text still hashes to
     #: this -- an edit, by anyone or anything, un-approves it.
@@ -4703,6 +4745,8 @@ class ImportJob(Base, TimestampMixin):
     requested_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"))
     filename: Mapped[str] = mapped_column(String(300), default="upload")
+    #: Who uploaded: "person" or "agent" (see app/holding.py).
+    origin: Mapped[str | None] = mapped_column(String(8))
     fmt: Mapped[str] = mapped_column(String(32), default="auto")
     mode: Mapped[str] = mapped_column(String(8), default="strict")
     status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
@@ -6919,3 +6963,10 @@ class SkillCall(Base):
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True)
+
+
+# Findings are held until validated. Installed with the models, so there
+# is no way to query or insert one without the rule in place.
+from . import holding  # noqa: E402
+
+holding.install()

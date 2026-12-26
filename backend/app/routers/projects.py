@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import addresses, audit, categorize, clouds, proxypolicy, scopeconflicts, slack
@@ -1297,10 +1297,19 @@ async def update_project(project: str, body: ProjectUpdate,
         # A null is "not sent", not "forbid": the column is NOT NULL
         # and an authorisation is changed by saying which way.
         if k in ("validate_secrets", "nmap_aggressive",
-                 "autonomy_fire_probes", "auto_version_confirm",
+                 "autonomy_fire_probes", "auto_version_confirm", "auto_triage",
                  "agentic_testing", "agentic_auto_approve") and v is None:
             continue
         setattr(pr, k, v)
+    if data.get("auto_triage") is False:
+        # Off means off now, not after what is already queued.
+        await session.execute(
+            update(Vuln).where(
+                Vuln.ai_triage_queued_at.is_not(None),
+                Vuln.target_id.in_(select(Target.id)
+                                   .where(Target.project_id == pr.id)))  # holder only
+            .values(ai_triage_queued_at=None)
+            .execution_options(synchronize_session=False))
     # Who switched each agentic standing order on: sessions act with those
     # rights, and automatic approvals are recorded against that person.
     for field, by, label in (

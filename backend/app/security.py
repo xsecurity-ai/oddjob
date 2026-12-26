@@ -30,6 +30,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding
 from .db import get_session
 from .models import (
     ROLE_ORDER,
@@ -139,6 +140,10 @@ class _AuditActor(NamedTuple):
 
 async def get_current_user(request: Request,
                            session: AsyncSession = Depends(get_session)) -> User:
+    # The MCP server marks its calls: findings a model writes are held for
+    # validation (app/holding.py). Only ever makes a request LESS trusted.
+    if request.headers.get("X-Oddjob-Origin", "").lower() == "agent":
+        holding.ORIGIN.set("agent")
     auth = request.headers.get("Authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else None
     if not token:

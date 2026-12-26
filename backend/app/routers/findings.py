@@ -22,6 +22,7 @@ from .. import (
     assetwork,
     audit,
     cvss,
+    holding,
     lifecycle,
     lineage,
     manifest,
@@ -292,7 +293,8 @@ def _vuln_out(row, sweeps: dict | None = None,
             "scanner", "first_seen_at", "last_seen_at",
             "severity_source", "scanner_severity", "severity_reason",
             "triage_note", "triage_by", "triage_at",
-            "cvss_vector", "cvss_score", "cvss_source")},
+            "cvss_vector", "cvss_score", "cvss_source",
+            "validation_state", "validation_reason", "validation_evidence")},
         host=row[1], project_code=row[2],
         lifecycle=vd.state, lifecycle_why=vd.why,
         last_looked_at=vd.last_looked,
@@ -2430,6 +2432,7 @@ async def list_secrets(project: str | None = Query(None),
 async def create_vuln(body: VulnCreate, project: str = Query(...),
                       pr: Project = Depends(require_project("user")),
                       session: AsyncSession = Depends(get_session)):
+    holding.mark_person()          # not held, unless a model is writing
     t = await _target_for(session, project, body.host)
     v = Vuln(target_id=t.id,
              **body.model_dump(exclude={"host", "cvss_suggested"}))
@@ -2475,8 +2478,9 @@ async def create_vuln(body: VulnCreate, project: str = Query(...),
     # looking for it again, so its lifecycle reads `unconfirmed` and
     # no sweep will ever close it -- which is the point: a person's
     # finding is not something a tool gets to resolve.
-    return _vuln_out(
-        (await session.execute(_base(Vuln).where(Vuln.id == v.id))).first())
+    return _vuln_out((await session.execute(
+        _base(Vuln).where(Vuln.id == v.id)
+        .execution_options(**holding.SEE))).first())
 
 
 class SecretFindingCreate(BaseModel):
@@ -2554,6 +2558,7 @@ async def create_secret_finding(body: SecretFindingCreate,
     an audit entry names who stored what on which host, and the value
     goes to `finding_secrets` rather than the description.
     """
+    holding.mark_person()
     t = await _target_for(session, project, body.host)
     v = Vuln(target_id=t.id, title=body.title[:1000], severity=body.severity,
              status=body.status, triage=body.triage, port=body.port,
@@ -2599,7 +2604,8 @@ async def create_secret_finding(body: SecretFindingCreate,
         port=v.port, protocol=v.protocol, detail=v.description, vuln_id=v.id,
         )
 
-    row = (await session.execute(_base(Vuln).where(Vuln.id == v.id))).first()
+    row = (await session.execute(_base(Vuln).where(Vuln.id == v.id)
+                                 .execution_options(**holding.SEE))).first()
     return SecretFindingOut(
         finding=_vuln_out(row),
         secret=SecretOut(
@@ -2663,19 +2669,19 @@ async def create_poc(body: PocCreate, project: str = Query(...),
     t = await _target_for(session, project, body.host)
     if body.vuln_id is not None:
         await _vuln_on_target(session, body.vuln_id, t.id)
+    language = body.language or pocscript.infer(body.template or "")
     if body.template:
         # The same checks an edit gets. A script created here is NOT
         # approved: whoever (or whatever) wrote it, a person approves
         # its text before it runs. app/pocscript.py.
         try:
-            if pocscript.is_script(body.language):
-                body.template = pocscript.check(body.language, body.template)
-            else:
-                from ..agent.pocbuild import check
-                body.template = check(body.template)
-        except Exception as e:                   # noqa: BLE001
+            body.template = pocscript.check(language, body.template)
+        except pocscript.ScriptRejected as e:
             raise HTTPException(422, f"this will not run: {e}") from e
-    p = Poc(target_id=t.id, **body.model_dump(exclude={"host"}))
+    elif language == pocscript.LEGACY:
+        language = "bash"
+    p = Poc(target_id=t.id, language=language,
+            **body.model_dump(exclude={"host", "language"}))
     session.add(p)
     await session.commit()
     await broker.publish("pocs", action="create", host=t.host, project=project)
@@ -2732,13 +2738,11 @@ async def build_poc(vuln_id: int, body: PocRequest | None = None,
         raise HTTPException(
             409, "no model is configured, so there is nothing to write the "
                  "proof. Set one in Site Config → Agent.")
-    live = (await session.execute(
-        select(Agent.id).where(Agent.project_id == pr.id,
-                               Agent.status == "online").limit(1))).first()
+    live = (await session.execute(holding.ghost_query(pr.id))).first()
     if live is None:
         raise HTTPException(
-            409, f"no Ghost is online for {pr.code}, so a proof could be "
-                 f"written but never run. It would read 'not validated' "
+            409, f"no Ghost able to run a script is online for {pr.code}, so "
+                 f"a proof could be written but never run. It would read 'not validated' "
                  f"for ever, which is indistinguishable from one that "
                  f"failed. Bring an agent up and ask again.")
 
@@ -2873,16 +2877,18 @@ async def request_group_pocs(body: PocGroupRequest, project: str = Query(...),
         raise HTTPException(
             409, "no model is configured, so there is nothing to write the "
                  "proofs. Set one in Site Config → Agent.")
-    live = (await session.execute(
-        select(Agent.id).where(Agent.project_id == pr.id,
-                               Agent.status == "online").limit(1))).first()
+    live = (await session.execute(holding.ghost_query(pr.id))).first()
     if live is None:
         raise HTTPException(
-            409, f"no Ghost is online for {pr.code}, so the proofs would be "
-                 f"written and never run. Bring an agent up and ask again.")
+            409, f"no Ghost able to run a script is online for {pr.code}, so "
+                 f"the proofs would be written and never run. Bring an agent up and ask again.")
 
     stmt = (select(Vuln.id, Vuln.poc_requested_at,
-                   select(Poc.id).where(Poc.vuln_id == Vuln.id)
+                   # A legacy nuclei template does not count: asking again
+                   # is how it gets rewritten as a script.
+                   select(Poc.id).where(
+                       Poc.vuln_id == Vuln.id,
+                       Poc.language.in_(pocscript.SCRIPT_LANGUAGES))
                    .exists().label("proved"))
             .join(Target, Target.id == Vuln.target_id)
             .where(in_project(pr.id)))
@@ -2957,19 +2963,21 @@ class PocDetail(BaseModel):
     #: Not Available | Available, Confirmed | Available, Not Confirmed.
     state: str
     detail: str | None
-    #: The nuclei template, as YAML. None when the build was refused
+    #: The script. None when the build was refused
     #: -- the row exists to record that a proof was attempted and
     #: could not be written, which is a different thing from a proof
     #: nobody has asked for.
     template: str | None
-    #: nuclei | python | bash
-    language: str = "nuclei"
+    #: bash | python, or `nuclei` for a legacy template (never run).
+    language: str = "bash"
     #: SHA-256 of `template`. Approving a script means sending this
     #: back, so what is approved is exactly what was looked at.
     script_sha256: str | None = None
-    #: Scripts only: is the CURRENT text the approved text? Always true
-    #: for a nuclei template, which needs no approval.
-    approved: bool = True
+    #: Is the CURRENT text approved to run? Never for a legacy template.
+    approved: bool = False
+    #: Approved by the server's validator rather than a person; the Ghost
+    #: runs it with no network but the target.
+    auto_approved: bool = False
     approved_by: str | None = None
     approved_at: str | None = None
     target_url: str | None
@@ -3103,6 +3111,7 @@ async def _poc_detail(session: AsyncSession, poc: Poc, target: Target,
         state=pocwork.availability(poc),
         detail=pocwork.why_unconfirmed(poc),
         template=poc.template, language=poc.language or "nuclei",
+        auto_approved=bool(poc.auto_approved),
         script_sha256=pocscript.sha256(poc.template) if poc.template else None,
         approved=pocscript.approved(poc),
         approved_by=approver if script else None,
@@ -3141,10 +3150,8 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
                    session: AsyncSession = Depends(get_session)):
     """Save an edited proof, and/or link it to its finding.
 
-    The script is checked by the same `pocbuild.check` a model's answer
-    goes through, and refused the same way: the agent image has no
-    interpreter, nuclei's `code` protocol is never enabled, and a
-    template with no matcher matches nothing and would read as FIXED.
+    The script is checked by the same `pocscript.check` a model's answer
+    goes through, and refused the same way. nuclei templates are refused.
 
     **Editing the SCRIPT clears the verdict.** What the last run said
     was about the script that ran, and keeping it against a changed one
@@ -3154,18 +3161,15 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
     verdict -- so a confirmed proof can gain a `vuln_id` and keep its
     confirmation.
     """
-    from ..agent.pocbuild import Rejected, check
-
     poc, target = await _poc_for(session, poc_id, pr)
     changed = False
     if body.template is not None:
-        language = body.language or poc.language or "nuclei"
+        language = body.language or (
+            poc.language if pocscript.is_script(poc.language)
+            else pocscript.infer(body.template))
         try:
-            if pocscript.is_script(language):
-                template = pocscript.check(language, body.template)
-            else:
-                template = check(body.template)
-        except (Rejected, pocscript.ScriptRejected) as e:
+            template = pocscript.check(language, body.template)
+        except pocscript.ScriptRejected as e:
             raise HTTPException(422, f"this will not run: {e}") from e
         changed = ((poc.template or "") != template
                    or (poc.language or "nuclei") != language)
@@ -3176,6 +3180,7 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
             poc.approved_by_id = None
             poc.approved_at = None
             poc.approved_sha256 = None
+            poc.auto_approved = False
     if body.title is not None:
         poc.title = body.title.strip()[:500] or poc.title
     if body.target_url is not None:
@@ -3231,9 +3236,9 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
     operator who has just edited it wants, and the only way an edited
     proof ever gets a verdict.
 
-    No model is needed, so the only requirement is a Ghost: the image
-    has nuclei and this host does not, and a proof that runs from
-    Oddjob would be traffic at the client from the wrong address.
+    No model is needed, so the only requirement is a Ghost: scripts run
+    in its sandbox, and a proof that ran from Oddjob would be traffic at
+    the client from the wrong address.
 
     `user`, not `readonly`. This sends traffic at the client -- see
     `roe.IMPACT["poc"]`.
@@ -3249,6 +3254,11 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
                  "attempted and could not be written; write one in the "
                  "editor, or ask for a new proof from the finding.")
 
+    if not pocscript.is_script(poc.language):
+        raise HTTPException(
+            409, "this is a legacy nuclei template, which is no longer run. "
+                 "Ask for a new proof from the finding, or rewrite it as a "
+                 "bash or python script.")
     if not pocscript.approved(poc):
         raise HTTPException(
             409, f"this {poc.language} script has not been approved. A "
@@ -3256,15 +3266,16 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
                  f"before it runs at the client; any edit needs approving "
                  f"again. Approve it in the proof's editor.")
 
+    # An auto-approved script is still unread, so it still needs a Ghost
+    # that can cage it; one a person approved runs on any Ghost online.
     live = (await session.execute(
+        holding.ghost_query(pr.id) if poc.auto_approved else
         select(Agent.id).where(Agent.project_id == pr.id,
                                Agent.status == "online").limit(1))).first()
     if live is None:
         raise HTTPException(
-            409, f"no Ghost is online for {pr.code}, so there is nothing to "
-                 f"run it on. Oddjob does not run proofs itself: the agent "
-                 f"image has nuclei and this host does not, and traffic "
-                 f"from here comes from the wrong address.")
+            409, f"no Ghost able to run it is online for {pr.code}. Oddjob "
+                 f"does not run proofs itself.")
 
     url = ((body.url if body and body.url else None)
            or poc.target_url or target.host)
@@ -3286,13 +3297,15 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
     poc.target_url = str(url)[:2000]
     # Queued, not run. Everything a Ghost does is a task, and a
     # synchronous run would hold the request open for however long
-    # nuclei takes against a host that may not answer.
+    # the script takes against a host that may not answer.
     task = AgentTask(
         agent_id=None, project_id=pr.id, requested_by=user.id,
         kind="poc", priority=PRIORITY, status="queued",
         args=json.dumps({"poc_id": poc.id, **queued,
                          "template": poc.template,
-                         "language": poc.language or "nuclei"}))
+                         "language": poc.language,
+                         # Still caged if nobody has read it.
+                         "unattended": poc.auto_approved}))
     session.add(task)
     await session.flush()
     task_id = task.id
@@ -3324,16 +3337,15 @@ async def approve_poc(poc_id: int, body: PocApproveIn,
                       session: AsyncSession = Depends(get_session)):
     """Approve a script proof's exact text, so it may run.
 
-    Only scripts need this; a nuclei template is declarative and runs
-    without it. Approval is of the TEXT: the hash sent must be the
+    Approval is of the TEXT: the hash sent must be the
     hash of the script as it is now, and any later edit un-approves
     it. No agent or MCP tool calls this -- a model may write a script,
     and a person decides whether it runs. See app/pocscript.py.
     """
     poc, target = await _poc_for(session, poc_id, pr)
     if not pocscript.is_script(poc.language):
-        raise HTTPException(422, "only script proofs (python, bash) need "
-                                 "approving; a nuclei template runs as is")
+        raise HTTPException(422, "a legacy nuclei template is never run, so "
+                                 "there is nothing to approve")
     if not (poc.template or "").strip():
         raise HTTPException(409, "there is no script to approve")
     now = pocscript.sha256(poc.template)
@@ -3344,6 +3356,7 @@ async def approve_poc(poc_id: int, body: PocApproveIn,
     poc.approved_sha256 = now
     poc.approved_by_id = user.id
     poc.approved_at = datetime.now(UTC)
+    poc.auto_approved = False      # a person has read this one
     await session.commit()
     await audit.record(session, "ui", "poc.approve", user=user, commit=True,
                        project_code=pr.code,

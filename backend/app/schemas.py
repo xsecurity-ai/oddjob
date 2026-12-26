@@ -216,6 +216,8 @@ class ProjectUpdate(BaseModel):
     #: Confirm version-match findings with a nuclei run naming only their
     #: CVEs (#543). None leaves it alone. See Project.auto_version_confirm.
     auto_version_confirm: bool | None = None
+    #: AI triage of new findings. None leaves it alone.
+    auto_triage: bool | None = None
     #: How hard this engagement may lean on a target host:
     #: quiet | balanced | aggressive. None leaves it alone. See
     #: Project.noise_profile and app/noise.py.
@@ -466,6 +468,7 @@ class ProjectOut(ProjectBase):
     validate_secrets: bool = True
     #: See Project.auto_version_confirm.
     auto_version_confirm: bool = True
+    auto_triage: bool = True
     #: quiet | balanced | aggressive. How hard this engagement's own
     #: fetchers may lean on a target host. See Project.noise_profile.
     noise_profile: str = "balanced"
@@ -1238,6 +1241,12 @@ class VulnOut(_VulnFields):
     cvss_vector: str | None = None
     cvss_score: float | None = None
     cvss_source: str | None = None
+    #: How it got published: `validated`, `could_not_validate`,
+    #: `not_validated`, `published_override`, or null (entered by a
+    #: person, or older than validation). See app/holding.py.
+    validation_state: str | None = None
+    validation_reason: str | None = None
+    validation_evidence: str | None = None
 
     # ---- lifecycle. See app/lifecycle.py ----------------------------
     #: Which tool reported it. NULL for a finding somebody typed in,
@@ -1305,9 +1314,10 @@ class _PocFields(BaseModel):
 
 class PocCreate(_PocFields):
     host: str
-    #: nuclei (default) | python | bash. A script is not run until a
-    #: person approves its text -- see app/pocscript.py.
-    language: Literal["nuclei", "python", "bash"] = "nuclei"
+    #: bash | python; left out, read from the shebang. `nuclei` is refused.
+    #: A script is not run until a person approves its text -- see
+    #: app/pocscript.py.
+    language: Literal["nuclei", "python", "bash"] | None = None
     #: The proof itself. Optional: a proof can be recorded first and
     #: written later in the editor.
     template: str | None = Field(default=None, max_length=200_000)
@@ -1334,7 +1344,7 @@ class PocOut(_PocFields):
     id: int
     #: The finding this proof proves, or null when it stands alone.
     vuln_id: int | None = None
-    language: str = "nuclei"
+    language: str = "bash"
     target_id: int
     host: str
     project_code: str

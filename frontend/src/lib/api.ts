@@ -115,6 +115,7 @@ export interface Project {
    *  CVEs. On by default. Separate from `auto_nuclei`: it never starts a
    *  broad template run. */
   auto_version_confirm: boolean
+  auto_triage: boolean
   /** The token itself is never returned — only whether an override exists. */
   slack_token_set: boolean
   /** Whether a notification posted now would reach a channel: a token
@@ -470,6 +471,41 @@ export interface Vuln {
   /** For a secret finding: valid | invalid | undetermined | skipped |
    *  pending | not_run. Null when the finding carries no credential. */
   secret_validation?: string | null
+
+  /** How it was published: validated | could_not_validate |
+   *  not_validated | published_override. Null: entered by a person, or
+   *  older than validation. */
+  validation_state?: string | null
+  validation_reason?: string | null
+  validation_evidence?: string | null
+}
+
+export type HeldState = 'candidate' | 'false_positive'
+
+/** A finding that is not a vulnerability entry. */
+export interface HeldFinding {
+  id: number
+  host: string
+  title: string
+  severity: string
+  scanner: string | null
+  port: number | null
+  state: string
+  reason: string | null
+  evidence: string | null
+  queued_at: string | null
+  finished_at: string | null
+}
+
+export interface ValidationStatus {
+  counts: Record<string, number>
+  model_configured: boolean
+  ghost_online: boolean
+  worker: string | null
+  triage_worker: string | null
+  triage_queued: number
+  total: number
+  items: HeldFinding[]
 }
 
 /** What validating a secret found. Never carries the value. */
@@ -493,17 +529,18 @@ export interface PocDetail {
   title: string
   state: string
   detail: string | null
-  /** The nuclei template. null when the build was refused — the row
+  /** The script. null when the build was refused — the row
    *  records that a proof was attempted and could not be written,
    *  which is not the same as one nobody has asked for. */
   template: string | null
-  /** nuclei | python | bash */
+  /** bash | python, or `nuclei` for a legacy template (never run). */
   language: PocLanguage
   /** SHA-256 of `template`; approving sends it back. */
   script_sha256: string | null
-  /** Scripts: is the current text the approved text? Always true for
-   *  a nuclei template, which needs no approval. */
+  /** Is the current text approved to run? Never for a legacy template. */
   approved: boolean
+  /** Approved by the server's validator, not a person. */
+  auto_approved: boolean
   approved_by: string | null
   approved_at: string | null
   target_url: string | null
@@ -2926,6 +2963,14 @@ export const api = {
    *  become the verdict. */
   /** Approve a script proof's exact text so it may run. `sha256` is
    *  the `script_sha256` that was read; a changed script is refused. */
+  validation: (project: string, state: HeldState) =>
+    req<ValidationStatus>('/api/validation' + qs({ project, state, limit: 500 })),
+  publishHeld: (project: string, id: number) =>
+    req<{ ok: boolean }>(`/api/validation/findings/${id}/publish` + qs({ project }),
+      { method: 'POST' }),
+  triageUntriaged: (project: string) =>
+    req<{ queued: number; note: string }>('/api/validation/triage' + qs({ project }),
+      { method: 'POST' }),
   approvePoc: (project: string, id: number, sha256: string) =>
     req<PocDetail>(`/api/pocs/${id}/approve` + qs({ project }),
       { method: 'POST', body: JSON.stringify({ sha256 }) }),
@@ -4486,6 +4531,7 @@ export const api = {
     validate_secrets?: boolean
     /** See Project.auto_version_confirm. */
     auto_version_confirm?: boolean
+    auto_triage?: boolean
   }) =>
     req<Project>(`/api/projects/${encodeURIComponent(project)}`,
       { method: 'PATCH', body: JSON.stringify(body) }),

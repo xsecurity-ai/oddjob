@@ -71,6 +71,7 @@ from .routers import (
     templates,
     timeline,
     toolcatalog,
+    validation,
     vulnfeeds,
     web,
 )
@@ -220,6 +221,14 @@ async def lifespan(app: FastAPI):
     # nothing it can honestly do. See app/agent/pocworker.py.
     from .agent.pocworker import worker as poc_worker
     poc_worker.start()
+
+    # Findings from tools and models are held until a proof has been run
+    # (app/holding.py), and the `auto_triage` standing order. Both inert
+    # without a model. `ODDJOB_VALIDATION_WORKER=0` / `ODDJOB_AI_TRIAGE=0`.
+    from .agent.validator import worker as finding_validator
+    finding_validator.start()
+    from .agent.triage import worker as ai_triage
+    ai_triage.start()
 
     # Automatic verification of secret findings (#541): every secret whose
     # kind has an allow-listed validator is checked once, serially and
@@ -908,6 +917,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           exports.router,
           health.router, intel.router,
           logbook.router,
+          validation.router,
           decepticon.router,
           tags.router,
           categories.router,

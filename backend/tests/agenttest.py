@@ -5637,11 +5637,10 @@ _PH = "poc-cancel.acme.example"
 call("/api/targets?project=CANC", "POST", {"host": _PH}, token=admin)
 st, _poc = call("/api/pocs?project=CANC", "POST",
                 {"host": _PH, "title": "Banner", "status": "unconfirmed",
-                 "language": "nuclei",
-                 "template": "id: cx-banner\ninfo:\n  name: banner\n  severity: info\n"
-                             "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n"
-                             "    matchers:\n      - type: status\n        status:\n"
-                             "          - 200\n"}, token=admin)
+                 "language": "bash", "template": "#!/usr/bin/env bash\nexit 0\n"}, token=admin)
+_, _shown = call(f"/api/pocs/{(_poc or {}).get('id')}?project=CANC", token=admin)
+call(f"/api/pocs/{(_poc or {}).get('id')}/approve?project=CANC", "POST",
+     {"sha256": _shown["script_sha256"]}, token=admin)
 st, _pr = call(f"/api/pocs/{(_poc or {}).get('id')}/run?project=CANC", "POST",
                {"url": f"https://{_PH}/"}, token=admin)
 PT = (_pr or {}).get("task_id")

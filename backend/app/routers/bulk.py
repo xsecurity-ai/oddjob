@@ -29,7 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, clouds
+from .. import addresses, clouds, holding
 from ..db import get_session
 from ..events import broker
 from ..hosts import InvalidHost, validate_host
@@ -138,6 +138,7 @@ async def _lock_for_vector(session: AsyncSession, v: Vuln, data: dict) -> None:
 async def bulk_import(payload: BulkPayload,
                       user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
+    holding.mark_person()          # not held, unless a model is writing
     t0 = time.perf_counter()
     created = {"targets": 0, "services": 0, "vulns": 0, "pocs": 0}
     updated = {"targets": 0, "services": 0, "vulns": 0, "pocs": 0}
@@ -350,7 +351,8 @@ async def bulk_import(payload: BulkPayload,
     rows = child_clean["vulns"]
     if rows:
         ids = [tid[h] for h, _ in rows if h in tid]
-        stmt = select(Vuln).where(Vuln.target_id.in_(ids)).order_by(Vuln.id)
+        stmt = (select(Vuln).where(Vuln.target_id.in_(ids)).order_by(Vuln.id)
+                .execution_options(**holding.SEE))
         if any(data.get("cvss_vector") for _, data in rows):
             # Held before who saved each vector is looked at, so a person's
             # save cannot land in between. All at once and in id order: locked

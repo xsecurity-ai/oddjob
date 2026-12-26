@@ -39,7 +39,7 @@ from sqlalchemy import select as select_
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetsearch, dnsrecords, dossier, logbook, ranking, redact, trafficcrypto
+from .. import assetsearch, dnsrecords, dossier, holding, logbook, ranking, redact, trafficcrypto
 from ..hosts import InvalidHost, dns_subject, validate_host
 from ..intel_guide import FINDING_OR_INTEL
 from ..models import (
@@ -4457,7 +4457,9 @@ async def run(tool: Tool, args: dict,
                                 "egress_blocked": True,
                                 "destination": edecision.destination}))
     try:
-        out = await tool.fn(**(args or {}))
+        # Findings a model writes are held for validation (app/holding.py).
+        with holding.origin("agent"):
+            out = await tool.fn(**(args or {}))
     except TypeError as e:
         out = {"error": (f"bad arguments for {tool.name}; check the tool schema"
                          if tool.name in LOCAL_INTEL_TOOLS

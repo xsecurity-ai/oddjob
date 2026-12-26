@@ -254,6 +254,8 @@ SUITES = [
     # feat-12: engagement templates + project categories (first slice).
     "tests/templatetest.py",
     "tests/pocrequesttest.py",
+    # Server + DB: findings held until validated, and AI triage.
+    "tests/validationtest.py",
     # Server + DB: the remediation and PoC workers hold no transaction
     # across a model call (#522) -- pg_stat_activity during a slow fake model.
     "tests/workertxtest.py",
@@ -520,6 +522,10 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # race its assertions about their state. secretautoverifytest
            # drives the worker's `project_tick` by hand instead.
            "ODDJOB_SECRET_AUTOVERIFY": "0",
+           # The finding validator and AI triage: validationtest drives
+           # `project_cycle` and `triage.one` by hand.
+           "ODDJOB_VALIDATION_WORKER": "0",
+           "ODDJOB_AI_TRIAGE": "0",
            # Per-suite, and NOT the default /var/lib/oddjob/geoip: a
            # suite that places a database file here must not be able to
            # write into a real installation's, and the server under

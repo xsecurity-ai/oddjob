@@ -40,7 +40,7 @@ class FakeSession:
     def __init__(self, poc):
         self.poc = poc
 
-    async def get(self, _model, pid):
+    async def get(self, _model, pid, **_kw):
         return self.poc if pid == self.poc.id else None
 
 
@@ -280,19 +280,8 @@ dv = (detail or {}).get("vulns", [{}])[0] if st == 200 else {}
 check("...and carries the same state the list does",
       dv.get("poc_state") == "Not Available", dv.get("poc_state"))
 
-TEMPLATE = """id: poc-admin-panel
-info:
-  name: Exposed admin panel
-  severity: high
-http:
-  - method: GET
-    path:
-      - "{{BaseURL}}/admin"
-    matchers:
-      - type: status
-        status:
-          - 200
-"""
+TEMPLATE = ("#!/usr/bin/env bash\ncurl -s \"$POC_URL/admin\" || exit 2\n"
+            "exit 0\n")
 
 
 async def attach(template):
@@ -302,7 +291,7 @@ async def attach(template):
         t = (await s_.execute(select(Target).where(
             Target.project_id == pr.id))).scalars().first()
         row_ = Poc(target_id=t.id, vuln_id=VID, title="Proof: admin panel",
-                   status="unconfirmed", template=template,
+                   status="unconfirmed", template=template, language="bash",
                    target_url="https://web.acme.example/")
         s_.add(row_)
         await s_.commit()
@@ -329,23 +318,22 @@ check("...and points at the proof to open",
 
 print("\n== reading, editing and running one ==")
 st, got = call(f"/api/pocs/{PID}?project=POCT", token=admin)
-check("the proof hands back its script", st == 200 and "matchers" in
+check("the proof hands back its script", st == 200 and "/admin" in
       (got or {}).get("template", ""), f"{st}")
 check("...and its state", (got or {}).get("state") == "Available, Not Confirmed")
 
 st, r = call(f"/api/pocs/{PID}?project=POCT", "PATCH",
              {"template": "id: x\ninfo:\n  name: y\n"}, token=admin)
-check("a script with no http block is refused, with the reason",
-      st == 422 and "http" in str(r), f"{st} {r}")
-st, r = call(f"/api/pocs/{PID}?project=POCT", "PATCH",
-             {"template": "id: x\nhttp:\n  - method: GET\n"}, token=admin)
-check("...and so is one with no matcher, which would read as FIXED",
-      st == 422 and "matcher" in str(r), f"{st} {r}")
-
+check("a nuclei template is refused, with the reason",
+      st == 422 and "nuclei" in str(r), f"{st} {r}")
 st, r = call(f"/api/pocs/{PID}?project=POCT", "PATCH",
              {"template": TEMPLATE.replace("/admin", "/manage")}, token=admin)
 check("a good edit saves", st == 200 and "/manage" in r.get("template", ""),
       f"{st}")
+
+_, _shown = call(f"/api/pocs/{PID}?project=POCT", token=admin)
+call(f"/api/pocs/{PID}/approve?project=POCT", "POST",
+     {"sha256": _shown["script_sha256"]}, token=admin)
 
 # Nothing to run it on. The refusal has to say that rather than
 # leaving a proof queued against a fleet that is not there.

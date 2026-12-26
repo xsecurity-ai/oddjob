@@ -67,6 +67,7 @@ from .. import (
     geoip,
     ghostip,
     heap,
+    holding,
     katanaargs,
     listeners,
     livebrowser,
@@ -2087,8 +2088,9 @@ def _too_old(a: Agent, task: AgentTask) -> bool:
     """Is this a task this Ghost's build does not understand?
 
     A script proof on a Ghost from before scripts existed would be
-    handed to nuclei as a template. Left queued for a newer Ghost
-    instead. app/pocscript.py.
+    handed to nuclei as a template; an UNATTENDED one needs a Ghost that
+    can cage it (`script_sandbox`). Left queued for one that can.
+    app/pocscript.py.
     """
     if task.kind != "poc":
         return False
@@ -2096,8 +2098,11 @@ def _too_old(a: Agent, task: AgentTask) -> bool:
         args = json.loads(task.args or "{}")
     except ValueError:
         return False
-    return pocscript.is_script(args.get("language")) and not \
-        pocscript.version_ok(a.version)
+    if not pocscript.is_script(args.get("language")):
+        return False
+    if args.get("unattended"):
+        return not holding.has_sandbox(a.tools)
+    return not pocscript.version_ok(a.version)
 
 
 async def _script_refusal(session: AsyncSession, task: AgentTask) -> str | None:
@@ -2116,13 +2121,16 @@ async def _script_refusal(session: AsyncSession, task: AgentTask) -> str | None:
     except ValueError:
         return None
     if not pocscript.is_script(args.get("language")):
-        return None
-    poc = await session.get(Poc, int(args.get("poc_id") or 0)) \
+        return ("nuclei templates are no longer run as proofs; ask for a new "
+                "proof and it will be written as a script")
+    poc = await session.get(Poc, int(args.get("poc_id") or 0),
+                            execution_options=holding.SEE) \
         if str(args.get("poc_id") or "").isdigit() else None
     if poc is None:
         return "a script proof must name the proof it belongs to (poc_id)"
     if (poc.language != args.get("language")
             or not pocscript.approved(poc)
+            or (poc.auto_approved and not args.get("unattended"))
             or pocscript.sha256(args.get("template")) != poc.approved_sha256):
         return ("this script is not the text a person approved on proof "
                 f"{poc.id}; approve it in the proof's editor and run it again")

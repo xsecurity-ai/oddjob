@@ -485,6 +485,15 @@ SPEC = [
              "message’ above, expressed as a budget so it reads with the "
              "others. The run's actual ceiling is the lowest of this, that "
              "setting, and whatever the task budget has left."},
+    {"key": "agent.poc_require_approval", "group": "Agent",
+     "label": "A person approves every proof script before it runs",
+     "type": "bool", "default": False,
+     "help": "Off: the validator's own credential-free proof scripts run "
+             "unattended in the Ghost sandbox, which allows no network but "
+             "the target and DNS. On: they are written and wait; a finding "
+             "is meanwhile published as 'could not validate'. Scripts that "
+             "carry a credential, and scripts sent over the API or MCP, "
+             "always need approval."},
     {"key": "agent.auto_remediation", "group": "Agent",
      "label": "Write remediation for findings that have none", "type": "bool",
      "default": True,
