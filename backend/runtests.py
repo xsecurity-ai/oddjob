@@ -217,6 +217,7 @@ SUITES = [
     "tests/egresstest.py",
     "tests/usagetest.py",
     "tests/llmcontenttest.py",
+    "tests/historyscrubtest.py",
     # feat-02: per-task LLM budgets (enforced against the usage above)
     # and the per-project noise governor profile.
     "tests/taskbudgettest.py",
