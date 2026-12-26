@@ -1066,6 +1066,8 @@ DANGEROUS = {
     # What may be tested.
     "add_scope": _always, "edit_scope_entry": _always,
     "update_scope_entries": _not_dry,
+    # Source code. A repository pulled before is let through (`gate.settled`).
+    "pull_repository": _always, "delete_repository": _confirmed,
     # Ghosts.
     "kill_ghost": _always, "kill_ghosts": _not_dry, "enroll_ghost": _always,
     "terminate_cloud_ghost": _always, "deploy_cloud_ghosts": _always,

@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · **MCP setup and usage** |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -129,6 +129,7 @@ replay_status("ACME", 4211)
 | **Working memory** | `read_facts` `record_fact` `edit_fact` `delete_facts` |
 | **Orchestration** | `plan_campaign` `fanout_campaign` `run_campaign` `confirm_campaign` |
 | **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` `delete_software` |
+| **Repositories** | `list_repositories` `get_repository` `list_repository_files` `read_repository_file` `search_repository` `add_repository` `pull_repository` `scan_repository` `get_source_checks` `estimate_source_checks` `delete_repository` `test_from_source` (a person starts AI source checks, confirms authorization, uploads, and pulls an exposed `.git`) |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` `record_library_version` |
 | **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` `resume_import` `discard_held_import` |
 | **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` `edit_ghost` `pause_ghost` `resume_ghost` `delete_ghosts` |

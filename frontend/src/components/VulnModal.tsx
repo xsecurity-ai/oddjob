@@ -30,6 +30,9 @@ import { useAuth } from '../lib/auth'
  *  the line breaks in a tool's output usually mean something. */
 import { IntelBacklinks } from './IntelBacklinks'
 import { CvssField } from './CvssField'
+import { AddRepositoryDialog } from './RepositoryDialogs'
+import { DraftCheck } from './SourceChecks'
+import { openRepository, shortCommit } from '../lib/repositories'
 
 function Prose({ label, text }: { label: string; text: string | null | undefined }) {
   if (!text?.trim()) return null
@@ -292,7 +295,7 @@ export function VulnModal({ id, onClose, onHost }: {
   onHost?: (project: string, host: string) => void
 }) {
   const qc = useQueryClient()
-  const { canWrite } = useAuth()
+  const { canWrite, roleOn } = useAuth()
   // The reason being typed for a verdict. Keyed by finding so a modal
   // reopened on another finding does not carry the last one's draft.
   const [noteDraft, setNoteDraft] = useState<{ id: number | null; text: string }>(
@@ -321,6 +324,7 @@ export function VulnModal({ id, onClose, onHost }: {
   // sits in front because the row is gone from every table, export
   // and report afterwards; proofs are kept (the server nulls their
   // link) as evidence it was real.
+  const [pulling, setPulling] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const del = useMutation({
     mutationFn: () => api.deleteVuln(id as number),
@@ -460,6 +464,29 @@ export function VulnModal({ id, onClose, onHost }: {
                 </Box>
               ))}
             </Stack>
+
+            {data.repository_id != null && (
+              <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
+                <Button size="small" variant="outlined" onClick={() => {
+                  onClose()
+                  openRepository(data.project_code, data.repository_id!, data.file_path, data.line_number)
+                }}>View in repository</Button>
+                {roleOn(data.project_code) === 'admin' && <DraftCheck project={data.project_code} vulnId={data.id} />}
+                <Typography variant="caption" color="text.secondary">Read at commit {shortCommit(data.repo_commit)}</Typography>
+              </Stack>
+            )}
+            {data.code_confirmed_commit && (
+              <Alert severity="info">Confirmed in code at commit {shortCommit(data.code_confirmed_commit)}: a second reading
+                could not disprove it. This is not proof on a live target.</Alert>
+            )}
+            {data.recheck_commit && (
+              <Alert severity="warning">Code changed, check again. The verdict below was given before commit{' '}
+                {shortCommit(data.recheck_commit)} changed this code. It is kept until you set it again.</Alert>
+            )}
+            {data.exposed_git_url && canWrite(data.project_code) && (
+              <Alert severity="info" action={<Button size="small" onClick={() => setPulling(true)}>Pull repository</Button>}>
+                This site exposes a .git directory, so its source code can be read from {data.exposed_git_url}.</Alert>
+            )}
 
             <Divider sx={{ borderColor: alpha(neon.purple, 0.25) }} />
 
@@ -758,6 +785,11 @@ export function VulnModal({ id, onClose, onHost }: {
         )}
       </DialogContent>
     </Dialog>
+
+    {pulling && data?.exposed_git_url && (
+      <AddRepositoryDialog project={data.project_code} onClose={() => setPulling(false)}
+        initial={{ url: data.exposed_git_url, access: 'exposed_git', found_by_vuln_id: data.id }} />
+    )}
 
     {confirmingDelete && (
       <Dialog open onClose={() => !del.isPending && setConfirmingDelete(false)}>

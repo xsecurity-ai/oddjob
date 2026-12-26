@@ -195,6 +195,8 @@ class ProjectUpdate(BaseModel):
     #: would hold for a person is approved automatically. See app/agentic.py.
     agentic_testing: bool | None = None
     agentic_auto_approve: bool | None = None
+    auto_repo_scan: bool | None = None
+    auto_source_checks: bool | None = None
     #: Whether sessions may also edit and delete recorded target data.
     agentic_auto_edit: bool | None = None
     #: Extra content-discovery paths, one per line. Appended to the
@@ -474,6 +476,8 @@ class ProjectOut(ProjectBase):
     auto_jwt: str = "off"
     agentic_testing: bool = False
     agentic_auto_approve: bool = False
+    auto_repo_scan: bool = False
+    auto_source_checks: bool = False
     agentic_auto_edit: bool = False
     url_wordlist: str | None = None
     user_agent: str | None = None
@@ -1265,6 +1269,15 @@ class VulnOut(_VulnFields):
     triage_note: str | None = None
     triage_by: str | None = None
     triage_at: datetime | None = None
+    #: For a finding in a pulled repository (app/repos/): which one, the
+    #: commit its line is in, the commit the verdict was given on, and the
+    #: later commit whose code there is different ("check again").
+    repository_id: int | None = None
+    repo_commit: str | None = None
+    #: Where a second reading of the code confirmed it. Not proof on a host.
+    code_confirmed_commit: str | None = None
+    triage_commit: str | None = None
+    recheck_commit: str | None = None
 
     #: CVSS 3.1 base vector, the score worked out from it, and who chose
     #: it: `model` (a suggestion nobody has saved) or `person`.

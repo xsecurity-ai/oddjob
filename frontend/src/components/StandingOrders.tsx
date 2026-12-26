@@ -268,6 +268,7 @@ function useStandingOrders(project: string) {
     + [...CHECKS, XSS_CHECK].filter((s) => on(s.field)).length
     + (jwt !== 'off' ? 1 : 0)
     + (on('agentic_testing') ? 1 : 0) + (on('agentic_auto_approve') ? 1 : 0)
+    + (on('auto_repo_scan') ? 1 : 0) + (on('auto_source_checks') ? 1 : 0)
     + (on('agentic_auto_edit') ? 1 : 0)
 
   return {
@@ -395,6 +396,7 @@ export function StandingOrdersControls({ project }: { project: string }) {
   const anyPending = ['kitchen_sink', 'auto_nmap', 'nmap_aggressive',
     'auto_web', 'auto_nuclei', 'auto_poc', 'auto_version_confirm', 'auto_triage',
     'agentic_testing', 'agentic_auto_approve', 'agentic_auto_edit', 'auto_jwt', 'auto_xss',
+    'auto_repo_scan', 'auto_source_checks',
     ...CHECKS.map((s) => s.field), ...SWITCHES.map((s) => s.field)]
     .some(pending)
 
@@ -576,6 +578,42 @@ export function StandingOrdersControls({ project }: { project: string }) {
       </Row>
 
       {CHECKS.map(check)}
+      {/* Not part of the kitchen sink: it reads the client's source code,
+          and names a provider's server rather than a host in scope. */}
+      <Row label="Scan repositories"
+        help={'Scans each source code repository after every pull, for code '
+          + 'patterns, secrets and vulnerable dependencies, and pulls it again '
+          + 'on a schedule (daily unless Site Config says otherwise), scanning '
+          + 'only the files that changed. Only repositories that are authorized '
+          + 'and have been pulled once. An uploaded archive or an exposed .git '
+          + 'is never pulled by itself.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={on('auto_repo_scan')} disabled={!admin || busy}
+              slotProps={{ input: { 'data-order': 'auto_repo_scan' } as object }}
+              onChange={(e) => void save('auto_repo_scan', e.target.checked,
+                `turn repository scanning ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
+      </Row>
+
+      <Row label="AI source checks"
+        help={'After a pull, a model reads the files that changed for flaws, '
+          + 'and tries to disprove what it finds. Only on a repository where '
+          + 'somebody has started a run and seen its cost, and within that '
+          + 'run\'s token limit. The code goes to the model this project uses. '
+          + 'Nothing is sent to a target.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={on('auto_source_checks')} disabled={!admin || busy}
+              slotProps={{ input: { 'data-order': 'auto_source_checks' } as object }}
+              onChange={(e) => void save('auto_source_checks', e.target.checked,
+                `turn AI source checks ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
+      </Row>
 
       <SectionHeader>Proving and attacking — nobody reviews these first</SectionHeader>
       {check(XSS_CHECK)}

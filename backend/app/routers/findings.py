@@ -65,6 +65,7 @@ from ..models import (
     WebAssetFile,
 )
 from ..query import apply_search, apply_sort, paginate
+from ..repos import urls as repo_urls
 from ..schemas import (
     DeletedOut,
     Page,
@@ -301,6 +302,8 @@ def _vuln_out(row, sweeps: dict | None = None,
             "severity_source", "scanner_severity", "severity_reason",
             "triage_note", "triage_by", "triage_at",
             "cvss_vector", "cvss_score", "cvss_source",
+            "file_path", "line_number", "repository_id", "repo_commit",
+            "triage_commit", "recheck_commit", "code_confirmed_commit",
             "validation_state", "validation_reason", "validation_evidence")},
         host=row[1], project_code=row[2],
         lifecycle=vd.state, lifecycle_why=vd.why,
@@ -1005,6 +1008,9 @@ class VulnDetail(VulnOut):
     #: finding: status, validator, the hosts contacted, when, who asked.
     #: Never the value. See app/secretvalidate.py.
     secret_validation_detail: dict | None = None
+    #: The `.git` directory this finding reports as readable, offered as
+    #: "Pull repository". Nothing is fetched until a person asks.
+    exposed_git_url: str | None = None
 
 
 
@@ -1068,6 +1074,8 @@ async def get_vuln(vuln_id: int,
         configuration_changed=changed,
         grouped_by=grouped,
         has_secret=has_secret,
+        exposed_git_url=repo_urls.exposed_git(vuln.title, vuln.description)
+        if vuln.repository_id is None else None,
         secret_validation_detail=secretvalidate.summary(sec_row),
         # `_base` selects (Vuln, Target.host, Project.code) — the second
         # and third are strings, not ORM objects.

@@ -396,7 +396,7 @@ async def _turn(mission_id: int, token: str) -> None:
         m.in_turn = True
         m.turns_used += 1
         thread, project_id, owner_id = sess.id, pr.id, user.id
-        target_id, service_id = m.target_id, m.service_id
+        target_id, service_id, repo_id = m.target_id, m.service_id, m.repository_id
         turbo, turbo_by = bool(sess.turbo), sess.turbo_by_id
         await s.commit()
 
@@ -423,6 +423,12 @@ async def _turn(mission_id: int, token: str) -> None:
             turn = missionctx.Turn(mission_id, token, thread, focus.names,
                                    service.port if service else None)
             reads, writes = sessions.READ, sessions.WRITE
+            if repo_id is not None:
+                reads = reads | sessions.REPO_READ
+                # With the hosts' records, for the same reason.
+                records += missionscrub.scrub(await sessions.source_block(
+                    ts, await ts.get(AgentMission, mission_id), focus.host), secrets)
+                messages[-1] = {"role": "user", "content": prompt + records}
         # Changing or deleting records is for a run somebody let do so: with
         # nobody reading along, each would stop it. A chat switched to
         # auto-approve before that covered deletes has no `turbo_by`.
@@ -437,6 +443,7 @@ async def _turn(mission_id: int, token: str) -> None:
             tools += await mcpclient.tools_for(ts, pr, user, role, "mission", allow)
         if focus is not None:
             tools = [_own_packets(ts, t, focus) if t.name == "get_web_packet"
+                     else _own_repository(t, repo_id) if t.name in sessions.REPO_READ
                      else t for t in tools]
         tools.append(Tool(
             "mission_complete", "End the mission, with a short report.",
@@ -654,6 +661,17 @@ async def _ended(session, m: AgentMission) -> None:
         m.blocked_since = None
         await sessions.close_approvals(session, m)
     await writeback.mission_ended(session, m)
+
+
+def _own_repository(tool: Tool, repo_id: int) -> Tool:
+    """A repository tool that reads only the one the session was opened from."""
+    inner = tool.fn
+
+    async def call(repository_id: int = 0, **kw):
+        if repository_id not in (0, repo_id):
+            return {"error": f"this session reads repository {repo_id} only"}
+        return await inner(repository_id=repo_id, **kw)
+    return Tool(tool.name, tool.description, tool.schema, call)
 
 
 def _own_packets(session, tool: Tool, focus) -> Tool:

@@ -295,6 +295,9 @@ SUITES = [
     # the re-score and the filter.
     "tests/secretvalidatetest.py",
     "tests/secretautoverifytest.py",
+    "tests/repotest.py",
+    "tests/repoaitest.py",
+    "tests/repochecktest.py",
     "tests/trapstest.py",
     "tests/vulnlifecycletest.py",
     "tests/vulndedupetest.py",
@@ -390,6 +393,10 @@ SUITE_ENV = {
                                     "ODDJOB_STANDING_ORDERS": "0"},
     "tests/sessionbudgettest.py": {"ODDJOB_MISSION_WORKER": "0",
                                    "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/repochecktest.py": {"ODDJOB_MISSION_WORKER": "0",
+                              "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/repoaitest.py": {"ODDJOB_MISSION_WORKER": "0",
+                            "ODDJOB_STANDING_ORDERS": "0"},
     # A 1 MiB result limit, so the suite can send results over it without
     # pushing hundreds of MB through the test server (#470).
     "tests/ingestmemtest.py": {"ODDJOB_MAX_RESULT_BYTES": str(1024 * 1024)},
@@ -556,6 +563,10 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # race its assertions about their state. secretautoverifytest
            # drives the worker's `project_tick` by hand instead.
            "ODDJOB_SECRET_AUTOVERIFY": "0",
+           # Pulled repositories: unpacked by the suite's own worker, into a
+           # directory of this run's.
+           "ODDJOB_REPO_WORKER": "0",
+           "ODDJOB_REPO_DIR": str(TMP / f"ms-repos-{port}"),
            # The finding validator and AI triage: validationtest drives
            # `project_cycle` and `triage.one` by hand.
            "ODDJOB_VALIDATION_WORKER": "0",

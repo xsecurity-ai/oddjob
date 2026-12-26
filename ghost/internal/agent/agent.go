@@ -210,6 +210,10 @@ func New(cfg *config.Config) *Agent {
 	// safe answer, which `runPoc` reads as "could not test".
 	tasks.TaskSecret = a.cli.TaskSecret
 	tasks.ValidationSecret = a.cli.ValidationSecret
+	// A repository's address and credential, and the way its objects go
+	// home: the same rule, for the same reason.
+	tasks.RepoSource = a.cli.RepoSource
+	tasks.RepoPart = a.cli.RepoPart
 	// And a recorded sign-in, whose steps are fetched the same way for
 	// the same reason: its values must not sit in `agent_tasks.args`,
 	// which the tasks list renders in full. Each reply is bound to the

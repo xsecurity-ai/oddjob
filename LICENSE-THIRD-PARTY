@@ -204,6 +204,43 @@ destructive steps and references to Strix's own tools were left out. No
 NOTICE file accompanied the upstream commit. The full license text is this
 repository's own `LICENSE` file.
 
+## backend/app/repos/checks/catalog
+
+The built-in AI source checks and the semgrep rules under `semgrep/` are
+from **agentgg-agents** (https://github.com/agentgg-dev/agentgg-agents),
+commit `fe259ff1ba2470ace2cec87feeca52a511d57f17`. They are **modified**:
+`scripts/import-source-checks.py` leaves out the checks for secrets and a few
+others (`SOURCE.json` lists each with the reason), drops fields that Oddjob
+does not use, and rewrites the patterns that need lookarounds. MIT License:
+
+MIT License
+
+Copyright (c) 2026 agentgg and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The order of work in `backend/app/repos/review.py` (preconditions first, a
+session for each batch, then a second reading that tries to disprove) follows
+**agentgg** (https://github.com/agentgg-dev/agentgg), Apache License 2.0,
+Copyright 2026 The agentgg Authors. None of its code is included, and it is
+neither run nor downloaded.
+
 Natural Earth
 -------------
 `frontend/src/assets/geo/states.json` and `cities.json` are simplified from the

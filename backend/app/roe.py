@@ -95,6 +95,9 @@ IMPACT: dict[str, str] = {
     #: owner's decision is not gated on that switch; this ceiling and the
     #: engagement's dates still apply to it.
     "secret_validate": "read_only",
+    #: Reading a repository from the server that hosts it. The Ghost has no
+    #: push path (ghost/internal/tasks/repo_pull.go).
+    "repo_pull": "read_only",
     #: GET and HEAD against paths that may or may not exist. A 404 is
     #: not a change.
     "httpx": "read_only",

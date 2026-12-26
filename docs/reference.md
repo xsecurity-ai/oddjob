@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | **Reference** · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | **Reference** · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -16,6 +16,7 @@ The data model, access rules and API. Other subjects have their own pages:
 
 - [Importing](reference-importing.md): formats, strict mode, web traffic
 - [Software and CVEs](reference-software.md)
+- [Repositories](repositories.md): pulling, browsing and scanning source code
 - [Agent and Slack](reference-agent.md)
 - [Web UI](reference-ui.md): reports, tables, themes, URLs
 
@@ -465,6 +466,8 @@ in neither half of it.
 | Credentials | `list_credentials` |  | `add_credential` | `edit_credential`\*, `update_credentials`\*, `set_target_credentials`\* | `delete_credentials`\* |
 | Test accounts | `list_test_accounts` |  |  | `retire_test_account`\* | `delete_test_accounts`\* |
 | Known Software | `list_known_software` | `get_software_intel` | `register_software` | `update_software_intel` | `delete_software`\* |
+| Repositories | `list_repositories` | `get_repository`, `list_repository_files`, `read_repository_file`, `search_repository` | `add_repository` | `pull_repository`\*, `scan_repository`, `test_from_source` (MCP) | `delete_repository`\* |
+| AI source checks |  | `get_source_checks` | `estimate_source_checks` |  |  |
 | Target intel | `intel_ls` | `intel_read` | `intel_change` | `intel_change` | `delete_intel_files`\* |
 | Tags | `list_tags` | `tagged_items` | `tag_items` |  | `untag_items` |
 | Reports | `reports_list` | `report_read` | `report_create`, `report_push`, `report_bulk_create` | `report_save`, `archive_report`, `unarchive_report`, `restore_report_revision` | `delete_reports`\* |
@@ -498,8 +501,11 @@ No model has a tool for these routes:
 | Shows one engagement's data to another | `POST /api/targets/{project}/{host}/share`, `POST /api/targets/{project}/{host}/unshare` |
 | Typing into a live shell or browser, which a person does | `POST /api/c2/sessions/{sid}/input`, `POST /api/c2/sessions/{sid}/resize`, `POST /api/c2/sessions/{sid}/target`, `POST /api/c2/ghosts/{agent_id}/shell`, `POST /api/c2/targets/{target_id}/shell`, `POST /api/c2/listeners`, `POST /api/browser-sessions`, `POST /api/credentials/accounts/record`, `POST /api/credentials/accounts/session/redeem`, `POST /api/ghosts/tasks/{task_id}/browser-session` |
 | The model's own conversation or run | `POST /api/agent/chat`, `POST /api/agent/session/new`, `POST /api/agent/session/{thread}/rename`, `POST /api/agent/session/{thread}/close`, `POST /api/agent/target-session`, `POST /api/agent/missions`, `POST /api/planner/plan`, `POST /api/planner/step` |
-| Called by a Ghost with its own credential | `POST /api/ghosts/enroll`, `POST /api/ghosts/register`, `POST /api/ghosts/retired`, `POST /api/ghosts/heartbeat`, `POST /api/ghosts/debug-lines`, `POST /api/ghosts/tasks/{task_id}/start`, `POST /api/ghosts/assets/held`, `POST /api/ghosts/callback/probe`, `POST /api/ghosts/tasks/{task_id}/result` |
+| Called by a Ghost with its own credential | `POST /api/ghosts/enroll`, `POST /api/ghosts/register`, `POST /api/ghosts/retired`, `POST /api/ghosts/heartbeat`, `POST /api/ghosts/debug-lines`, `POST /api/ghosts/tasks/{task_id}/start`, `POST /api/ghosts/assets/held`, `POST /api/ghosts/callback/probe`, `POST /api/ghosts/tasks/{task_id}/result`, `POST /api/ghosts/tasks/{task_id}/repository/part` |
 | Called by Slack or Decepticon with their own credential | `POST /api/slack/events`, `POST /api/slack/commands`, `POST /api/slack/interactive`, `POST /api/decepticon/ingest` |
+| Says which source code may be read, from where and with what credential | `PATCH /api/repositories/{repo_id}`, `POST /api/repositories/{repo_id}/authorize`, `POST /api/repositories/upload` |
+| Ties a repository to a host, which a person confirms from a suggestion | `POST /api/repositories/{repo_id}/leads/{lead_id}`, `POST /api/repositories/{repo_id}/links`, `DELETE /api/repositories/{repo_id}/links/{link_id}` |
+| Spends tokens on source code, or writes the instructions that do | `POST /api/source-checks`, `POST /api/source-checks/draft`, `PUT /api/source-checks/check/{slug}`, `DELETE /api/source-checks/check/{slug}`, `POST /api/source-checks/runs/{run_id}/start`, `POST /api/source-checks/runs/{run_id}/stop`, `POST /api/source-checks/runs/{run_id}/file/{candidate_id}` |
 | Turns certificate checks off for an account: a person's call | `PATCH /api/credentials/accounts/{account_id}/tls` |
 | Takes a whole table at once; the tools take lists of ids | `POST /api/bulk/delete`, `POST /api/projects/{project}/scope/apply`, `POST /api/projects/{project}/scope/conflicts/resolve` |
 | Which credentials are tried on many hosts at once; `set_target_credentials` does one | `PUT /api/credentials/targets` |

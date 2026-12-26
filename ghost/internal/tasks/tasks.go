@@ -1935,40 +1935,6 @@ func strOr(args map[string]any, key, def string) string {
 	return def
 }
 
-// cloneRepo clones a git repository into workDir and returns the local path.
-// Shallow by default (depth 1); full history when depth is 0.
-func cloneRepo(ctx context.Context, url, branch, workDir string, depth int) (string, error) {
-	// A URL beginning with "-" would be read by git as an OPTION, and
-	// `--upload-pack=<cmd>` / `-u <cmd>` run a program of the caller's
-	// choosing. The `--` below already ends option parsing; refusing
-	// it here as well says why instead of failing inside git.
-	if strings.HasPrefix(url, "-") || strings.HasPrefix(branch, "-") {
-		return "", fmt.Errorf("refusing repo url/branch that starts with '-'")
-	}
-	dir := filepath.Join(workDir, "repo")
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", fmt.Errorf("mkdir: %w", err)
-	}
-	var argv []string
-	if depth > 0 {
-		argv = append(argv, "--depth", strconv.Itoa(depth))
-	}
-	if branch != "" && branch != "main" && branch != "master" {
-		argv = append(argv, "--branch", branch)
-	}
-	argv = append(argv, "--single-branch", "--", url, ".")
-	// "git" is a literal and there is no shell; the url and branch are
-	// task arguments, kept out of option position by the check above
-	// and the `--`. Same trust model as runCmd -- see the note there.
-	cmd := exec.CommandContext(ctx, "git", argv...) //nolint:gosec // G204: see above
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git clone: %w: %s", err, tail(string(out), 400))
-	}
-	return dir, nil
-}
-
 func runSemgrep(ctx context.Context, args map[string]any, workDir string) Result {
 	repoURL := strOr(args, "repo_url", "")
 	if repoURL == "" {
@@ -1985,9 +1951,8 @@ func runSemgrep(ctx context.Context, args map[string]any, workDir string) Result
 	}
 	branch := strOr(args, "branch", "")
 	config := strOr(args, "config", "auto")
-	depth := intOr(args, "depth", 1)
 
-	dir, err := cloneRepo(ctx, repoURL, branch, workDir, depth)
+	dir, err := cloneRepo(ctx, repoURL, branch, workDir)
 	if err != nil {
 		return failed("clone: %v", err)
 	}
@@ -2021,24 +1986,19 @@ func runTrufflehog(ctx context.Context, args map[string]any, workDir string) Res
 	}
 	branch := strOr(args, "branch", "")
 	fullHistory := boolOr(args, "full_history", false)
-	depth := intOr(args, "depth", 1)
 	if fullHistory {
-		depth = 0
+		// `trufflehog git` runs the git binary, which no agent image has.
+		return failed("reading history needs the repository in Oddjob: pull it " +
+			"with full history and scan it there")
 	}
 
-	dir, err := cloneRepo(ctx, repoURL, branch, workDir, depth)
+	dir, err := cloneRepo(ctx, repoURL, branch, workDir)
 	if err != nil {
 		return failed("clone: %v", err)
 	}
 
 	outPath := filepath.Join(workDir, "trufflehog.json")
-	// Scan the local directory with full git history when requested.
-	var argv []string
-	if fullHistory {
-		argv = append(argv, "git", "--json", "--fail", "--no-update", "--only-verified", dir)
-	} else {
-		argv = append(argv, "filesystem", "--json", "--fail", "--no-update", dir)
-	}
+	argv := []string{"filesystem", "--json", "--fail", "--no-update", dir}
 	r := runCmd(ctx, timeout(args, 2*time.Hour), "trufflehog", argv...)
 	out := readOut(outPath)
 	if out == "" {
@@ -2069,9 +2029,8 @@ func runOSV(ctx context.Context, args map[string]any, workDir string) Result {
 		return failed("osv-scanner is not installed on this agent")
 	}
 	branch := strOr(args, "branch", "")
-	depth := intOr(args, "depth", 1)
 
-	dir, err := cloneRepo(ctx, repoURL, branch, workDir, depth)
+	dir, err := cloneRepo(ctx, repoURL, branch, workDir)
 	if err != nil {
 		return failed("clone: %v", err)
 	}

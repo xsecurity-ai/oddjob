@@ -7,6 +7,7 @@ import {
 import CloseIcon from '@mui/icons-material/Close'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '../lib/auth'
+import { RepositoryLinks } from './RepositoryLinks'
 import { parse, replace, useRouteParam, useTab } from '../lib/route'
 import {
   currentAssessment, DOCUMENTATION_LABELS, downloadText, softwareApi,
@@ -100,6 +101,8 @@ export function SoftwareIntelligence({ row, onClose }: {row: SoftwareDeploymentR
           { label: 'Link', width: '32%', cell: l => <Link href={l.url} title={l.url} target="_blank" rel="noopener noreferrer">{l.title}</Link> },
           { label: 'Details', cell: l => detail(l.description) },
         ]} />
+        <Box sx={{ p: 1 }}><Typography variant="subtitle2">Repositories</Typography>
+          <RepositoryLinks project={record.project_code} softwareId={row.software_id} canWrite={writable} /></Box>
       </>}
       {tab === 'documentation' && <DeploymentDocumentation key={`${deployment.id}:${record.revision}`}
         record={record} row={row} deployment={deployment} writable={writable} />}

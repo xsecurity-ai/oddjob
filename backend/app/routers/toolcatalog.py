@@ -28,6 +28,7 @@ from ..models import (
     ROLE_ORDER,
     Approval,
     Project,
+    Repository,
     Target,
     ToolCallDay,
     ToolPolicy,
@@ -275,6 +276,13 @@ async def may_run(body: CallIn, request: Request,
                 .where(Vuln.id.in_(ids[:2000])))).scalars())
             if len(pids) == 1 and await effective_role(session, user, min(pids)):
                 pr = await session.get(Project, pids.pop())
+    rid = body.args.get("repository_id")
+    if pr is None and type(rid) is int:
+        # Its tools name the repository and not the project.
+        repo = await session.get(Repository, rid)
+        if repo is None or await effective_role(session, user, repo.project_id) is None:
+            return {"allow": True}      # the route answers "not found"
+        pr = await session.get(Project, repo.project_id)
     if pr is not None:
         role = await effective_role(session, user, pr.id)
         need = tooldefs.min_role(body.tool)

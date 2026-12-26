@@ -60,6 +60,7 @@ from .routers import (
     reports,
     reports_bulk,
     reports_draft,
+    repositories,
     research,
     rest,
     scans,
@@ -69,6 +70,7 @@ from .routers import (
     skills,
     slack_http,
     software,
+    sourcechecks,
     tags,
     targets,
     taskbulk,
@@ -243,6 +245,13 @@ async def lifespan(app: FastAPI):
     # on `validate_secrets` (owner's decision; see app/secretautoverify.py).
     from .secretautoverify import worker as secret_autoverify
     secret_autoverify.start()
+
+    # Unpacks pulled repositories and scans the copies. See app/repos/work.py.
+    from .repos.work import worker as repo_worker
+    repo_worker.start()
+    # AI source checks, separately: a model is slow and a pull should not wait.
+    from .repos.review import worker as review_worker
+    review_worker.start()
 
     # Missions: the agent working a goal an operator gave it. Inert until
     # someone starts one. See app/agent/missions.py.
@@ -775,6 +784,8 @@ async def lifespan(app: FastAPI):
     await _ds_worker.close()
     await slack_worker.stop()
     await secret_autoverify.stop()
+    await repo_worker.stop()
+    await review_worker.stop()
     await slack_digest.stop()
     await finding_validator.stop()
     await ai_triage.stop()
@@ -940,6 +951,8 @@ setup_tracing(app, metrics_enabled=_metrics_on)
 
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,
+          repositories.router,
+          sourcechecks.router,
           explore.router, exploration.router, planner.router, actions.router,
           settings.router, trash.router, skills.router, facts.router, overview.router,
               toolcatalog.router, mcpservers.router,
@@ -1096,6 +1109,7 @@ if _DIST.is_dir():
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
                   "settings", "health", "agent", "c2", "timeline", "trash", "software", "intel",
+                  "repositories",
                   "skills", "overview", "tools", "aitasks", "sessions", "approvals",
                   "approval-rules")
 

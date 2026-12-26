@@ -9,6 +9,9 @@
  * (symptom: severity listed critical, high, info, low, medium, which
  * reads as a ranking and is the wrong one).
  */
+import { highlight } from '../src/lib/highlight'
+import { pageStart, pullOrigin } from '../src/lib/repositories'
+import { estimateText, gaps } from '../src/lib/sourceChecks'
 import { moveColumn, orderColumns } from '../src/lib/columnOrder'
 import {
   explainSplit, largestRemainder, markerFor, markerRange, markers, moveMarker, setShare,
@@ -708,6 +711,48 @@ for (const v of GLOBAL_VIEWS) {
   check(`/${v} survives a reload`,
         eq(parseRoute(`/${v}`), { view: v, project: null }))
 }
+// A repository's file and line are in the URL, and only on that page.
+{
+  const url = '/projects/ACME/repositories?tab=files&expand=7&repoFile=src%2Fa+b.py&repoLine=12'
+  const [path, search] = url.split('?')
+  const r = parseRoute(path, `?${search}`)
+  check('a repository file and line are read from the URL', r.repoFile === 'src/a b.py' && r.repoLine === 12)
+  check('...and written back', eq(parseRoute(path, buildRoute(r, '').slice(path.length)), r))
+  check('...but do not follow to another page', !buildRoute({ view: 'vulns', project: 'ACME' }, `?${search}`).includes('repo'))
+}
+{
+  const kinds = (lines: string[], path: string) => highlight(lines, path).map((l) => l.map((t) => t.kind).join())
+  check('a block comment carries over lines', eq(kinds(['a /* b', 'c */ if'], 'x.ts'), ['text,comment', 'comment,text,keyword']))
+  check('/*/ does not close itself', eq(kinds(['/*/ x'], 'x.c'), ['comment']))
+  check('a quote inside a comment is comment', eq(kinds(["# it's"], 'x.py'), ['comment']))
+  check('an escaped quote does not end a string', eq(kinds(['"a\\"b" 1'], 'x.go'), ['string,text,number']))
+  const src = ['<script>alert(1)</script> "', '\\', '`${x}`', '\u0000 é 漢']
+  for (const path of ['a.js', 'a.html', 'a.sql', 'Dockerfile', 'a.unknown']) {
+    check(`highlighting ${path} loses nothing`, eq(highlight(src, path).map((l) => l.map((t) => t.text).join('')), src))
+  }
+  const began = Date.now()
+  highlight(Array(500).fill('"'.repeat(3999)), 'x.js')
+  highlight(Array(500).fill('/*'.repeat(1999)), 'x.js')
+  check('hostile lines are colored quickly', Date.now() - began < 3000)
+}
+check('a line is found on its page', eq([1, 2000, 2001, 0].map(pageStart), [1, 1, 2001, 1]))
+{
+  const ghosts = [{ id: 3, name: 'g1', address: '192.0.2.9' }]
+  check('the provider sees the Ghost by default', pullOrigin('auto', ghosts, true).includes('192.0.2.9'))
+  check('...else this server', pullOrigin('auto', [], true).includes('server'))
+  check('...and says when neither can', pullOrigin('auto', [], false).includes('none is online'))
+}
+{
+  const e = { checks: 2, checks_total: 170, files: 30, files_total: 900, conversations: 12, passes: 2, tokens: 400000, files_too_large: 3 }
+  check('an estimate says checks, files, passes and tokens', ['2 of 170', '30 of 900', '12 conversations', '2 passes', '400,000'].every((x) => estimateText(e, 1e6).includes(x)))
+  check('...and when the limit will cut it short', estimateText(e, 1000).includes('will not be read') && !estimateText(e, 1e6).includes('will not be read'))
+  check('...and when there is nothing to do', estimateText({ conversations: 0 }, 1).includes('nothing new'))
+  const c = { files_read: 20, files_planned: 30, files_unchanged: 0, files_total: 900, checks_finished: 1, checks_cut_short: ['a-b'], checks_failed: [], not_read_again: 1, not_seen: [] }
+  check('a run says what it did not read', gaps(c, e).length === 4 && gaps(c, e)[0].startsWith('10 planned'))
+  check('...and nothing when it read it all', gaps({ ...c, files_read: 30, checks_cut_short: [], not_read_again: 0 }, {}).length === 0)
+}
+check('a repository event refreshes the page and its findings',
+      touches(['repository', 7], ['repositories']) && touches(['repositories', 'X'], ['repositories']) && touches(['vulns', 'X'], ['repositories']))
 // A view that does not exist still falls back rather than erroring: a
 // URL is something people edit by hand.
 check('an unknown view under a project still falls back to targets',

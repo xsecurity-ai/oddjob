@@ -114,6 +114,14 @@ COVERED = {
     "POST /api/credentials/accounts/{account_id}/renew": "get_test_session",
     "POST /api/credentials/accounts/{account_id}/session": "get_test_session",
     "POST /api/credentials/accounts/recordings/{recording_id}/signin": "save_test_signin_flow",
+    "POST /api/repositories": "add_repository",
+    # Stores nothing: what adding an address would mean.
+    "POST /api/repositories/check": "add_repository",
+    "POST /api/repositories/{repo_id}/pull": "pull_repository",
+    "POST /api/repositories/{repo_id}/scan": "scan_repository",
+    "POST /api/repositories/{repo_id}/test": "test_from_source",
+    "DELETE /api/repositories/{repo_id}": "delete_repository",
+    "POST /api/source-checks/runs": "estimate_source_checks",
 }
 
 EXCLUDED: dict[str, tuple[str, ...]] = {
@@ -164,10 +172,24 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "POST /api/ghosts/enroll", "POST /api/ghosts/register", "POST /api/ghosts/retired",
         "POST /api/ghosts/heartbeat", "POST /api/ghosts/debug-lines",
         "POST /api/ghosts/tasks/{task_id}/start", "POST /api/ghosts/assets/held",
-        "POST /api/ghosts/callback/probe", "POST /api/ghosts/tasks/{task_id}/result"),
+        "POST /api/ghosts/callback/probe", "POST /api/ghosts/tasks/{task_id}/result",
+        "POST /api/ghosts/tasks/{task_id}/repository/part"),
     "Called by Slack or Decepticon with their own credential": (
         "POST /api/slack/events", "POST /api/slack/commands", "POST /api/slack/interactive",
         "POST /api/decepticon/ingest"),
+    "Says which source code may be read, from where and with what credential": (
+        "PATCH /api/repositories/{repo_id}", "POST /api/repositories/{repo_id}/authorize",
+        "POST /api/repositories/upload"),
+    "Ties a repository to a host, which a person confirms from a suggestion": (
+        "POST /api/repositories/{repo_id}/leads/{lead_id}",
+        "POST /api/repositories/{repo_id}/links",
+        "DELETE /api/repositories/{repo_id}/links/{link_id}"),
+    "Spends tokens on source code, or writes the instructions that do": (
+        "POST /api/source-checks", "POST /api/source-checks/draft",
+        "PUT /api/source-checks/check/{slug}", "DELETE /api/source-checks/check/{slug}",
+        "POST /api/source-checks/runs/{run_id}/start",
+        "POST /api/source-checks/runs/{run_id}/stop",
+        "POST /api/source-checks/runs/{run_id}/file/{candidate_id}"),
     "Turns certificate checks off for an account: a person's call": (
         "PATCH /api/credentials/accounts/{account_id}/tls",),
     "Takes a whole table at once; the tools take lists of ids": (
@@ -282,6 +304,10 @@ MATRIX = (
      "delete_test_accounts"),
     ("Known Software", "list_known_software", "get_software_intel", "register_software",
      "update_software_intel", "delete_software"),
+    ("Repositories", "list_repositories", "get_repository list_repository_files "
+     "read_repository_file search_repository", "add_repository",
+     "pull_repository scan_repository test_from_source", "delete_repository"),
+    ("AI source checks", "", "get_source_checks", "estimate_source_checks", "", ""),
     ("Target intel", "intel_ls", "intel_read", "intel_change", "intel_change",
      "delete_intel_files"),
     ("Tags", "list_tags", "tagged_items", "tag_items", "", "untag_items"),
