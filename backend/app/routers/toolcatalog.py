@@ -21,14 +21,18 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit, tooldefs, toolrun, toolstats
-from ..agent import gate, roster
+from ..agent import gate, guard, roster
 from ..agent.tools import build
 from ..db import get_session, release
 from ..models import (
     ROLE_ORDER,
     Approval,
+    KnownSoftware,
     Project,
+    Report,
+    ReportPack,
     Repository,
+    Service,
     Target,
     ToolCallDay,
     ToolPolicy,
@@ -101,6 +105,10 @@ def catalog() -> list[dict]:
     return sorted(rows.values(), key=lambda r: r["name"])
 
 
+def _default(name: str) -> bool:
+    return tooldefs.default_approval(name) or guard.covers(name)
+
+
 @router.get("")
 async def tools(user: User = Depends(get_current_user),
                 session: AsyncSession = Depends(get_session)):
@@ -111,7 +119,7 @@ async def tools(user: User = Depends(get_current_user),
     calls = await _calls(session) if admin else {}
     for row in items:
         name = row["name"]
-        row["approval_default"] = tooldefs.default_approval(name)
+        row["approval_default"] = _default(name)
         row["require_approval"] = row["writes"] and changed.get(
             name, row["approval_default"])
         row["enabled"] = not toolstats.is_off(name)
@@ -174,7 +182,7 @@ async def set_policy(name: str, body: PolicyIn,
 
 async def store_policy(session: AsyncSession, user: User, name: str, body: PolicyIn) -> dict:
     """Keep a site admin's answer about one tool. The caller checked both."""
-    default = tooldefs.default_approval(name)
+    default = _default(name)
     policy = await session.get(ToolPolicy, name)
     approval = policy.require_approval if policy else default
     enabled = policy.enabled if policy else True
@@ -218,12 +226,41 @@ async def _project(session: AsyncSession, user: User, code: str | None) -> Proje
     return pr
 
 
+#: The argument that names a row -> where that row's project is.
+_NAMED = {
+    "finding_id": (Vuln, Target), "vuln_id": (Vuln, Target),
+    "ids": (Vuln, Target), "service_id": (Service, Target),
+    "report_id": (Report, None), "pack_id": (ReportPack, None),
+    "software_id": (KnownSoftware, None),
+    "repository_id": (Repository, None)}
+
+
+async def _project_of(session: AsyncSession, user: User, args: dict) -> Project | None:
+    """The one project the rows of a call are in, for a tool that names rows
+    and no project. None when it is not one, or not the caller's to see."""
+    for name, (model, via) in _NAMED.items():
+        ids = args.get(name)
+        ids = ids if isinstance(ids, list) else [ids]
+        if not ids or not all(type(i) is int for i in ids):
+            continue
+        q = select(Target.project_id if via else model.project_id)
+        if via:
+            q = q.join(model, model.target_id == Target.id)
+        pids = set((await session.execute(
+            q.where(model.id.in_(ids[:2000])))).scalars())
+        if len(pids) == 1 and (pid := pids.pop()) and await effective_role(
+                session, user, pid):
+            return await session.get(Project, pid)
+        return None
+    return None
+
+
 def _context(request: Request, user: User, project: Project | None,
              rules: bool) -> gate.GateContext:
     key = getattr(request.state, "api_key_name", None)
     return gate.GateContext(
         project_id=project.id if project else None, session_id=None,
-        user_id=user.id, rules=rules,
+        user_id=user.id, rules=rules, guarded=True,
         key_bypass=key if getattr(request.state, "api_key_bypass", False) else None)
 
 
@@ -250,6 +287,9 @@ async def run_tool(body: CallIn, request: Request,
         key=getattr(request.state, "api_key_name", None),
         authorization=request.headers.get("Authorization"))
 
+    if op.writes and (why := await guard.mcp_refusal(
+            session, user.id, op.name, body.args, pr.id if pr else None)):
+        return {"error": why, "refused": True}
     # The tool works in sessions of its own; do not hold this one open.
     await release(session)
     with gate.active(ctx):
@@ -268,21 +308,13 @@ async def may_run(body: CallIn, request: Request,
     if toolstats.is_off(body.tool):
         return {"allow": False, "error": toolstats.OFF.format(name=body.tool)}
     pr = await _project(session, user, body.project)
-    if pr is None and body.tool == "triage_findings":
-        ids = body.args.get("ids") or []
-        if isinstance(ids, list) and ids and all(type(i) is int for i in ids):
-            pids = set((await session.execute(
-                select(Target.project_id).join(Vuln, Vuln.target_id == Target.id)
-                .where(Vuln.id.in_(ids[:2000])))).scalars())
-            if len(pids) == 1 and await effective_role(session, user, min(pids)):
-                pr = await session.get(Project, pids.pop())
-    rid = body.args.get("repository_id")
-    if pr is None and type(rid) is int:
-        # Its tools name the repository and not the project.
-        repo = await session.get(Repository, rid)
-        if repo is None or await effective_role(session, user, repo.project_id) is None:
-            return {"allow": True}      # the route answers "not found"
-        pr = await session.get(Project, repo.project_id)
+    if pr is None and not body.project:
+        pr = await _project_of(session, user, body.args)
+    if why := await guard.mcp_refusal(session, user.id, body.tool, body.args,
+                                      pr.id if pr else None):
+        return {"allow": False, "error": why, "refused": True}
+    if pr is None and type(body.args.get("repository_id")) is int:
+        return {"allow": True}      # not theirs to see: the route says "not found"
     if pr is not None:
         role = await effective_role(session, user, pr.id)
         need = tooldefs.min_role(body.tool)

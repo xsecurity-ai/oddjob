@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import holding, pocsafety, pocscript
+from . import holding, loginguess, pocsafety, pocscript
 from .events import broker
 from .models import AgentTask, Approval, Poc, Target, Vuln
 
@@ -52,6 +52,8 @@ def why_held(language: str, script: str, needs_secret: bool,
     """Why a person has to approve this script, or None to run it now."""
     if needs_secret:
         return "it presents a stored credential"
+    if loginguess.in_script(script):
+        return "it may try a login"
     why = pocsafety.why_not(language, script)
     if why:
         return why

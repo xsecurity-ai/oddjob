@@ -56,7 +56,8 @@ DESCRIPTIONS = {
     "curated": "with -sV: --script <Oddjob's curated set: default, safe, "
                "vuln, TLS, SMB, empty-password and open-relay checks> "
                "--script-args http.useragent=...; a caller's own "
-               "--script replaces the set, and aggressive (-A) is allowed",
+               "--script replaces the set, and aggressive (-A) is allowed. "
+               "Asked for by a model, the checks that try a login are left out",
     "none": "no --script and no --script-args; aggressive and any extra "
             "naming --script, -sC or -A are refused",
     "banner": "with -sV: --script banner only, no --script-args; "
@@ -73,6 +74,13 @@ def _run_together_sc(tok: str) -> bool:
     letters = tok[2:]
     return (tok.startswith("-s") and not tok.startswith("--")
             and letters.isascii() and letters.isalpha() and "C" in letters)
+
+
+#: `NSEScripts` of the agent: what `curated` puts on the command line.
+CURATED = ("default", "safe", "vuln", "ssl-cert", "ssl-enum-ciphers",
+           "smb-security-mode", "smb2-security-mode", "smb-enum-shares",
+           "mysql-empty-password", "ms-sql-empty-password", "smtp-open-relay",
+           "dns-zone-transfer", "ntp-monlist", "ssh-auth-methods")
 
 
 class NmapScriptsError(ValueError):
@@ -121,6 +129,13 @@ def mode_of(args: dict | None) -> str:
     return m
 
 
+def aggressive(args: dict) -> bool:
+    agg = args.get("aggressive")
+    if isinstance(agg, str):
+        return agg.strip().lower() in ("1", "true", "t", "yes")
+    return isinstance(agg, (bool, int, float)) and agg != 0
+
+
 def prepare(kind: str, args: dict | None) -> dict:
     """`args` with its scripts mode checked and normalised.
 
@@ -137,11 +152,7 @@ def prepare(kind: str, args: dict | None) -> dict:
         args["scripts"] = m
     if m not in RESTRICTED:
         return args
-    agg = args.get("aggressive")
-    if agg is True or (isinstance(agg, str)
-                       and agg.strip().lower() in ("1", "true", "t", "yes")) \
-            or (isinstance(agg, (int, float)) and not isinstance(agg, bool)
-                and agg != 0):
+    if aggressive(args):
         raise NmapScriptsError(
             f"scripts={m} cannot be combined with aggressive: -A runs "
             "nmap's default scripts. Drop one of the two.")

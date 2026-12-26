@@ -178,7 +178,10 @@ async def post(token: str | None, channel: str | None, text: str,
         # here would make an unconfigured install look broken rather
         # than unconfigured.
         return Posted(ok=False, error="slack is not configured")
-    payload: dict[str, Any] = {"channel": channel, "text": text}
+    # Slack fetches a link to show a preview of it. What is posted can hold
+    # text a target or a model wrote, and a fetched URL can carry data out.
+    payload: dict[str, Any] = {"channel": channel, "text": text,
+                               "unfurl_links": False, "unfurl_media": False}
     if thread_ts:
         payload["thread_ts"] = thread_ts
     if blocks:

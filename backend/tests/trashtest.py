@@ -837,7 +837,11 @@ async def tools(http, admin, key):
     check("list_trash pages, and says which tool key did it",
           it["via"] == "mcp" and it["reason"] == "asked to", it)
     back = await run("restore_from_trash", ids=r["trash_ids"])
-    check("restore_from_trash brings it back without an approval",
+    check("restore_from_trash waits: it could undo a person's delete",
+          back.get("approval_required") is True, back)
+    await http("PATCH", "/api/tools/restore_from_trash", admin, {"require_approval": False})
+    back = await run("restore_from_trash", ids=r["trash_ids"])
+    check("it brings it back where a site admin said it need not",
           back.get("ok") and back["result"]["restored"], back)
     from app import tooldefs
     names = {op.name for op in tooldefs.OPS}

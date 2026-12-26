@@ -19,6 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app import tooldefs  # noqa: E402
+from app.agent import guard  # noqa: E402
 
 #: "METHOD route" -> the tools for it, as the catalog names them.
 COVERED = {
@@ -349,7 +350,7 @@ def render(catalog: list[dict]) -> str:
         out = []
         for n in names.split():
             r = rows[n]
-            mark = "\\*" if tooldefs.default_approval(n) else ""
+            mark = "\\*" if tooldefs.default_approval(n) or guard.covers(n) else ""
             only = " (agent)" if not r["mcp"] else " (MCP)" if not r["agent"] else ""
             out.append(f"`{n}`{mark}{only}")
         return ", ".join(out)

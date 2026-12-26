@@ -617,8 +617,11 @@ check("nothing to change is said", "something to change" in str(tool("update_tar
 check("nor is no row", "needs ids" in str(tool("update_targets", os="x")))
 check("another project's row is not here",
       "no such finding here" in str(tool("update_findings", ids=[OV[1]], status="x")))
-out = tool("update_findings", ids=[V[30]], status="closed", dry_run=False)
+out = tool("update_findings", ids=[V[30]], remediation="Upgrade it", dry_run=False)
 check("one row does not wait", out.get("ok") and out["result"]["changed"] == 1, out)
+out = tool("update_findings", ids=[V[30]], status="closed", dry_run=False)
+check("unless edit_finding would: closing one does",
+      out.get("approval_required") is True, out)
 
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

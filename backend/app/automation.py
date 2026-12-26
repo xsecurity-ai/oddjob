@@ -92,7 +92,7 @@ from dataclasses import dataclass, field, replace
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import clouds, geoip, katanaargs, nmapscripts, portargs, roe, webscans
+from . import clouds, geoip, katanaargs, loginguess, nmapscripts, portargs, roe, webscans
 from . import domains as gen
 from .credauth import host_of
 from .db import SessionLocal
@@ -237,6 +237,12 @@ NMAP_PROFILES: dict[str, list[dict]] = {
 #: Kept out of NMAP_PROFILES so the profiles stay a statement of WHICH
 #: ports, and so a manual nmap task is unchanged unless it asks.
 NMAP_AGGRESSIVE: dict = {"aggressive": True}
+
+#: Whether the standing orders' nmap scans run nmap's own checks that try a
+#: login: an empty MySQL and SQL Server password, and the SNMP community
+#: `public` (`loginguess.LEFT_OUT`). False leaves them out, as a scan a model
+#: asks for always does.
+NMAP_LOGIN_CHECKS = True
 
 assert set(WEB_CHOICES) == {"off", *WEB_KINDS}
 
@@ -1047,9 +1053,10 @@ def plan(s: Snapshot, limit: int | None = None) -> list[Candidate]:
 
 def _nmap_args(profile: dict, aggressive: bool) -> dict:
     """One profile arg set, with `aggressive` on its TCP scans."""
+    args = dict(profile)
     if aggressive and profile.get("technique") != "udp":
-        return {**profile, **NMAP_AGGRESSIVE}
-    return dict(profile)
+        args |= NMAP_AGGRESSIVE
+    return args if NMAP_LOGIN_CHECKS else loginguess.without_login_checks(args)
 
 
 #: Worst first. The `auto_poc` value is a FLOOR, so "medium" means

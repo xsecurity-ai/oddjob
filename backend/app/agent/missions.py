@@ -57,7 +57,7 @@ from .llmcontent import add_call
 from .providers import Reply, anthropic_chat, explain, openai_chat
 from .taskbudget import Budget as TaskBudget
 from .tools import Tool, build, run
-from .untrusted import clip
+from .untrusted import clip, frame
 
 log = logging.getLogger("oddjob.missions")
 
@@ -199,7 +199,7 @@ def last_turn(m: AgentMission) -> str | None:
 async def _news(session, m: AgentMission) -> str:
     """What happened since the last turn, for the next one to read."""
     since = m.last_turn_at
-    lines = []
+    lines, said = [], []
     if m.in_turn:
         lines.append("Your previous turn was cut short and not saved. Check "
                      "what it already did before doing it again.")
@@ -208,20 +208,24 @@ async def _news(session, m: AgentMission) -> str:
             select(AgentTask).where(AgentTask.mission_id == m.id,
                                     AgentTask.finished_at > since)
             .order_by(AgentTask.id).limit(50))).scalars().all()
-        lines += [f"Task {t.id} ({t.kind}) {t.status}"
-                  + (f": {t.error[:200]}" if t.error else "") for t in done]
+        lines += [f"Task {t.id} ({t.kind}) {t.status}" for t in done]
+        # A task's error quotes the target; a held call can quote it too.
+        said += [f"Task {t.id}: {t.error[:200]}" for t in done if t.error]
         decided = (await session.execute(
             select(Approval).where(Approval.session_id == m.session_id,
                                    Approval.decided_at > since,
                                    Approval.decided_by == "human")
             .order_by(Approval.id))).scalars().all()
-        lines += [f"Approval {a.id} {a.status}: {a.subject[:300]}. "
+        said += [f"Approval {a.id} was for: {a.subject[:300]}" for a in decided]
+        lines += [f"Approval {a.id} ({a.tool_name}) {a.status}. "
                   + ("It is run for you below."
                      if m.kind == "session" and a.status == "approved" else
                      "You may make exactly that call."
                      if a.status == "approved" else "Do not retry it.")
                   + (f" Note: {a.note[:300]}" if a.note else "")
                   for a in decided]
+    if said:
+        lines += ["In their own words:", frame("\n".join(said))]
     return "\n".join(lines)
 
 
@@ -594,7 +598,10 @@ async def _turn(mission_id: int, token: str) -> None:
             return
 
         sess = await s.get(AgentSession, thread)
-        text, history, _live, stored = shareable(reply, messages, threaded=True)
+        copied = gate_ctx.known.get("copied", set())
+        withheld = released_secrets(reply) | copied
+        text, history, _live, stored = shareable(reply, messages, threaded=True,
+                                                 copied=copied)
         call = llm_call_from_reply(
             reply, provider=provider, model=model, project_id=project_id,
             session_id=thread, user_id=owner_id, started_at=started,
@@ -624,14 +631,14 @@ async def _turn(mission_id: int, token: str) -> None:
         elif last:
             said = "" if reply.stop_reason in ("turn_budget", "max_steps") else text
             m.report = historyscrub.mask(
-                done.get("report") or said, released_secrets(reply), WITHHELD) or None
+                done.get("report") or said, withheld, WITHHELD) or None
             finish(m, "exhausted", f"{last}: it took {m.turns_used} of "
                                    f"{m.max_turns} turns, the last to record "
                                    "what it had learned")
             await _ended(s, m)
             await cancel_queued(s, m.id)
         elif "report" in done and not waiting_on_person:
-            m.report = historyscrub.mask(done["report"], released_secrets(reply),
+            m.report = historyscrub.mask(done["report"], withheld,
                                          WITHHELD)
             finish(m, "done", "the agent reported the goal complete")
             await _ended(s, m)

@@ -225,6 +225,9 @@ def _plain(name: str, value: Any) -> bool:
                                           and bool(_PORTS.fullmatch(value)))
     if isinstance(value, int | float):
         return name in _NUMBERS
+    if name == "extra" and isinstance(value, str):
+        from .loginguess import ours
+        return ours(value)
     return isinstance(value, str) and value.lower() in _WORDS.get(name, ())
 
 
@@ -302,6 +305,8 @@ def args(raw: Any) -> dict:
               or (isinstance(value, int | float) and name in _SHOWN_NUMBERS)):
             out[key] = (shown(value, name in _PLACES)
                         if name not in SECRET_NAMES or not value else MASK)
+        elif name == "extra" and _plain(name, value):
+            out[key] = value
         else:
             # Zero is a value too; only something empty has nothing to hide.
             out[key] = value if value in ("", [], {}) else MASK
