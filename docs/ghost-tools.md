@@ -77,6 +77,9 @@ learns what "not found" looks like there. Answers that match are left out.
   out and how many answers matched.
 - Redirects are followed on the same host only. One to another host is itself
   the answer.
+- A site's certificate is not checked unless the task sets `verify_tls`, which
+  makes an invalid one an error. TLS 1.0 and 1.1 are used only when the site
+  offers nothing newer.
 
 When a real page could not be told from a missing one, the task ends as **not
 tested**, with the reason. That is not a failure, and it is not "nothing found".

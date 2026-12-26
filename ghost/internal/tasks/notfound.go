@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -688,16 +689,51 @@ func siteClient(args map[string]any, follow bool) *http.Client {
 			}
 			return nil
 		},
-		Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 100,
-			// A client's estate, not a lab: certificates there are routinely
-			// self-signed or expired, and for a virtual host the name is
-			// wrong by design. Old TLS for the same reason.
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}, //nolint:gosec // G402: see above
+		Transport: &siteTransport{
+			modern: sweepTransport(args, false),
+			legacy: sweepTransport(args, true),
 		},
+	}
+}
+
+// siteTransport speaks current TLS, and falls back to TLS 1.0 and 1.1 only for
+// a site that has nothing newer. Such a site still has to be tested.
+type siteTransport struct {
+	modern, legacy *http.Transport
+	old            atomic.Bool
+}
+
+func (t *siteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.old.Load() {
+		return t.legacy.RoundTrip(req)
+	}
+	resp, err := t.modern.RoundTrip(req)
+	if err == nil || !strings.Contains(err.Error(), "protocol version") {
+		return resp, err
+	}
+	// A sweep sends no bodies, so the request can simply go again.
+	resp, err = t.legacy.RoundTrip(req)
+	if err == nil {
+		t.old.Store(true)
+	}
+	return resp, err
+}
+
+func sweepTransport(args map[string]any, legacyTLS bool) *http.Transport {
+	conf := &tls.Config{
+		// Off unless the task asks, as in replay: certificates inside a
+		// client's estate are routinely self-signed or expired, and for a
+		// virtual host the name is wrong by design.
+		InsecureSkipVerify: !boolArg(args, "verify_tls", false), //nolint:gosec // G402: the task's own switch
+	}
+	if legacyTLS {
+		conf.MinVersion = tls.VersionTLS10
+	}
+	return &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 100,
+		TLSClientConfig:     conf,
 	}
 }
 

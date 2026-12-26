@@ -3,11 +3,15 @@ package tasks
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -458,5 +462,35 @@ func TestSweepsFailWhenUnreachable(t *testing.T) {
 		if res.Status != "failed" || !strings.Contains(res.Error, "refused") {
 			t.Errorf("status=%s error=%q", res.Status, res.Error)
 		}
+	}
+}
+
+// Old TLS is a fallback for a site with nothing newer, and a task can insist
+// on a valid certificate.
+func TestSweepTLS(t *testing.T) {
+	for _, top := range []uint16{tls.VersionTLS11, tls.VersionTLS13} {
+		var seen atomic.Uint32
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(
+			func(_ http.ResponseWriter, r *http.Request) { seen.Store(uint32(r.TLS.Version)) }))
+		srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: top} //nolint:gosec // G402: an old site
+		srv.StartTLS()
+		u, _ := neturl.Parse(srv.URL + "/")
+
+		cl := siteClient(map[string]any{}, true)
+		for range 2 {
+			if _, err := ask(t.Context(), cl, map[string]any{}, *u, ""); err != nil {
+				t.Fatalf("top %x: %v", top, err)
+			}
+		}
+		if seen.Load() != uint32(top) {
+			t.Errorf("spoke %x, want %x", seen.Load(), top)
+		}
+		strict := map[string]any{"verify_tls": true}
+		if _, err := ask(t.Context(), siteClient(strict, true), strict, *u, ""); err == nil ||
+			!strings.Contains(err.Error(), "certificate") {
+			t.Errorf("verify_tls accepted a self-signed certificate: %v", err)
+		}
+		srv.Close()
 	}
 }

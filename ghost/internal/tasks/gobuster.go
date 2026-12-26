@@ -472,9 +472,8 @@ func captureHits(ctx context.Context, hits []hit, parsed *neturl.URL, args map[s
 		raw := rawRequest(method, host, port, scheme, hits[i].Path, ua, cookies, user, pass)
 		_, body, _, err := sendRaw(ctx, rawDest{
 			host: host, port: port, tls: scheme == "https", sni: host,
-			// Off on purpose, as above; the whole engagement's tooling
-			// talks to self-signed certificates.
-			verify:  false,
+			// Off unless the task asks; see sweepTransport.
+			verify:  boolArg(args, "verify_tls", false),
 			timeout: timeout, cap: gobusterRespCap,
 		}, raw)
 		if err != nil {
