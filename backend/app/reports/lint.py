@@ -18,6 +18,11 @@ the rules run over that. Line numbers are then reported against the
 ORIGINAL text, because a rule that says "line 4 of something like your
 file" is not actionable.
 
+**Every rule runs in time proportional to the text.** A report holds
+whatever was pasted or imported, up to 512 KB, and Python's `re` retries an
+unbounded run from each place a match could begin. Where that made a
+pattern quadratic it is parsed by hand (`_Scanner`), with the same matches.
+
 Rules return `Finding(line, rule, severity, excerpt, message)`. An `error`
 blocks share and download; a `warning` does not, because the alternative is
 a lint so noisy that people learn to click past it.
@@ -27,7 +32,8 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
-from collections.abc import Iterable
+from bisect import bisect_left
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from urllib.parse import unquote
 
@@ -39,6 +45,58 @@ WARNING = "warning"
 #: copy of `oddjob` to a reader and a different string to a regex.
 _INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"
                                     "\u180e\u200e\u200f"), None)
+
+class _Hit:
+    """The part of `re.Match` the rules' callers read."""
+    __slots__ = ("_found", "_start")
+
+    def __init__(self, text: str, start: int, end: int):
+        self._start, self._found = start, text[start:end]
+
+    def start(self) -> int:
+        return self._start
+
+    def group(self, _: int = 0) -> str:
+        return self._found
+
+
+class _Scanner:
+    """A rule that finds its matches by hand, offered as a compiled pattern is."""
+
+    def __init__(self, spans: Callable[[str], Iterator[tuple[int, int]]]):
+        self._spans = spans
+
+    def finditer(self, text: str) -> Iterator[_Hit]:
+        return (_Hit(text, a, b) for a, b in self._spans(text))
+
+    def search(self, text: str) -> _Hit | None:
+        return next(self.finditer(text), None)
+
+
+def _either(text: str, fixed: re.Pattern, runs: Iterator[tuple],
+            start_in: Callable[[str, tuple, int], int | None]
+            ) -> Iterator[tuple[int, int]]:
+    """Matches of `fixed|<a rule over runs>`, leftmost first as `re` takes them.
+
+    `runs` yields `(low, high, end)`: a match may start in `[low, high)`, at
+    the position `start_in` picks, and ends at `end`.
+    """
+    pos, hit, run = 0, fixed.search(text), next(runs, None)
+    while True:
+        if hit is not None and hit.start() < pos:
+            hit = fixed.search(text, pos)
+        start = None
+        while run is not None and (start := start_in(text, run, pos)) is None:
+            run = next(runs, None)
+        if start is not None and (hit is None or start < hit.start()):
+            yield start, run[2]
+            pos = run[2]
+        elif hit is not None:
+            yield hit.span()
+            pos = hit.end()
+        else:
+            return
+
 
 #: The tool's own name, in every form that has been seen to slip in --
 #: the product name, the database, the internal tool paths. Not the word
@@ -69,31 +127,136 @@ _INTERNAL_IDS = re.compile(
 #: fires only on a path that does NOT follow a host -- a bare `/api/...`
 #: or one after whitespace/start-of-line, not one after a `/`, a hostname
 #: or a URL scheme.
-_INTERNAL_PATH = re.compile(
-    r"""(?ix)
-    (?<![\w/.:-])/api/[\w{}/.-]*          # a bare /api/... path
-    |  \boddjob\b[.\w-]*\.(?:local|internal|lan)\b
-    """)
+_API_PATH = re.compile(r"(?i)(?<![\w/.:-])/api/[\w{}/.-]*")
+
+#: Also ours: `oddjob<...>.local|internal|lan`.
+_HOSTNAME_RUN = re.compile(r"[.\w-]+")
+_ODDJOB_WORD = re.compile(r"(?i)\boddjob\b")
+_ODDJOB_SUFFIX = re.compile(r"(?i)\.(?:local|internal|lan)\b")
+
+
+def _oddjob_names(text: str) -> Iterator[tuple[int, int, int]]:
+    for run in _HOSTNAME_RUN.finditer(text):
+        last = None
+        for found in _ODDJOB_SUFFIX.finditer(text, run.start(), run.end()):
+            last = found
+        if last is not None:
+            # "oddjob" has to be over before the last suffix begins.
+            yield run.start(), last.start(), last.end()
+
+
+def _oddjob_start(text: str, run: tuple, pos: int) -> int | None:
+    low, high, _ = run
+    found = _ODDJOB_WORD.search(text, max(low, pos), run[2]) if pos < high else None
+    return found.start() if found and found.end() <= high else None
+
+
+_INTERNAL_PATH = _Scanner(
+    lambda text: _either(text, _API_PATH, _oddjob_names(text), _oddjob_start))
 
 #: Hosts that are internal by construction. `localhost`, `.local`,
 #: `.lan`, `.internal`, `.corp`, RFC1918 ranges written as a URL host.
 #: `*.acme.example` and friends are deliberately NOT flagged: the example
 #: domains exist precisely to be written.
-_INTERNAL_HOST = re.compile(
+_FIXED_HOST = re.compile(
     r"""(?ix)
     \b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\b
     | \b(?:10|192\.168)\.\d{1,3}\.\d{1,3}(?:\.\d{1,3})?\b
     | \b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b
-    | \b[\w-]+\.(?:local|lan|internal|corp|intranet|home\.arpa)\b
     """)
+
+#: `<name>.local` and friends: a run of name characters, then one of these.
+_NAME_RUN = re.compile(r"[\w-]+")
+_HOST_SUFFIX = re.compile(r"(?i)\.(?:local|lan|internal|corp|intranet|home\.arpa)\b")
+_BOUNDARY = re.compile(r"\b")
+
+
+def _private_names(text: str) -> Iterator[tuple[int, int, int]]:
+    for run in _NAME_RUN.finditer(text):
+        if suffix := _HOST_SUFFIX.match(text, run.end()):
+            yield run.start(), run.end(), suffix.end()
+
+
+def _name_start(text: str, run: tuple, pos: int) -> int | None:
+    low, high, _ = run
+    found = _BOUNDARY.search(text, max(low, pos)) if pos < high else None
+    return found.start() if found and found.start() < high else None
+
+
+_INTERNAL_HOST = _Scanner(
+    lambda text: _either(text, _FIXED_HOST, _private_names(text), _name_start))
 
 #: Absolute image or link targets. A link may point anywhere the customer
 #: can reach; an IMAGE may not, because the file is read offline and a
 #: remote image is a fetch the customer never asked for.
-_REMOTE_IMAGE = re.compile(
-    r"""(?i)!\[[^\]]*\]\(\s*(?:https?:)?//[^)\s]+""")
-_REMOTE_HTML_IMG = re.compile(
-    r"""(?i)<img\b[^>]*\bsrc\s*=\s*["']?\s*(?:https?:)?//""")
+_IMAGE_TAIL = re.compile(r"(?i)\]\(\s*(?:https?:)?//[^)\s]+")
+_IMG_OPEN = re.compile(r"(?i)<img\b")
+_IMG_SRC = re.compile(r"""(?i)\bsrc\s*=\s*(?:["']\s*)?(?:https?:)?//""")
+
+
+def _markdown_images(text: str) -> Iterator[tuple[int, int]]:
+    """`![alt](//host/...`, with or without a scheme."""
+    pos = 0
+    while (opening := text.find("![", pos)) >= 0:
+        close = text.find("]", opening + 2)
+        if close < 0:
+            return
+        if tail := _IMAGE_TAIL.match(text, close):
+            yield opening, tail.end()
+            pos = tail.end()
+        else:
+            pos = close + 1   # every "![" before this "]" shares it
+
+
+def _html_images(text: str) -> Iterator[tuple[int, int]]:
+    """`<img ... src=//host`, through the last such `src` in the tag."""
+    pos = 0
+    while tag := _IMG_OPEN.search(text, pos):
+        end = text.find(">", tag.end())
+        end = len(text) if end < 0 else end
+        last = None
+        for found in _IMG_SRC.finditer(text, tag.end(), end):
+            last = found
+        if last is None:
+            pos = end + 1     # a later "<img" in this tag has no more to find
+        else:
+            yield tag.start(), last.end()
+            pos = last.end()
+
+
+_REMOTE_IMAGE = _Scanner(_markdown_images)
+_REMOTE_HTML_IMG = _Scanner(_html_images)
+
+#: A JWT: `eyJ...` and two more dot-separated segments.
+_JWT_RUN = re.compile(r"[A-Za-z0-9_-]+")
+_JWT_HEAD = re.compile(r"\beyJ")
+_JWT_TAIL = re.compile(r"\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\b")
+
+#: `scheme://user:password@`.
+_SCHEME_RUN = re.compile(r"(?i)[a-z0-9+.-]+")
+_SCHEME_START = re.compile(r"(?i)\b[a-z]")
+_USERINFO = re.compile(r"(?i)://[^/\s:@]+:[^/\s@]+@")
+
+
+def _jwts(text: str) -> Iterator[tuple[int, int]]:
+    pos = 0
+    for run in _JWT_RUN.finditer(text):
+        head = _JWT_HEAD.search(text, max(pos, run.start()), run.end())
+        # The first "eyJ" in a run leaves the longest segment: it or none.
+        if (head and run.end() - head.end() >= 10
+                and (tail := _JWT_TAIL.match(text, run.end()))):
+            yield head.start(), tail.end()
+            pos = tail.end()
+
+
+def _connection_strings(text: str) -> Iterator[tuple[int, int]]:
+    pos = 0
+    for run in _SCHEME_RUN.finditer(text):
+        tail = _USERINFO.match(text, run.end())
+        if tail and (head := _SCHEME_START.search(text, max(pos, run.start()), run.end())):
+            yield head.start(), tail.end()
+            pos = tail.end()
+
 
 #: Something that looks like a credential. Deliberately narrow: a report
 #: legitimately quotes a token's STRUCTURE (`Authorization: Bearer <token>`)
@@ -105,21 +268,19 @@ _SECRETS = [
         r"(?i)\b(?:sk|pk|rk)[-_](?:live|test)?[-_]?[A-Za-z0-9]{20,}\b")),
     ("token", re.compile(r"(?i)\b(?:ghp|gho|ghs|github_pat|glpat|xox[abp]|AKIA"
                          r"|ASIA|msk)[-_]?[A-Za-z0-9_]{12,}\b")),
-    ("token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\b")),
+    ("token", _Scanner(_jwts)),
     ("token", re.compile(r"(?i)\bbearer\s+(?!<|\[|xxx|\$|\{\{)[A-Za-z0-9._~+/-]{24,}=*")),
     ("password", re.compile(
         r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token"
         r"|client[_-]?secret)\b\s*[:=]\s*[\"']?(?!<|\[|xxx|\$|\{\{|redacted|REDACTED)"
         r"[^\s\"',;]{6,}")),
-    ("connection-string", re.compile(
-        r"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@")),
+    ("connection-string", _Scanner(_connection_strings)),
 ]
 
 #: The internal origins a report must not quote. Filled in from settings at
 #: call time when the site knows its own base URL and extra origins, so a
 #: draft pasted with an internal URL of THIS deployment is caught by name
 #: and not only by the generic rules above.
-_FENCE = re.compile(r"^\s*(```|~~~)")
 #: Where a link destination ends. A single character class, so it cannot backtrack.
 _LINK_END = re.compile(r"[)\s>]")
 _REFDEF = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*(\S+)")
@@ -142,6 +303,39 @@ class Finding:
                 "excerpt": self.excerpt, "message": self.message}
 
 
+#: A numeric character reference too long for `int()`, which `html.unescape`
+#: calls on it: past 4,300 digits that raises instead of decoding.
+_NUMERIC_REF = re.compile(r"&#(?:([xX])([0-9a-fA-F]+)|([0-9]+))")
+
+
+def _short_ref(m: re.Match) -> str:
+    digits = m.group(2) or m.group(3)
+    if len(digits) <= 8:
+        return m.group(0)
+    # Leading zeros change nothing; anything still longer is out of range.
+    digits = digits.lstrip("0") or "0"
+    return f"&#{m.group(1) or ''}{digits if len(digits) <= 8 else '99999999'}"
+
+
+def _nfkc(text: str) -> str:
+    """NFKC, without CPython's quadratic reordering of combining marks.
+
+    It sorts each run of marks by insertion, so a long run in the wrong order
+    takes minutes. Sorting the decomposed runs first is the same canonical
+    order, and leaves it nothing to move.
+    """
+    if text.isascii():
+        return text
+    decomposed = text.translate({
+        ord(c): unicodedata.normalize("NFKD", c) for c in set(text) if not c.isascii()})
+    marks = "".join(c for c in set(decomposed) if unicodedata.combining(c))
+    if marks:
+        decomposed = re.sub(
+            f"[{re.escape(marks)}]{{2,}}",
+            lambda m: "".join(sorted(m.group(0), key=unicodedata.combining)), decomposed)
+    return unicodedata.normalize("NFKC", decomposed)
+
+
 def normalize(text: str) -> str:
     """Fold everything a reader decodes but a regex does not.
 
@@ -150,17 +344,12 @@ def normalize(text: str) -> str:
     `&amp;#47;api` decodes to `&#47;api` and then to `/api`, and a single
     pass stops one step short of the attack.
     """
-    t = unicodedata.normalize("NFKC", text)
+    t = _nfkc(text)
     t = t.translate(_INVISIBLE)
     for _ in range(2):
-        t = html.unescape(t)
+        t = html.unescape(_NUMERIC_REF.sub(_short_ref, t))
         t = unquote(t)
     return t
-
-
-def _line_of(original: str, index: int) -> int:
-    """The 1-based line in the ORIGINAL text for an offset in it."""
-    return original.count("\n", 0, max(0, min(index, len(original)))) + 1
 
 
 def _snippet(original: str, line: int, limit: int = 120) -> str:
@@ -182,7 +371,9 @@ def _scan(original: str, rules, severity: str, label: str, where: str) -> list[F
     """
     norm = normalize(original)
     out: list[Finding] = []
-    aligned = norm.count("\n") == original.count("\n")
+    # Counting newlines from the start for every match is quadratic in matches.
+    newlines = [m.start() for m in re.finditer("\n", norm)]
+    aligned = len(newlines) == original.count("\n")
     for rule_name, pattern in rules:
         # A bare string is matched as a literal, not a pattern: the site's
         # own base URL is a known value and regex-escaping it to find it is
@@ -191,7 +382,8 @@ def _scan(original: str, rules, severity: str, label: str, where: str) -> list[F
             pattern = re.compile(re.escape(pattern), re.I)
         if aligned:
             for m in pattern.finditer(norm):
-                line = _line_of(norm, m.start())
+                # The line counts agree, so this is the original's line too.
+                line = bisect_left(newlines, m.start()) + 1
                 out.append(Finding(line, rule_name, severity,
                                    m.group(0)[:120], label))
             continue
@@ -313,6 +505,7 @@ def lint_markdown(text: str, *, paths: Iterable[str] = (),
 
     # Unresolved relative links.
     have = {p.strip("/").lower() for p in paths}
+    names = {h.split("/", 1)[-1] for h in have}
     for line, target in _link_targets(text):
         t = target.strip()
         if not t or t.lower().startswith(_NON_FILE_SCHEMES):
@@ -320,7 +513,7 @@ def lint_markdown(text: str, *, paths: Iterable[str] = (),
         rel = t.split("#", 1)[0].split("?", 1)[0].lstrip("./").lower()
         if not rel:
             continue                       # a bare "#anchor"
-        if rel in have or rel.split("/", 1)[-1] in {h.split("/", 1)[-1] for h in have}:
+        if rel in have or rel.split("/", 1)[-1] in names:
             continue
         findings.append(Finding(
             line, "unresolved-link", ERROR, t,

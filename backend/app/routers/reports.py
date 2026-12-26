@@ -36,6 +36,7 @@ says plainly when none was kept. See app/reports/legacy.py.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -266,13 +267,18 @@ async def _lint_report(session: AsyncSession, report: Report,
                        files: list[tuple[str, str | None]],
                        required: list[str]) -> dict:
     """The whole lint, as the API reports it."""
-    findings = lint.lint_markdown(
-        markdown, paths=[p for p, _ in files],
-        internal_origins=await _origin(session))
-    findings += lint.lint_sections(markdown, required)
-    findings += lint.lint_files(files)
-    findings += lint.lint_markdown(title, internal_origins=await _origin(session))
-    return lint.summarize(findings)
+    origins = await _origin(session)
+
+    def run() -> dict:
+        findings = lint.lint_markdown(
+            markdown, paths=[p for p, _ in files], internal_origins=origins)
+        findings += lint.lint_sections(markdown, required)
+        findings += lint.lint_files(files)
+        findings += lint.lint_markdown(title, internal_origins=origins)
+        return lint.summarize(findings)
+
+    # Off the event loop: a large draft must not stall everybody else.
+    return await asyncio.to_thread(run)
 
 
 async def _current_revision(session: AsyncSession, report: Report) -> ReportRevision | None:
@@ -1423,8 +1429,9 @@ async def download_pdf(report_id: int, revision: int | None = Query(None),
     await _guard_clean(session, report, rev)
     labels = [t.label for t in await _targets_for(session, rev.id)]
     # Target labels are part of this export, so run the same disclosure checks.
-    label_lint = lint.summarize(lint.lint_markdown("\n".join(labels),
-                                                    internal_origins=await _origin(session)))
+    origins = await _origin(session)
+    label_lint = lint.summarize(await asyncio.to_thread(
+        lint.lint_markdown, "\n".join(labels), internal_origins=origins))
     if label_lint.get("errors"):
         raise HTTPException(409, {"error": "target labels contain disclosure lint errors",
                                   "lint": label_lint})
