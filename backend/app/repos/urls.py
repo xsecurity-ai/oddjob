@@ -34,6 +34,10 @@ _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/+@-]{0,254}$")
 class BadLocation(ValueError):
     """Refused, with a sentence that never repeats what was sent."""
 
+    def __init__(self, sentence: str):
+        super().__init__(sentence)
+        self.sentence = sentence
+
 
 @dataclass(frozen=True)
 class Location:

@@ -16,7 +16,6 @@ import { api, SEVERITY_RANK, type HttpxFingerprint, type Target, type TargetReac
 import { altHostnames, asnLabel, expiryNote, listText, resolvedAddresses } from '../lib/evidence'
 import { Timeline } from './Timeline'
 import { LogBook } from './LogBook'
-import { VulnModal } from './VulnModal'
 import { MergeTargetsDialog } from './MergeTargetsDialog'
 import { ViewBoundary } from './ViewBoundary'
 import { ShareTargetDialog } from './ShareTargetDialog'
@@ -30,6 +29,7 @@ import { REACHABILITY, REACHABILITY_OPTIONS } from '../lib/waf'
 import { neon, glow } from '../theme'
 
 const TargetAgentPane = lazy(() => import('./TargetAgentPane').then((m) => ({ default: m.TargetAgentPane })))
+const VulnModal = lazy(() => import('./VulnModal').then((m) => ({ default: m.VulnModal })))
 const TargetIntel = lazy(() => import('./TargetIntel').then((m) => ({ default: m.TargetIntel })))
 
 /* --------------------------------------------------------------------------
@@ -1181,8 +1181,10 @@ export function HostModalProvider({ children }: { children: ReactNode }) {
           finding puts the operator back where they were. Mounted
           here rather than inside `Body` so it is not unmounted by
           the host dialog's own scroll container. */}
-      <VulnModal id={vuln} onClose={() => setVuln(null)}
-        onHost={(project, host) => { setVuln(null); setAt({ project, host }) }} />
+      {vuln !== null && <ViewBoundary key={vuln}><Suspense fallback={null}>
+        <VulnModal id={vuln} onClose={() => setVuln(null)}
+          onHost={(project, host) => { setVuln(null); setAt({ project, host }) }} />
+      </Suspense></ViewBoundary>}
     </HostModalCtx.Provider>
   )
 }

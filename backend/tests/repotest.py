@@ -23,6 +23,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import ssl
 import stat
 import subprocess
@@ -204,7 +205,7 @@ class GitServer(BaseHTTPRequestHandler):
     def _say(self, status, data, **h):
         self.send_response(status)
         for k, v in h.items():
-            self.send_header(k, v)
+            self.send_header(k, re.sub(r"[\r\n]", "", v))
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -217,6 +218,7 @@ subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-da
                 "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
                check=True, capture_output=True)
 _ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
 _ctx.load_cert_chain(TMP / "ca.pem", TMP / "key.pem")
 _srv = ThreadingHTTPServer(("127.0.0.1", 0), GitServer)
 _srv.socket = _ctx.wrap_socket(_srv.socket, server_side=True)
