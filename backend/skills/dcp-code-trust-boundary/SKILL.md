@@ -1,13 +1,15 @@
 ---
-name: "Trust Boundary Analysis"
-description: "Trust boundary mapping and startup sequence audit for developer tools, CLI apps, and plugin systems. Load when the target is a developer tool, CLI, IDE extension, or any application that loads config from the current directory."
+name: Developer tool trust boundaries
+description: Audits what a CLI, IDE extension or plugin system loads and runs at startup. Use when a tool reads config from the current directory.
+category: Source code review
+keywords: [workspace trust, startup]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Trust Boundary Analysis
+# Developer tool trust boundaries
 
 This skill targets the vulnerability class that produced 5 RCE vectors in
 Google Gemini CLI from a single architectural flaw: missing workspace trust.

@@ -1,13 +1,15 @@
 ---
-name: "IOC Extraction from Unstructured Text"
-description: "Automated IOC extraction from threat reports, logs, and unstructured text — parse hashes, IPs, domains, URLs, email addresses, and CVEs. Covers regex-based extraction, defanging/refanging, bulk hash lookup, IOC deduplication, YARA rule generation from IOCs, and STIX/TAXII formatting for sharing."
+name: IOC extraction from text
+description: Pulls hashes, IPs, domains, URLs and CVEs from reports or logs and formats them for STIX or MISP. Use when turning raw text into indicators.
+category: Threat intelligence
+keywords: [indicators of compromise, defang, refang, TAXII, YARA, threat intelligence]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# IOC Extraction from Unstructured Text
+# IOC extraction from text
 
 Extract Indicators of Compromise from threat intelligence reports, incident logs, paste dumps, and raw text. Normalize, deduplicate, and format for downstream consumption (MISP, STIX/TAXII feeds, YARA rules, blocklists).
 

@@ -1,13 +1,15 @@
 ---
-name: "LLM System Prompt Leakage (LLM07:2025)"
-description: "Hunt LLM system-prompt leakage (OWASP LLM07:2025) — exfiltration of the privileged system prompt revealing internal rules, secrets baked in, tool inventory, and business logic that should not be client-visible."
+name: System prompt leakage (OWASP LLM07)
+description: Tests whether users can extract the system prompt and what secrets or rules it holds. Use when an LLM application has hidden instructions.
+category: AI and LLM
+keywords: ["LLM07:2025"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LLM System Prompt Leakage (LLM07:2025)
+# System prompt leakage (OWASP LLM07)
 
 The system prompt is the application's contract with the model. When
 it leaks, the attacker learns the tool inventory, the safety rules to

@@ -1,13 +1,15 @@
 ---
-name: "DOM Clobbering"
-description: "DOM clobbering — abuse named HTML elements to overwrite JavaScript global variables, bypass CSP, hijack object property lookups."
+name: DOM clobbering
+description: Uses named HTML elements to replace JavaScript variables and change page logic. Use when you can inject HTML but scripts are blocked.
+category: Web
+keywords: [CSP]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# DOM Clobbering
+# DOM clobbering
 
 Named HTML elements (`<form>`, `<a>`, `<input>`, `<img>`) with `name=`
 or `id=` are accessible as JavaScript properties of `window` and `document`.

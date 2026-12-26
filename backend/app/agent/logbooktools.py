@@ -74,7 +74,9 @@ def build_logbook_tools(session, project, user, allow_writes, role, find_target,
                                               "inconclusive, info; comma list"},
                    "technique": {"type": "string"},
                    "q": {"type": "string"},
-                   "limit": {"type": "integer"}}), list_logbook),
+                   "limit": {"type": "integer"}}), list_logbook,
+             title="List log book entries",
+             summary="Shows what was tried against targets and how it went."),
         Tool("logbook_check",
              "Have we tried this? Prior attempts against a host that match a "
              "technique exactly (sqli, auth, recon...) or mention `q` in "
@@ -83,7 +85,9 @@ def build_logbook_tools(session, project, user, allow_writes, role, find_target,
              "(...)\" or \"no prior attempts recorded\"). Call it before "
              "repeating an attempt.",
              _obj({"host": {"type": "string"}, "technique": {"type": "string"},
-                   "q": {"type": "string"}}, ["host"]), logbook_check),
+                   "q": {"type": "string"}}, ["host"]), logbook_check,
+             title="Check earlier attempts",
+             summary="Tells you whether a technique was already tried on a host."),
     ]
     if not allow_writes:
         return reads
@@ -153,5 +157,7 @@ def build_logbook_tools(session, project, user, allow_writes, role, find_target,
                    "web_id": {"type": "integer"}, "task_id": {"type": "integer"},
                    "vuln_id": {"type": "integer"}, "poc_id": {"type": "integer"}},
                   ["host", "action", "outcome"]),
-             add_logbook_entry, writes=True),
+             add_logbook_entry, writes=True,
+             title="Add log book entry",
+             summary="Records what was tried against a host and how it went."),
     ]

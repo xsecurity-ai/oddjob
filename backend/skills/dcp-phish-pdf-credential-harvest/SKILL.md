@@ -1,13 +1,15 @@
 ---
-name: "PDF Credential Harvest"
-description: "Weaponized PDF attachments that redirect victims to fake authentication portals (SharePoint, M365, Google Workspace) — no exploit, no macro, just a convincing document with embedded links to a credential-capture page."
+name: PDF credential phishing
+description: Builds PDF attachments that link to an imitation sign-in page, with no exploit or macro. Use only when phishing is authorized and deconflicted.
+category: Social engineering
+keywords: [SharePoint, M365, Google Workspace]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# PDF Credential Harvest
+# PDF credential phishing
 
 ## Prerequisites
 

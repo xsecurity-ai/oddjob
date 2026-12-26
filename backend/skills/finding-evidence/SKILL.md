@@ -1,11 +1,12 @@
 ---
-name: "Finding evidence"
-description: "Record findings only with real captured traffic or output that another person can check."
+name: Finding evidence standards
+description: "Sets what a finding must include: real captured traffic, impact and steps another person can repeat. Use before filing or confirming any finding."
+category: Reporting
 roe_tier: recon
 version: "1.0.0"
 ---
 
-# Finding evidence
+# Finding evidence standards
 
 ## When to use
 Before filing or confirming any finding.

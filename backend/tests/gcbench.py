@@ -2,7 +2,7 @@
 
 NOT a suite (it is not in runtests' SUITES and asserts nothing): a
 measurement, run by hand when the GC settings are in question, whose
-numbers are quoted in docs/observability.md.
+numbers are quoted in docs/performance.md.
 
     cd backend && uv run python tests/gcbench.py            # every mode
     cd backend && uv run python tests/gcbench.py freeze 30  # one mode, 30 s

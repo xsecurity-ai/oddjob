@@ -1,13 +1,15 @@
 ---
-name: "GCP Service Account Impersonation"
-description: "GCP service account impersonation chain — IAM `roles/iam.serviceAccountTokenCreator`, `roles/iam.serviceAccountUser`, `actAs` on Cloud Functions / Cloud Run / Compute Engine. Pivot from low-priv SA to org-admin via chained impersonation."
+name: GCP service account impersonation
+description: Chains token creator and actAs rights to reach a stronger GCP service account. Use when you hold a GCP token or leaked key.
+category: Cloud and containers
+keywords: [roles/iam.serviceAccountTokenCreator, roles/iam.serviceAccountUser, Cloud Functions, Cloud Run, Compute Engine, privilege escalation]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# GCP Service Account Impersonation
+# GCP service account impersonation
 
 You have a GCP token (compromised VM metadata, leaked service account key, gcloud SDK). Find the impersonation chain to higher privilege.
 

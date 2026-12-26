@@ -1,13 +1,15 @@
 ---
-name: "Mythic C2 Operator"
-description: "Comparison to Sliver: more pluggable, less polished UI."
+name: Mythic C2 setup and use
+description: Covers installing Mythic, choosing agents and profiles, and building and tasking a payload. Use when an authorized red team uses Mythic.
+category: Post-exploitation
+keywords: [Sliver, Apollo, command and control]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Mythic C2 Operator Skill
+# Mythic C2 setup and use
 
 Mythic (cody-thomas/Mythic) is a containerized, multi-agent C2 framework. Strengths: pluggable agents (~10+ official), good for cross-platform engagements, JSON-RPC tasking model is scriptable.
 

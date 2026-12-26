@@ -216,9 +216,11 @@ function useStandingOrders(project: string) {
   // auto-approval another.
   const inForce = live + (poc !== 'off' ? 1 : 0) + (versionConfirm ? 1 : 0)
     + (on('agentic_testing') ? 1 : 0) + (on('agentic_auto_approve') ? 1 : 0)
+    + (on('agentic_auto_edit') ? 1 : 0)
 
   return {
     agentic: on('agentic_testing'), autoApprove: on('agentic_auto_approve'),
+    autoEdit: on('agentic_auto_edit'),
     admin: roleOn(project) === 'admin',
     // Loading only. A save in flight does NOT disable anything: the
     // point is that the control has already moved, and a second click
@@ -283,27 +285,53 @@ function GapReport({ project }: { project: string }) {
   )
 }
 
-/** One policy: its name, the sentence that says what it will do, and
- *  the control. The explanation is on the row rather than in a
- *  tooltip — in a dialog there is room for it, and a policy that
- *  queues traffic at a client should not have to be hovered to be
- *  understood. */
+/** The three columns every row lines up on, so the dialog reads as a
+ *  table: a narrow name, the sentence that says what it will do taking
+ *  whatever room is left, and the control fixed at the right so every
+ *  switch and select sits in one line down the dialog. The explanation
+ *  stays on the row rather than in a tooltip — a dialog has room for
+ *  it, and a policy that queues traffic at a client should not have to
+ *  be hovered to be understood. */
+const GRID_COLS = '168px 1fr 190px'
+
+/** One policy, one line of the table. */
 function Row({ label, help, children }: {
   label: string; help: string; children: React.ReactNode
 }) {
   return (
-    <Stack direction="row" spacing={2}
-      sx={{ alignItems: 'flex-start', py: 1.1,
-            borderBottom: `1px solid ${alpha(neon.purple, 0.14)}` }}>
-      <Stack spacing={0.3} sx={{ flex: 1, minWidth: 0 }}>
-        <Box sx={{ fontSize: 12.5, color: neon.text }}>{label}</Box>
-        <Box sx={{ fontSize: 11, color: alpha(neon.muted, 0.95),
-                   lineHeight: 1.45 }}>
-          {help}
-        </Box>
-      </Stack>
-      <Box sx={{ pt: 0.2, flexShrink: 0 }}>{children}</Box>
-    </Stack>
+    <Box sx={{
+      display: 'grid', gridTemplateColumns: GRID_COLS, columnGap: 2,
+      alignItems: 'flex-start', py: 1.1,
+      borderBottom: `1px solid ${alpha(neon.purple, 0.14)}`,
+    }}>
+      <Box sx={{ fontSize: 12.5, color: neon.text, pt: 0.3 }}>{label}</Box>
+      <Box sx={{ fontSize: 11, color: alpha(neon.muted, 0.95),
+                 lineHeight: 1.45, pt: 0.3 }}>
+        {help}
+      </Box>
+      <Box sx={{ pt: 0.1, display: 'flex', justifyContent: 'flex-end' }}>
+        {children}
+      </Box>
+    </Box>
+  )
+}
+
+/** A group's name, heading the rows under it, aligned over the same
+ *  columns as the table so it reads as a section rather than a title
+ *  dropped on top. Groups put the master switch first, discovery next
+ *  (what finds new things to look at), then the scans that act on
+ *  what discovery found, in roughly the order a host passes through
+ *  them, and the two orders nothing else governs — proving findings
+ *  and agentic testing — last. */
+function SectionHeader({ children }: { children: React.ReactNode }) {
+  return (
+    <Box sx={{
+      fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase',
+      color: neon.cyan, pt: 2, pb: 0.6,
+      '&:first-of-type': { pt: 0.5 },
+    }}>
+      {children}
+    </Box>
   )
 }
 
@@ -311,10 +339,10 @@ function Row({ label, help, children }: {
  *  be read without the chrome around it. */
 export function StandingOrdersControls({ project }: { project: string }) {
   const { admin, busy, pending, save, on, nmap, aggressive, web, nuclei, poc,
-          sink, versionConfirm, agentic, autoApprove } = useStandingOrders(project)
+          sink, versionConfirm, agentic, autoApprove, autoEdit } = useStandingOrders(project)
   const anyPending = ['kitchen_sink', 'auto_nmap', 'nmap_aggressive',
     'auto_web', 'auto_nuclei', 'auto_poc', 'auto_version_confirm',
-    'agentic_testing', 'agentic_auto_approve',
+    'agentic_testing', 'agentic_auto_approve', 'agentic_auto_edit',
     ...SWITCHES.map((s) => s.field)]
     .some(pending)
 
@@ -343,6 +371,17 @@ export function StandingOrdersControls({ project }: { project: string }) {
 
   return (
     <Stack>
+      <Box sx={{
+        display: 'grid', gridTemplateColumns: GRID_COLS, columnGap: 2,
+        pb: 0.6, borderBottom: `1px solid ${alpha(neon.purple, 0.3)}`,
+        fontSize: 10, letterSpacing: 0.6, textTransform: 'uppercase',
+        color: alpha(neon.muted, 0.8),
+      }}>
+        <Box>Order</Box>
+        <Box>What it does</Box>
+        <Box sx={{ textAlign: 'right' }}>Setting</Box>
+      </Box>
+
       {!admin && (
         <Box sx={{ fontSize: 11.5, color: neon.yellow, pb: 1 }}>
           Only a project admin can change these. Shown because knowing
@@ -359,6 +398,7 @@ export function StandingOrdersControls({ project }: { project: string }) {
           before rather than to whatever the sink left behind. The
           controls below are disabled rather than altered while it
           is on, which is what says so. */}
+      <SectionHeader>Everything at once</SectionHeader>
       <Row label="Kitchen sink"
         help={'Everything below, at its most thorough, and kept that '
           + 'way: full TCP scans, crawling and content discovery, and '
@@ -380,6 +420,7 @@ export function StandingOrdersControls({ project }: { project: string }) {
 
       {sink && <GapReport project={project} />}
 
+      <SectionHeader>Discovery — finding new things to look at</SectionHeader>
       {SWITCHES.map((s) => (
         <Row key={s.field} label={s.label} help={s.help}>
           <FormControlLabel
@@ -395,6 +436,7 @@ export function StandingOrdersControls({ project }: { project: string }) {
         </Row>
       ))}
 
+      <SectionHeader>Scanning — acting on what discovery found</SectionHeader>
       <Row label="nmap new hosts"
         help={'Scans hosts that have never been scanned. Top 100 is '
           + "nmap's own fast list; Full TCP is all 65,535 ports, plus a "
@@ -463,6 +505,7 @@ export function StandingOrdersControls({ project }: { project: string }) {
           label="" />
       </Row>
 
+      <SectionHeader>Proving and attacking — nobody reviews these first</SectionHeader>
       {/* Last, and the only one the kitchen sink does not touch. Every
           other order turns a scanner up; this one has a model write a
           check for a specific finding and then fires it, so what
@@ -503,8 +546,7 @@ export function StandingOrdersControls({ project }: { project: string }) {
         help={'Approves, with nobody looking, what agentic testing would wait '
           + 'for: starting a session on each finished target, and inside it '
           + 'hand-written requests, nuclei runs and fuzzing against that '
-          + 'target. It also covers changing and deleting what is recorded on '
-          + 'that target. Recorded as approved automatically, under your name. '
+          + 'target. Recorded as approved automatically, under your name. '
           + 'It allows nothing more: scope, rules of engagement, deny rules, the '
           + 'Ghost-only rule and budgets still apply, and a host shared with '
           + 'another project still asks a person.'}>
@@ -516,6 +558,22 @@ export function StandingOrdersControls({ project }: { project: string }) {
               slotProps={{ input: { 'data-order': 'agentic_auto_approve' } as object }}
               onChange={(e) => void save('agentic_auto_approve', e.target.checked,
                 `turn agentic auto-approval ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
+      </Row>
+      <Row label="Let sessions edit and delete records"
+        help={'With auto-approve on, lets these sessions change and delete what '
+          + 'Oddjob has recorded about targets, with nobody looking: findings, '
+          + 'services, notes, web pages and credentials. Never users, Ghosts, '
+          + 'scope or settings. Turning auto-approve off turns this off too.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={autoEdit}
+              disabled={!admin || busy || (!autoApprove && !autoEdit)}
+              slotProps={{ input: { 'data-order': 'agentic_auto_edit' } as object }}
+              onChange={(e) => void save('agentic_auto_edit', e.target.checked,
+                `turn editing by agentic sessions ${e.target.checked ? 'on' : 'off'}`)} />
           }
           label="" />
       </Row>
@@ -580,7 +638,7 @@ export function StandingOrdersButton({ project }: { project: string }) {
       </Tooltip>
 
       <Dialog open={open} onClose={() => setOpen(false)}
-        maxWidth="sm" fullWidth>
+        maxWidth="md" fullWidth>
         <DialogTitle sx={{ pb: 0.5 }}>
           <Stack direction="row" sx={{ alignItems: 'center' }}>
             <Stack spacing={0.3} sx={{ flex: 1 }}>

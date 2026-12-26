@@ -255,6 +255,9 @@ class GateContext:
     #: Asked when a call would be held: the user an automatic approval is
     #: recorded against, or None to wait for a person. Never reaches a deny.
     auto: Callable[[], Awaitable[int | None]] | None = None
+    #: The same for the create, edit and delete tools of `app/tooldefs.py`,
+    #: which a project lets its sessions use by a switch of their own.
+    auto_edit: Callable[[], Awaitable[int | None]] | None = None
     #: A call a person has refused stays refused, rather than being asked
     #: again. For runs with nobody reading along.
     sticky_denials: bool = False
@@ -445,8 +448,9 @@ async def decide(tool_name: str, args: dict | None, *,
         elif ctx.turbo and (not policy or await _may_release(
                 s, ctx, ctx.turbo_by_id, min_role)):
             who = "turbo"
-        elif ctx.auto:
-            auto_user = await ctx.auto()
+        elif auto := (ctx.auto_edit if policy and tool_name in tooldefs.BY_NAME
+                      else ctx.auto):
+            auto_user = await auto()
             if auto_user is not None and (not policy or await _may_release(
                     s, ctx, auto_user, min_role)):
                 who = "auto"

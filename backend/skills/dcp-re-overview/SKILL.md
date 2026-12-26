@@ -1,13 +1,15 @@
 ---
-name: "Reverser Skill Catalog"
-description: "Root pointer for the binary reversing lane. Covers triage, Radare2 fallback, string extraction, packer unpacking, virtualized protectors, symbol risk, ROP, Ghidra deep analysis, and firmware extraction."
+name: Reverse engineering skill index
+description: Lists the binary analysis skills and a first workflow for identifying a file. Use first when a compiled target is in scope.
+category: Reverse engineering
+keywords: [radare2, ROP, Ghidra]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Reverser Skill Catalog
+# Reverse engineering skill index
 
 ## Playbooks
 | Skill | Use for |

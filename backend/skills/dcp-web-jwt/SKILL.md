@@ -1,13 +1,15 @@
 ---
-name: "JSON Web Token Attacks"
-description: "JSON Web Token attacks — algorithm confusion (alg=none, HS256↔RS256), kid header injection, JWKS spoofing, weak HMAC secret cracking, signature stripping."
+name: JWT attacks
+description: Tests algorithm confusion, unsigned tokens, key header injection and weak HMAC secrets. Use when an application authenticates with JSON web tokens.
+category: Web
+keywords: ["alg=none", HS256, RS256, kid, JWKS]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# JSON Web Token Attacks
+# JWT attacks
 
 JWTs are signed (`HS256`/`RS256`/`ES256`) or sometimes mis-configured to
 accept `none`. The header carries the alg + optionally `kid`/`jku`/`x5u`

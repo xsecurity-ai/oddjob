@@ -1,13 +1,15 @@
 ---
-name: "ReDoS Hunting Playbook"
-description: "Hunt ReDoS (CWE-1333, Catastrophic Backtracking) — identify regexes with nested quantifiers or overlapping alternation that cause super-linear matching time, trace tainted input paths to regex sinks, demonstrate timing PoC, and validate with response-time delta. Covers PCRE/RE2/V8/Python re engine differences. Triggers on: 'ReDoS', 'regex denial', 'catastrophic backtracking', 'redos', 'regex complexity', 'nested quantifiers', 'regex amplification', 'CWE-1333'."
+name: Regular expression denial of service
+description: Finds regexes that backtrack badly on user input and proves the delay with a bounded timing test (ReDoS). Use when source matches untrusted text.
+category: Source code review
+keywords: [regex denial, catastrophic backtracking, nested quantifiers, regex complexity, CWE-1333, PCRE, RE2, V8]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# ReDoS Hunting Playbook
+# Regular expression denial of service
 
 Regular Expression Denial of Service exploits O(2^n) or O(n^2) matching
 time in backtracking engines. One crafted string can peg a CPU thread for

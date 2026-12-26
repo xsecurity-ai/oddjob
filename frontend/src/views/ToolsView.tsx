@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
 import {
-  Alert, Box, Dialog, DialogContent, DialogTitle, Link, MenuItem, Switch, TextField, Typography,
+  Alert, Box, Dialog, DialogContent, DialogTitle, MenuItem, Switch, TextField, Typography,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
+import { NameCell, WrapCell } from '../components/NameCell'
 import { req } from '../lib/api'
 import type { ColumnDef } from '../lib/columns'
 import { neon } from '../theme'
@@ -71,24 +72,23 @@ export function ToolsView() {
         arguments: args.map((a) => `${a.name}${a.required ? '*' : ''}`).join(', ') }
     }), [list.data, surface, kind, approval])
   const columns = useMemo<ColumnDef[]>(() => [
-    { field: 'name', headerName: 'Tool', flex: 1, minWidth: 220,
-      // A button, so a keyboard reaches what the row click does.
+    { field: 'name', headerName: 'Tool', flex: 1, minWidth: 230,
+      valueGetter: (_v, t) => t.title,
+      filterValue: (t) => [t.title, t.name],
       renderCell: ({ row: t }) => (
-        <Link component="button" underline="hover" onClick={(e) => {
-          e.stopPropagation(); setOpen(t)
-        }} sx={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
-                 whiteSpace: 'nowrap', textAlign: 'left', color: neon.cyan,
-                 font: 'inherit', fontFamily: `'Share Tech Mono', monospace` }}>
-          {t.name}
-        </Link>
+        <NameCell name={t.title} id={t.name} onOpen={() => setOpen(t)} />
       ) },
-    { field: 'description', headerName: 'Description', flex: 3, minWidth: 340 },
+    { field: 'description', headerName: 'What it does', flex: 2, minWidth: 320,
+      valueGetter: (_v, t) => t.summary,
+      // A search still reaches the model's own text, which the dialog shows.
+      filterValue: (t) => [t.summary, t.description],
+      renderCell: ({ value }) => <WrapCell text={value} /> },
     { field: 'offered', headerName: 'Offered to', width: 130 },
     { field: 'kind', headerName: 'Type', width: 90,
       renderCell: ({ row: t }) => (
         <Box component="span" sx={{ color: KIND_COLOR[t.kind as Kind] }}>{t.kind}</Box>
       ) },
-    { field: 'approval', headerName: 'Require Approval', width: 175,
+    { field: 'approval', headerName: 'Require Approval', width: 200,
       renderCell: ({ row: t }) => (!t.writes ? '' : canEdit ? (
         <Switch size="small" checked={t.require_approval} disabled={isPending}
           slotProps={{ input: { 'aria-label': `Require Approval for ${t.name}` } }}
@@ -103,7 +103,7 @@ export function ToolsView() {
     <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0, display: 'flex',
                flexDirection: 'column' }}>
       {failed && <Alert severity="error">{failed.message}</Alert>}
-      <Typography sx={{ fontSize: 12, color: neon.muted, mb: 1 }}>
+      <Typography sx={{ fontSize: 12, color: neon.muted, px: 1.5, py: 1 }}>
         A tool with Require Approval waits for a person under AI, Waiting Approvals.
         Auto-approve on a chat, a project or an API key skips that, deletes and admin changes
         included.
@@ -135,9 +135,19 @@ export function ToolsView() {
           </TextField>
         </>} />
       <Dialog open={!!open} onClose={() => setOpen(null)} fullWidth maxWidth="md">
-        <DialogTitle>{open?.name}</DialogTitle>
+        <DialogTitle>
+          {open?.title}
+          <Typography variant="caption" component="div"
+            sx={{ color: neon.muted, fontFamily: `'Share Tech Mono', monospace` }}>
+            {open?.name}
+          </Typography>
+        </DialogTitle>
         <DialogContent>
-          <Typography sx={{ whiteSpace: 'pre-wrap', mb: 2 }}>{open?.description}</Typography>
+          <Typography sx={{ mb: 2 }}>{open?.summary}</Typography>
+          <Typography variant="subtitle2">Instructions to the model</Typography>
+          <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', mb: 2 }}>
+            {open?.description}
+          </Typography>
           {open?.agent && <Args title="Arguments for the agent" args={open.args} />}
           {open?.mcp.map((m) => (
             <Box key={m.name}>

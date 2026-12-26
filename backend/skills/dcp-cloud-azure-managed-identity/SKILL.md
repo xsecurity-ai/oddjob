@@ -1,13 +1,15 @@
 ---
-name: "Azure Managed Identity Abuse"
-description: "Azure Managed Identity abuse — IMDS at 169.254.169.254 from compromised VM / App Service / Function, token exchange for Graph/ARM/KeyVault, federated workload identity abuse, hybrid AAD Connect MSOL credential extraction."
+name: Azure managed identity abuse
+description: Takes a managed identity token from a VM, App Service or Function and uses it on Azure APIs. Use when you have code execution on Azure compute.
+category: Cloud and containers
+keywords: [IMDS, "169.254.169.254", Graph, ARM, Key Vault, AAD Connect, MSOL, workload identity]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Azure Managed Identity Abuse
+# Azure managed identity abuse
 
 You have RCE in an Azure compute resource (VM, App Service, Function, AKS, Container Apps). Steal the Managed Identity token and pivot.
 

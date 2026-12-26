@@ -7,10 +7,13 @@ provider answered.
 
   Anthropic   input_tokens, output_tokens,
               cache_read_input_tokens, cache_creation_input_tokens
-  OpenAI      prompt_tokens, completion_tokens, total_tokens
-              (cached reads live under a nested
-               prompt_tokens_details, which the loop does not sum, so
-               they read as zero rather than wrong)
+  OpenAI      prompt_tokens, completion_tokens, total_tokens, and
+              cached_tokens, which the loop lifts out of the nested
+              prompt_tokens_details when the server reports it
+
+OpenAI counts cached input INSIDE prompt_tokens and Anthropic counts it
+beside input_tokens. The columns follow Anthropic: `prompt_tokens` is what
+was read fresh, so the parts add up to the total for both.
 
 `usage_breakdown` collapses both onto the column names, and
 `llm_call_from_reply` builds the ORM row the callers add to their own
@@ -63,6 +66,8 @@ def usage_breakdown(usage: dict[str, Any] | None) -> dict[str, int]:
     cache_read = i("cache_read_input_tokens", "cache_read_tokens")
     cache_write = i("cache_creation_input_tokens", "cache_write_tokens")
     total = i("total_tokens")
+    if cached := min(i("cached_tokens"), prompt):
+        prompt, cache_read = prompt - cached, cached
     if not total:
         total = prompt + completion + cache_read + cache_write
     return {

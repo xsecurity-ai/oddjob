@@ -1,13 +1,15 @@
 ---
-name: "Command Injection Playbook"
-description: "Hunt OS command injection (CWE-78) — user input reaching shell, exec, or system calls. Covers argument-array bypasses, path confusion, and template-string injection in modern frameworks."
+name: Command injection (source code)
+description: Traces user input to shell, exec and system calls, including argument and template cases. Use when you have source that runs external programs.
+category: Source code review
+keywords: [CWE-78, RCE]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Command Injection Playbook
+# Command injection (source code)
 
 If SQL injection is the king of web vulns, command injection is the
 king of DevOps vulns. Every image-processing upload, PDF generator,

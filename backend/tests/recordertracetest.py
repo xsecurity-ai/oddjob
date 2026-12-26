@@ -900,7 +900,8 @@ async def main():
         check("running cancellation first waits for the Ghost", cancelled["state"] == "cancelling")
         expiring.cancel_requested_at = datetime.now(UTC) - CANCEL_ACK_GRACE - timedelta(seconds=1)
         await session.commit()
-        await list_project_tasks(limit=100, pr=project, _=user, session=session)
+        await list_project_tasks(Response(), limit=100, pr=project, user=user,
+                                 session=session)
         await check_terminal_attempt("cancellation grace expiry", expired_id, {"cancelled"})
 
         disabled_id = await stage_cleanup_attempt()

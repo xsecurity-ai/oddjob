@@ -117,8 +117,9 @@ SPEC = [
              "SOCKS5 — no TLS, no SNI — and nginx routes 443 by SNI, so "
              "there is nothing for it to match on and the two cannot "
              "share a port without a demuxer nginx does not have. This "
-             "port carries both SOCKS5 and CONNECT-over-TLS: Oddjob "
-             "demuxes them on the first byte, which nginx cannot do."},
+             "port carries SOCKS5 and plain CONNECT, the second for an "
+             "nginx in front that has already removed the TLS. CONNECT "
+             "inside TLS has its own port, below."},
     {"key": "proxy.tls_port", "group": "Site",
      "label": "Proxy TLS port", "type": "number", "default": 8444,
      "help": "A SECOND port, which answers CONNECT inside TLS. Only "
@@ -132,8 +133,8 @@ SPEC = [
     {"key": "proxy.tls_cert", "group": "Site",
      "label": "Proxy TLS certificate", "type": "text", "default": "",
      "help": "Path, inside the container, to a certificate for this "
-             "host. Setting it turns on CONNECT-over-TLS on the same "
-             "port, which is what lets a browser be pointed straight at "
+             "host. Setting it turns on CONNECT-over-TLS on the "
+             "proxy TLS port, which is what lets a browser be pointed straight at "
              "Oddjob instead of through an SSH tunnel: the credential "
              "then travels inside TLS instead of in clear, which is "
              "what SOCKS5 cannot offer. It must be a certificate the "

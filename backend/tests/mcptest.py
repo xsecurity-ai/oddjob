@@ -8,7 +8,7 @@ nothing at all held them together except somebody noticing.
 
 Nobody noticed. Eighteen of the agent's twenty-two tools ended up with no
 MCP equivalent, including every single Ghost tool, which is to say that
-half the product was invisible to an MCP client while the README said it
+half the product was invisible to an MCP client while the documentation said it
 was not.
 
 So the first half of this suite is the alignment check, and it is the
@@ -19,7 +19,7 @@ have come apart in either direction:
   * an agent tool nobody covered and nobody waived
   * an `agent_equivalent` pointing at a tool that has been renamed away
   * an `AGENT_ONLY` waiver for a tool that no longer exists
-  * a README table that no longer lists what the server exposes
+  * a table in docs/mcp.md that no longer lists what the server exposes
 
 **A failure here is the mechanism working.** When the lookup-results tools
 land in the agent, this suite goes red, and that is the handover notice.
@@ -254,7 +254,7 @@ for n in ("list_ghosts", "enroll_ghost", "task_ghost", "enumerate_ghosts",
           "cancel_ghost_task", "cancel_ghost_tasks", "import_ghost_task",
           "kill_ghost",
           "cloud_status", "set_ghost_task_priority", "move_ghost_task",
-          "retry_ghost_tasks", "set_ghost_parallel", "set_ghost_routing",
+          "unpin_ghost_task", "retry_ghost_tasks", "set_ghost_parallel", "set_ghost_routing",
           "set_ghost_kind_limit"):
     check(f"ghost tool present: {n}", n in MANIFEST)
 
@@ -274,7 +274,7 @@ check("revoking is marked destructive: it cuts live connections",
       MANIFEST["revoke_proxy_grant"].destructive)
 _cg = MANIFEST["create_proxy_grant"].description
 # The description is how a model learns to route through it, so the
-# DNS-correct forms have to be in it, not just somewhere in the README.
+# DNS-correct forms have to be in it, not just somewhere in the page.
 check("create_proxy_grant says how to route HTTP through the proxy",
       all(w in _cg for w in ("socks5h", "--socks5-hostname", "httpx")), _cg[:200])
 check("...and that the password is shown once",
@@ -299,7 +299,7 @@ check("scope entries expose include_subdomains",
 check("ghost host identity is surfaced",
       all(k in src for k in ("host_platform", "container", "outbound_ip_source")))
 check("site_health is not field-filtered, so a new version key survives",
-      "_req(\"GET\", \"/api/health/site\")" in src)
+      "_req(\"GET\", \"/api/health/site\", params={\"brief\": True})" in src)
 
 print("\n--- missions, overview and cloud Ghosts are reachable over MCP ---")
 for n in ("list_missions", "get_mission", "stop_mission", "overview",
@@ -337,24 +337,24 @@ for p in ("/api/ghosts/register", "/api/ghosts/heartbeat",
 check("no ghost-protocol task route is wrapped",
       not any(x.endswith(("/result", "/start")) for x in requested), requested)
 
-print("\n--- the README says what the server actually does ---")
-readme = (ROOT / "README.md").read_text()
-sec = readme.split("## Driving it from outside: the MCP server", 1)
-check("README has an MCP section", len(sec) == 2)
+print("\n--- docs/mcp.md says what the server actually does ---")
+doc = (ROOT / "docs/mcp.md").read_text()
+sec = doc.split("## Tools", 1)
+check("docs/mcp.md has a tool table", len(sec) == 2)
 if len(sec) == 2:
     body = sec[1].split("\n## ", 1)[0]
     listed = set(re.findall(r"`([a-z][a-z0-9_]+)`", body))
     missing = sorted(set(MANIFEST) - listed)
-    check("README lists every tool the server exposes", not missing,
+    check("docs/mcp.md lists every tool the server exposes", not missing,
           "missing: " + ", ".join(missing) if missing else f"{len(MANIFEST)} tools")
     # The other direction: a tool deleted from the code must not linger in
     # the table as something a reader will go looking for.
     phantom = sorted(n for n in listed
                      if n not in MANIFEST and n in AGENT and n not in M.AGENT_ONLY)
-    check("README lists no tool that does not exist", not phantom,
+    check("docs/mcp.md lists no tool that does not exist", not phantom,
           "phantom: " + ", ".join(phantom) if phantom else "")
-    check("README names the real API key prefix",
-          "msk_" in body and "ojk_" not in body)
+    check("docs/mcp.md names the real API key prefix",
+          "msk_" in doc and "ojk_" not in doc)
 
 
 # =====================================================================
@@ -1322,7 +1322,17 @@ lst = run(M.ghost_proxy_status("MCPT", aid))["site_listener"]
 check("with the site switch on, the listener reads on (SOCKS, no TLS)",
       lst.get("state") == "on" and lst.get("tls_connect") is False
       and lst.get("port") == 8443, lst)
-call("/api/settings", "PATCH", {"values": {"proxy.enabled": False}}, token=admin)
+# With a certificate the PAC file names the TLS listener, and the status
+# goes on naming the SOCKS one: its commands are socks5h.
+call("/api/settings", "PATCH", {"values": {
+    "proxy.tls_cert": "/certs/proxy.crt", "proxy.tls_key": "/certs/proxy.key"}},
+    token=admin)
+lst = run(M.ghost_proxy_status("MCPT", aid))["site_listener"]
+check("with a certificate the listener reads on, with TLS, on the SOCKS port",
+      lst.get("state") == "on" and lst.get("tls_connect") is True
+      and lst.get("port") == 8443, lst)
+call("/api/settings", "PATCH", {"values": {
+    "proxy.enabled": False, "proxy.tls_cert": "", "proxy.tls_key": ""}}, token=admin)
 
 off = run(M.set_ghost_proxy("MCPT", aid, False))
 check("set_ghost_proxy switches it off again", off.get("proxy_enabled") is False, off)

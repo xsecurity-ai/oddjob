@@ -1,13 +1,14 @@
 ---
-name: "Upgradeable Proxy Playbook"
-description: "Proxy upgrade patterns and their bugs — uninitialized implementation, storage slot collisions, selector clashes, unprotected upgrade auth."
+name: Upgradeable proxy flaws
+description: Checks proxies for open initializers, storage collisions, selector clashes and weak upgrade control. Use when a contract uses a proxy or diamond.
+category: Smart contracts
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Upgradeable Proxy Playbook
+# Upgradeable proxy flaws
 
 Proxies separate storage (proxy) from logic (implementation). The
 proxy `delegatecall`s into the implementation, executing logic in the

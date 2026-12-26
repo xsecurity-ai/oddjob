@@ -33,6 +33,7 @@ drift.
 from __future__ import annotations
 
 import contextvars
+import json
 from datetime import UTC, datetime
 
 from sqlalchemy import (
@@ -51,6 +52,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    event,
     false,
     text,
     true,
@@ -394,6 +396,10 @@ class Project(Base, TimestampMixin):
     #: widens nothing: scope, the rules of engagement, deny rules and
     #: budgets apply as before. A separate decision from the one above.
     agentic_auto_approve: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    #: Let those sessions also edit and delete what is recorded about targets,
+    #: approved the same way. Its own decision, and off once the one above is.
+    agentic_auto_edit: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
     #: Who switched each on. Sessions act with the first one's rights, and
     #: an automatic approval is recorded against the second.
@@ -2246,7 +2252,7 @@ class WebAddress(Base, TimestampMixin):
     #:
     #: server_default again: a Python-side default emits `ADD COLUMN ...
     #: NOT NULL` with no DDL default, which no database accepts against a
-    #: populated table. Second time this has bitten; it is in the README.
+    #: populated table. Second time this has bitten; it is in CLAUDE.md.
     truncated: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="0", default=False)
     #: When the asset scanners last read this response body. NULL
@@ -2884,6 +2890,8 @@ class LlmCall(Base, TimestampMixin):
         # The session FK is deleted through when a thread is removed, and
         # the per-session call-log reads on it.
         Index("ix_llm_calls_session", "session_id"),
+        # The health page totals the last day across every project.
+        Index("ix_llm_calls_created", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -5676,6 +5684,36 @@ class AgentMission(Base, TimestampMixin):
     #: A turn started and has not been stored. Found set, it was cut short.
     in_turn: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="0", default=False)
+    #: When a session was given a place to run. It opens before that.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The newest thing that went wrong, kept after it stops being the reason.
+    last_error: Mapped[str | None] = mapped_column(Text)
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The session this one tries again, when that one ended before it had
+    #: done much. A session with this set is not tried again itself.
+    retry_of_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True)
+    #: JSON [{at, status, reason}]: every state it has been in, so that a gap
+    #: can be explained afterwards. Written by `_journal` below, whoever
+    #: changes the row.
+    journal: Mapped[str | None] = mapped_column(Text)
+
+
+#: Kept per mission: how it began, and how it is going.
+JOURNAL_FIRST, JOURNAL_LAST = 20, 100
+
+
+@event.listens_for(AgentMission, "before_insert")
+@event.listens_for(AgentMission, "before_update")
+def _journal(_mapper, _connection, m: AgentMission) -> None:
+    rows = json.loads(m.journal or "[]")
+    now = {"status": m.status or "running", "reason": m.reason}
+    if rows and {k: rows[-1][k] for k in now} == now:
+        return
+    rows.append({"at": datetime.now(UTC).isoformat(timespec="seconds"), **now})
+    if len(rows) > JOURNAL_FIRST + JOURNAL_LAST:
+        del rows[JOURNAL_FIRST]
+    m.journal = json.dumps(rows)
 
 
 class AgentTask(Base, TimestampMixin):
@@ -5691,7 +5729,16 @@ class AgentTask(Base, TimestampMixin):
     same queue cannot both take the same task.
     """
     __tablename__ = "agent_tasks"
-    __table_args__ = (Index("ix_agent_tasks_agent_status", "agent_id", "status"),)
+    __table_args__ = (
+        Index("ix_agent_tasks_agent_status", "agent_id", "status"),
+        # The engagement's task list: keyset pages, and date windows.
+        Index("ix_agent_tasks_project_id_id", "project_id", "id"),
+        Index("ix_agent_tasks_project_created", "project_id", "created_at"),
+        Index("ix_agent_tasks_project_started", "project_id", "started_at"),
+        Index("ix_agent_tasks_project_finished", "project_id", "finished_at"),
+        # "What finished in the last hour", asked by every health poll.
+        Index("ix_agent_tasks_finished", "finished_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     #: Null while the task is waiting for the project's routing policy

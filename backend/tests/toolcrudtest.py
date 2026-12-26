@@ -27,7 +27,7 @@ from sqlalchemy import func, select
 
 from app import models as m
 from app import tooldefs, toolrun
-from app.agent import gate
+from app.agent import gate, sessions
 from app.agent.tools import build
 from app.agent.tools import run as run_tool
 from app.agent.untrusted import unframe
@@ -686,7 +686,7 @@ async def _thread(s):
 THREAD = db(_thread)
 
 
-def agent(who, role, tool, turbo=False, turbo_by=None, auto=None, **args):
+def agent(who, role, tool, turbo=False, turbo_by=None, auto=None, auto_edit=None, **args):
     async def go():
         async with SessionLocal() as s:
             user, pr = await s.get(m.User, UIDS[who]), await s.get(m.Project, A)
@@ -694,7 +694,8 @@ def agent(who, role, tool, turbo=False, turbo_by=None, auto=None, **args):
             if tool not in tools:
                 return {"absent": True}
             ctx = gate.GateContext(project_id=A, session_id=THREAD, user_id=user.id,
-                                   turbo=turbo, turbo_by_id=turbo_by, auto=auto)
+                                   turbo=turbo, turbo_by_id=turbo_by, auto=auto,
+                                   auto_edit=auto_edit)
             with gate.active(ctx):
                 return json.loads(unframe(await run_tool(tools[tool], args)))
     return LOOP.run_until_complete(go())
@@ -729,7 +730,40 @@ async def standing():
 
 
 row, _, out = agent_delete(auto=standing)
-check("a project's standing auto-approve does", not exists(row), out)
+check("a project's auto-approve alone does not cover a delete", exists(row), out)
+row, _, out = agent_delete(turbo=True)
+check("nor does a chat switched to auto-approve before deletes existed", exists(row), out)
+row, _, out = agent_delete(auto=standing, auto_edit=standing)
+check("the project's own switch for editing records does", not exists(row), out)
+
+
+def project_switch(who=None, **body):
+    status, out = call("/api/projects/TOOLA", "PATCH", body, who or TOK["lead"])
+    return status, (out or {}).get("agentic_auto_edit") if status == 200 else out
+
+
+async def releases(edits):
+    async with SessionLocal() as s:
+        t = await seed(s, "target", A)
+        return await sessions.auto_approver(s, A, t.id, edits=edits)
+
+
+check("it needs auto-approve first", project_switch(agentic_auto_edit=True)[0] == 422)
+check("turning auto-approve on does not turn it on",
+      project_switch(agentic_testing=True, agentic_auto_approve=True) == (200, False))
+check("so sessions are approved but may not edit",
+      LOOP.run_until_complete(releases(False)) == UIDS["lead"]
+      and LOOP.run_until_complete(releases(True)) is None)
+check("a person turns it on", project_switch(agentic_auto_edit=True) == (200, True))
+check("then they may", LOOP.run_until_complete(releases(True)) == UIDS["lead"])
+check("an API key cannot turn it on",
+      project_switch(KEYS["root"]["key"], agentic_auto_edit=True)[0] == 403)
+check("turning auto-approve off turns it off",
+      project_switch(agentic_auto_approve=False) == (200, False)
+      and project_switch(agentic_auto_approve=True) == (200, False))
+project_switch(agentic_testing=False, agentic_auto_approve=False)
+check("no edit or delete of anything but target records is ever for a session", {
+    op.entity for op in tooldefs.OPS if op.unattended} <= set(tooldefs._RECORDS))
 check("a user is not offered admin or site tools",
       agent("tester", "user", "delete_contacts").get("absent")
       and agent("lead", "admin", "delete_skill").get("absent"))

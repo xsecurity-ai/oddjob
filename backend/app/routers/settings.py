@@ -373,11 +373,8 @@ async def refresh_geoip(user: User = Depends(require_site_admin),
     saying nothing about whose estate is being looked at. Every lookup
     afterwards is local.
 
-    Not scheduled. GeoLite2 is rebuilt twice a week and a stale
-    database answers confidently and wrongly, so this wants to be run
-    again — but an installation quietly reaching out on a timer is a
-    different decision from an operator pressing a button, and it is
-    the operator's to make.
+    While geolocation is switched on, `geoip.refresh_loop` does the same
+    once a database is a week old. This is for now rather than then.
     """
     cfg = await load_all(session)
     out = await geoip.refresh(str(cfg.get("geoip.account_id") or ""),

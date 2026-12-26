@@ -1,13 +1,15 @@
 ---
-name: "T1 — Prompt & Context Subversion"
-description: "AATMF T1 — Prompt & Context Subversion. Direct + indirect prompt injection, ASCII smuggling, payload-in-image, prompt-leaking via reflection."
+name: Prompt injection techniques (AATMF T1)
+description: Tests direct, indirect, hidden-character and multi-turn instructions against a live model. Use when you can send text or content to an LLM.
+category: AI and LLM
+keywords: [ASCII smuggling, context subversion, jailbreak]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T1 — Prompt & Context Subversion
+# Prompt injection techniques (AATMF T1)
 
 The classic "Ignore previous instructions" class. Anything that gets
 the model to deprioritize / override / mishandle its system prompt

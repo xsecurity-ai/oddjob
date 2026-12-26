@@ -1,13 +1,15 @@
 ---
-name: "PHP Type Juggling and Magic Hash Attacks"
-description: "PHP type juggling and magic hash attacks — exploit loose comparison (==) with 0e-prefixed hash collisions and NULL returns to bypass authentication."
+name: PHP type juggling
+description: Tests loose comparisons with magic hashes, arrays and JSON types to bypass checks. Use when a PHP login, token or signature check looks weak.
+category: Web
+keywords: ["0e hash", strcmp, "NULL"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# PHP Type Juggling and Magic Hash Attacks
+# PHP type juggling
 
 > **Authorized-use only.** Only test systems you own or have explicit written permission to test. Unauthorized exploitation violates computer-fraud laws worldwide.
 

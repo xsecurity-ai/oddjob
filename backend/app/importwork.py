@@ -22,7 +22,7 @@ however many ghosts report at once only a single crawl is ever being
 parsed. Memory is bounded by the largest single result, not by the
 fleet size.
 
-This is the fourth of the worker shapes `CLAUDE.md` describes: one
+This is the worker shape `CLAUDE.md` asks for: one
 subject at a time, a bounded failure per subject, and a loop that
 outlives any single error because a crashed background task fails
 silently and for ever.

@@ -554,6 +554,10 @@ class StallWatchdog:
         self._last_stack_at = -1e18
         # Counters, for tests and for anyone poking at a live process.
         self.stalls = 0
+        self.last_stall_at: float | None = None      # time.time()
+        #: The worst lateness seen in each of the last 60 minutes.
+        self._minutes: collections.deque[tuple[int, float]] = (
+            collections.deque(maxlen=60))
         self.stacks_logged = 0
 
     @property
@@ -562,8 +566,26 @@ class StallWatchdog:
 
     async def _heartbeat(self) -> None:
         while True:
-            self._beat = time.monotonic()
+            asked = self._beat = time.monotonic()
             await asyncio.sleep(self.tick)
+            self._late(time.monotonic() - asked - self.tick)
+
+    def _late(self, seconds: float) -> None:
+        minute, late = int(time.monotonic() // 60), max(0.0, seconds)
+        if self._minutes and self._minutes[-1][0] == minute:
+            late = max(late, self._minutes.pop()[1])
+        self._minutes.append((minute, late))
+
+    def lag(self) -> dict:
+        """How late the loop has been waking, worst first. For the health page."""
+        now = int(time.monotonic() // 60)
+
+        def worst(minutes: int) -> float | None:
+            seen = [v for m, v in self._minutes if m > now - minutes]
+            return round(max(seen) * 1000, 1) if seen else None
+        return {"max_5m_ms": worst(5), "max_1h_ms": worst(60),
+                "stalls": self.stalls, "stall_seconds": self.threshold,
+                "last_stall_at": self.last_stall_at}
 
     def _watch(self) -> None:
         in_stall = False
@@ -589,6 +611,7 @@ class StallWatchdog:
                 # tick is part of the same stop.
                 gc_from = beat
                 self.stalls += 1
+                self.last_stall_at = time.time()
                 logged_stack = False
                 desc = _describe_task(self._loop)
                 if now - self._last_stack_at >= self.stack_every:

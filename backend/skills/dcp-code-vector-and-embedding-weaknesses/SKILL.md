@@ -1,13 +1,15 @@
 ---
-name: "LLM Vector and Embedding Weaknesses (LLM08:2025)"
-description: "Hunt vector / embedding weaknesses (OWASP LLM08:2025) — adversarial inputs against the RAG / similarity layer that cause cross-tenant leak, embedding-inversion privacy loss, semantic confusion, and retriever-driven prompt injection."
+name: LLM vector store flaws (OWASP LLM08)
+description: Tests the retrieval layer for cross-tenant results, planted content and embedding inversion. Use when an app searches embeddings or uses RAG.
+category: AI and LLM
+keywords: ["LLM08:2025"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LLM Vector and Embedding Weaknesses (LLM08:2025)
+# LLM vector store flaws (OWASP LLM08)
 
 The vector store is the silent half of an LLM application. Most teams
 focus security on the chat surface and treat the embedding index as a

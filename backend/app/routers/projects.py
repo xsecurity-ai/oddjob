@@ -1249,7 +1249,7 @@ async def delete_contact(project: str, contact_id: int,
 _STANDING_ORDER_FIELDS = (
     "auto_amass", "auto_resolve_ips", "auto_reverse_dns", "auto_vhost",
     "auto_httpx", "kitchen_sink", "auto_nmap", "auto_web", "auto_nuclei",
-    "agentic_testing", "agentic_auto_approve")
+    "agentic_testing", "agentic_auto_approve", "agentic_auto_edit")
 
 
 def _order_on(field: str, value: object) -> bool:
@@ -1285,7 +1285,13 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
     # Standing-order states before this edit, so a real off->on flip can
     # be told from a form that merely re-saved an already-on policy.
     # Captured before the setattr loop overwrites them.
-    if data.get("agentic_auto_approve"):
+    if data.get("agentic_auto_approve") is False:
+        # Switching approval back on later must not bring this back with it.
+        data["agentic_auto_edit"] = False
+    if data.get("agentic_auto_edit") and not (
+            data.get("agentic_auto_approve") or pr.agentic_auto_approve):
+        raise HTTPException(422, "turn on auto-approve for agentic testing first")
+    if data.get("agentic_auto_approve") or data.get("agentic_auto_edit"):
         # It releases a model's calls without asking, so no model sets it.
         await require_person(request, user)
     orders_before = {f: _order_on(f, getattr(pr, f, None))
@@ -1322,7 +1328,7 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
         # and an authorisation is changed by saying which way.
         if k in ("validate_secrets", "nmap_aggressive",
                  "autonomy_fire_probes", "auto_version_confirm",
-                 "agentic_testing", "agentic_auto_approve") and v is None:
+                 "agentic_testing", "agentic_auto_approve", "agentic_auto_edit") and v is None:
             continue
         setattr(pr, k, v)
     # Who switched each agentic standing order on: sessions act with those
@@ -1341,6 +1347,13 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
                     detail=f"{label} switched {'on' if on else 'off'}")
             elif on:
                 setattr(pr, by, user.id)   # re-affirmed by somebody current
+    if data.get("agentic_auto_edit"):
+        pr.agentic_auto_by_id = user.id      # what it releases is theirs now
+    if "agentic_auto_edit" in data and pr.agentic_auto_edit != orders_before["agentic_auto_edit"]:
+        await audit.record(
+            session, "ui", "project.agentic_auto_edit", user=user, project_code=pr.code,
+            detail="agentic sessions editing and deleting records switched "
+                   + ("on" if pr.agentic_auto_edit else "off"))
     if data.get("agentic_testing") is False:
         from ..agent import sessions
         await sessions.stop_project(

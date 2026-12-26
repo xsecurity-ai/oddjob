@@ -1,6 +1,8 @@
 ---
-name: "Static scanning of exposed source"
-description: "When source, manifests or build artifacts are exposed, scan them for flaws, vulnerable dependencies and secrets."
+name: Exposed source code scanning
+description: Scans exposed repositories, source maps or build files for flaws, old dependencies and secrets. Use when a target leaks its source.
+category: Source code review
+keywords: [SAST, static analysis]
 triggers:
   - fingerprint:git
   - fingerprint:sourcemap
@@ -9,7 +11,7 @@ roe_tier: recon
 version: "1.0.0"
 ---
 
-# Static scanning of exposed source
+# Exposed source code scanning
 
 ## When to use
 A repository folder, source map, archive or lock file is reachable.

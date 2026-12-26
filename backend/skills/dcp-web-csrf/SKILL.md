@@ -1,13 +1,15 @@
 ---
-name: "CSRF Playbook"
-description: "Cross-Site Request Forgery — missing/invalid tokens, method override, JSON CSRF, SameSite gaps, double-submit flaws, login/logout CSRF, and CSRF-via-XSS chains to account takeover."
+name: Cross-site request forgery
+description: Tests token, method, content type and SameSite gaps on state-changing requests (CSRF). Use when an application relies on cookies for sessions.
+category: Web
+keywords: [double submit, JSON CSRF]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# CSRF Playbook
+# Cross-site request forgery
 
 Any state-changing endpoint (POST/PUT/DELETE, or GET with side effects) that
 trusts ambient cookies and lacks a per-request unguessable token is forgeable.

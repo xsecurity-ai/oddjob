@@ -158,6 +158,8 @@ SUITES = [
     # No server and no database: the skill loader/validator and the shipped
     # skill tree (usage guides + technique skills), a pure parser over text.
     "tests/skillstest.py",
+    # No server: the naming rule for every shipped skill and every tool.
+    "tests/labelstest.py",
     # No server and no database: the skill index + fingerprint ranking, pure.
     "tests/skillindextest.py",
     # No server and no database: proof-method selection, pure.
@@ -183,6 +185,7 @@ SUITES = [
     "tests/webtest.py",
     "tests/sockstest.py",
     "tests/reporttest.py",
+    "tests/reportbulktest.py",
     "tests/reportpackdeletetest.py",
     "tests/skillsapitest.py",
     "tests/facttest.py",
@@ -195,6 +198,8 @@ SUITES = [
     # per-project verbosity) and the pure verbosity-filter matrix.
     "tests/slackcmdtest.py",
     "tests/agenttest.py",
+    # Server + DB: task paging past 5,000 rows, date windows and counts.
+    "tests/taskpagingtest.py",
     # Server + DB: the Ghost egress-IP interval log, driven both through
     # record_rotation directly and through the real register path.
     "tests/ghostiptest.py",
@@ -215,6 +220,9 @@ SUITES = [
     # Server + DB: agentic testing sessions, the approvals queue and the
     # Ghost slot held for AI work; workers off, model faked in-process.
     "tests/agenticsessiontest.py",
+    # Server + DB: what a session's turns cost, its budgets, retries, queue
+    # and off/on; the provider is faked below the HTTP client.
+    "tests/sessionbudgettest.py",
     # feat-10: the scope-aware egress guard -- destinations() as a pure
     # function, and the ruling driven in-process against a real project's
     # scope and through the tool chokepoint (in/out/fail-closed/warn).
@@ -358,6 +366,8 @@ SUITE_ENV = {
     "tests/missionstest.py": {"ODDJOB_MISSION_WORKER": "0"},
     "tests/agenticsessiontest.py": {"ODDJOB_MISSION_WORKER": "0",
                                     "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/sessionbudgettest.py": {"ODDJOB_MISSION_WORKER": "0",
+                                   "ODDJOB_STANDING_ORDERS": "0"},
     # A 1 MiB result limit, so the suite can send results over it without
     # pushing hundreds of MB through the test server (#470).
     "tests/ingestmemtest.py": {"ODDJOB_MAX_RESULT_BYTES": str(1024 * 1024)},
@@ -524,6 +534,12 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # race its assertions about their state. secretautoverifytest
            # drives the worker's `project_tick` by hand instead.
            "ODDJOB_SECRET_AUTOVERIFY": "0",
+           # Three loops a suite drives by hand rather than races: settling
+           # abandoned tasks, downloading MaxMind databases, and asking model
+           # servers whether they answer. test_health_refresh.py covers them.
+           "ODDJOB_FLEET_SWEEP": "0",
+           "ODDJOB_GEOIP_REFRESH": "0",
+           "ODDJOB_AI_CHECK": "0",
            # Per-suite, and NOT the default /var/lib/oddjob/geoip: a
            # suite that places a database file here must not be able to
            # write into a real installation's, and the server under

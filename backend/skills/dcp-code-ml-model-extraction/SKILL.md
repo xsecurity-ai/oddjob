@@ -1,13 +1,15 @@
 ---
-name: "ML Model Extraction and Membership Inference"
-description: "Extract a functional clone of a black-box ML model via prediction API queries, and infer whether specific records were in the training set (membership inference)."
+name: ML model extraction and membership inference
+description: Tests whether queries to a prediction API can clone the model or reveal its training records. Use when an ML prediction API is in scope.
+category: AI and LLM
+keywords: [model stealing, training data]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# ML Model Extraction and Membership Inference
+# ML model extraction and membership inference
 
 Two closely related attacks against deployed ML prediction APIs:
 

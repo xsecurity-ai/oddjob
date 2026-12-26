@@ -1,13 +1,15 @@
 ---
-name: "Lookalike Domain"
-description: "Register and provision a lookalike / Punycode phishing domain with DNS and TLS so GoPhish and evilginx2 lures resolve and pass modern mail + browser checks."
+name: Lookalike phishing domain setup
+description: Chooses and configures a similar-looking domain with DNS, mail authentication and TLS. Use when an authorized phishing campaign needs a domain.
+category: Social engineering
+keywords: [Punycode, GoPhish, evilginx2, homograph]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Lookalike Domain
+# Lookalike phishing domain setup
 
 The lure link's domain must look plausible and pass SPF/DKIM/DMARC or
 modern inboxes drop the mail and browsers flag the page. This skill

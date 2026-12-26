@@ -1,6 +1,7 @@
 ---
-name: "Ghidra analysis"
-description: "Use Ghidra headless or interactively to find and read the functions that handle untrusted input."
+name: Ghidra code analysis
+description: Guides an operator through finding and reading the functions that handle untrusted input. Use when a binary review needs decompiled code.
+category: Reverse engineering
 triggers:
   - fingerprint:elf
   - fingerprint:pe
@@ -10,7 +11,7 @@ roe_tier: recon
 version: "1.0.0"
 ---
 
-# Ghidra analysis
+# Ghidra code analysis
 
 ## When to use
 A binary review needs decompiled code. Oddjob does not run Ghidra; an operator does and records results.

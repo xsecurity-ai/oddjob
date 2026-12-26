@@ -1,13 +1,15 @@
 ---
-name: "Web API Enumeration & Parameter Discovery"
-description: "REST API discovery, GraphQL detection, parameter fuzzing."
+name: Web API and parameter enumeration
+description: Finds REST routes, GraphQL endpoints and hidden parameters by probing and fuzzing. Use after the main site paths are mapped.
+category: Reconnaissance
+keywords: [API discovery]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Web API Enumeration & Parameter Discovery
+# Web API and parameter enumeration
 
 Surface REST/GraphQL endpoints and the parameter surface of known endpoints. This sub-skill covers everything between "the directory tree is mapped" and "I know what to fuzz".
 

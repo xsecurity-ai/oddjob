@@ -1,13 +1,15 @@
 ---
-name: "ROS2 / DDS Attack Playbook"
-description: "ROS2/DDS network attack: unauthenticated topic enumeration, message injection, and telemetry interception against robotic platforms and autonomous systems."
+name: ROS 2 and DDS testing
+description: "Lists ROS 2 topics and reads telemetry over unauthenticated DDS, and covers message injection. Use when robots are in scope; injection can cause harm."
+category: IoT and hardware
+keywords: [ROS2, DDS]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# ROS2 / DDS Attack Playbook
+# ROS 2 and DDS testing
 
 > Authorized use only. ROS2 engagement requires explicit RoE scoping the robot
 > platform as in-scope. Message injection on a live robot can cause physical harm.

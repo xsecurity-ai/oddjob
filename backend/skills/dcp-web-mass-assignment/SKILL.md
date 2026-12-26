@@ -1,13 +1,15 @@
 ---
-name: "Mass Assignment + ORM Leak"
-description: "Mass assignment + ORM leak — inject extra fields into create/update requests, escalate to admin, leak protected fields via response."
+name: Mass assignment
+description: Adds fields such as role or owner to requests and checks responses for protected fields. Use when an API binds JSON directly to a model.
+category: Web
+keywords: [ORM leak, "is_admin"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Mass Assignment + ORM Leak
+# Mass assignment
 
 API endpoints that bind request JSON straight to model `update()` /
 `create()` without an allowlist can be coerced into setting admin
