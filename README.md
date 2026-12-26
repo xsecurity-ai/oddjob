@@ -103,7 +103,8 @@ Oddjob holds findings, credentials and captured traffic, including session
 cookies. It binds to loopback by default and has no login rate limit of its own,
 so do not publish it without a reverse proxy or a VPN in front. Read
 [SECURITY.md](SECURITY.md) before you deploy it. To report a vulnerability,
-email **security@xsecurity.dev** instead of opening an issue.
+[use GitHub's private form](https://github.com/xsecurity-ai/oddjob/security/advisories/new)
+instead of opening an issue.
 
 ## License
 
