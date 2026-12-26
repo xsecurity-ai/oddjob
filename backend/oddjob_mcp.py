@@ -1007,13 +1007,13 @@ MCP_ONLY: dict[str, str] = {
         "because an MCP caller drives the loop itself and needs one cheap "
         "call that says 'not yet' or returns the trimmed response.",
     "cloud_status":
-        "Whether this engagement can launch Ghosts on AWS, and on which "
+        "Whether this engagement can launch Ghosts in a cloud, and on which "
         "account. Only useful to a caller that deploys infrastructure; "
         "the in-product assistant tasks the Ghosts that exist and "
         "provisions nothing, so it would be a question whose answer it "
         "can never act on.",
     "set_cloud_ghost_memory_limit":
-        "Project AWS account settings belong to infrastructure operators. "
+        "Project cloud account settings belong to infrastructure operators. "
         "The in-product assistant does not configure cloud launches.",
     **dict.fromkeys(("ghost_proxy_status", "set_ghost_proxy",
                      "create_proxy_grant", "revoke_proxy_grant"),
@@ -2858,9 +2858,11 @@ async def ghost_routing(project: str) -> Any:
 
 
 @tool()
-async def cloud_status(project: str) -> Any:
+async def cloud_status(project: str, provider: str | None = None) -> Any:
     """Whether Ghosts can be provisioned in the cloud for this engagement,
-    and on what. `configured` false means no AWS account is set for the
+    and on what. `provider` is aws, digitalocean, gcp or azure; omitted, the
+    first configured one (AWS first), and `providers` lists them all.
+    `configured` false means no account is set for the
     project or the site. Otherwise `scope` says which one is used
     ("project" overrides "site"), with its region, instance type, the URL
     the Ghosts would dial (`effective_server_url`), whether they skip TLS
@@ -2869,20 +2871,26 @@ async def cloud_status(project: str) -> Any:
     is the Go soft memory limit for new launches (null: automatic).
     Never any credential.
     """
-    return await _req("GET", "/api/ghosts/cloud/effective",
-                      params={"project": project})
+    params = {"project": project}
+    if provider:
+        params["provider"] = provider
+    return await _req("GET", "/api/ghosts/cloud/effective", params=params)
 
 
 @tool(writes=True)
-async def set_cloud_ghost_memory_limit(project: str, memory_limit_mib: int | None) -> Any:
-    """Set the Go soft memory limit for future AWS Ghost launches.
+async def set_cloud_ghost_memory_limit(project: str, memory_limit_mib: int | None,
+                                       provider: str | None = None) -> Any:
+    """Set the Go soft memory limit for future cloud Ghost launches.
 
-    Requires project admin and a project AWS account. Pass null to restore
+    Requires project admin and a project cloud account (`provider`: aws,
+    digitalocean, gcp or azure; omitted, the first the project has). Pass null to restore
     automatic sizing, or a whole number from 128 to 1,048,576 MiB. The site
-    AWS account and already-running Ghosts are unaffected.
+    account and already-running Ghosts are unaffected.
     """
-    return await _req("PUT", "/api/ghosts/cloud/memory-limit",
-                      params={"project": project},
+    params = {"project": project}
+    if provider:
+        params["provider"] = provider
+    return await _req("PUT", "/api/ghosts/cloud/memory-limit", params=params,
                       json={"ghost_memory_limit_mib": memory_limit_mib})
 
 

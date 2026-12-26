@@ -481,6 +481,15 @@ async def lifespan(app: FastAPI):
                                     s, [a.id for a in due])
                                 due = [a for a in due if a.id not in held]
                             for a in due:
+                                # The other clouds take far longer per cycle
+                                # than EC2. Start no more once half the
+                                # block's budget is spent: a cycle cancelled
+                                # by the timeout is left "cycling". The rest
+                                # are still due next minute.
+                                if (acct.provider != "aws"
+                                        and (datetime.now(UTC) - now).total_seconds()
+                                        > CLOUD_ROTATE_TIMEOUT / 2):
+                                    break
                                 try:
                                     ip = await cloudaws.cycle_ip(s, a, acct)
                                     pr = await s.get(Project, a.project_id)
@@ -496,7 +505,7 @@ async def lifespan(app: FastAPI):
                         # the next.
                         sweep_ids = [
                             a.id for a in accts
-                            if a.access_key_id and a.secret_key_sealed
+                            if cloudaws.has_credentials(a)
                             and now - last_sweep.get(a.id, datetime.min.replace(
                                 tzinfo=UTC)) >= cloudaws.SWEEP_EVERY]
                         return now, sweep_ids

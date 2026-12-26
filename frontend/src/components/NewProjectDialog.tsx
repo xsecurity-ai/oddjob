@@ -16,6 +16,8 @@ import { makeScopePills } from './scopePills'
 import {
   CloudAccountFields, blankCloudDraft, draftProblem, draftToBody, type CloudDraft,
 } from './CloudAccountPanel'
+import { PROVIDERS, PROVIDER_FORMS } from '../lib/cloudProviders'
+import type { CloudProvider } from '../lib/api'
 
 /**
  * New engagement. Any signed-in user may create one and becomes its admin.
@@ -123,7 +125,7 @@ export function NewProjectDialog({ onClose, onCreated }: {
   const [cloud, setCloud] = useState<CloudDraft>(blankCloudDraft)
   // Only an entered access key means "set an account up" — the other
   // fields carry defaults and would otherwise always look filled in.
-  const wantCloud = !!cloud.access_key_id.trim()
+  const wantCloud = !!(cloud.access_key_id.trim() || cloud.secret_key.trim())
   const cloudProblem = wantCloud ? draftProblem(cloud) : null
   const [err, setErr] = useState<string | null>(null)
   const [warn, setWarn] = useState<string[] | null>(null)
@@ -198,11 +200,11 @@ export function NewProjectDialog({ onClose, onCreated }: {
       const problems: string[] = []
       if (wantCloud) {
         try {
-          await api.setCloudAccount(r.project.code, draftToBody(cloud))
+          await api.setCloudAccount(r.project.code, cloud.provider, draftToBody(cloud))
         } catch (ce) {
-          problems.push('The AWS account was not saved: '
+          problems.push('The cloud account was not saved: '
             + (ce instanceof Error ? ce.message : String(ce))
-            + ' — set it from Ghosts → AWS account.')
+            + ' — set it from Ghosts → cloud account.')
         }
       }
       await qc.invalidateQueries()
@@ -409,15 +411,21 @@ export function NewProjectDialog({ onClose, onCreated }: {
               sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 10,
                     letterSpacing: '0.16em', color: neon.cyan, px: 0,
                     textShadow: glow(neon.cyan, 0.45) }}>
-              AWS account (overrides site)
+              Cloud account (overrides site)
             </Button>
             <Typography sx={{ fontSize: 10.5, color: alpha(neon.muted, 0.85) }}>
-              Optional. Without one, ghosts deployed with AWS use the site
-              account (Site Config → AWS account). Saved only if an access key
+              Optional. Without one, ghosts deployed to a cloud use the site
+              account (Site Config → cloud account). Saved only if a credential
               is entered; the secret is write-only.
             </Typography>
           </Box>
           <Collapse in={cloudOpen} unmountOnExit>
+            <TextField select size="small" label="Cloud provider" value={cloud.provider}
+              sx={{ minWidth: 260, mb: 1.5, mt: 1 }} disabled={busy}
+              onChange={(e) => setCloud(blankCloudDraft(e.target.value as CloudProvider))}>
+              {PROVIDERS.map((p) => (
+                <MenuItem key={p} value={p}>{PROVIDER_FORMS[p].name}</MenuItem>))}
+            </TextField>
             <CloudAccountFields value={cloud} onChange={setCloud} disabled={busy} />
           </Collapse>
           {cloudProblem && (

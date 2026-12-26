@@ -5010,12 +5010,15 @@ class Agent(Base, TimestampMixin):
     #: runs in. The region is kept beside the id because every API call that
     #: acts on the instance needs it and the account's default region may
     #: have moved on since this one was launched.
-    cloud_instance_id: Mapped[str | None] = mapped_column(String(32))
+    cloud_instance_id: Mapped[str | None] = mapped_column(String(128))
     cloud_region: Mapped[str | None] = mapped_column(String(32))
+    #: Which cloud it is in (aws, digitalocean, gcp, azure), kept on the row
+    #: so it can be said after the account is gone. NULL reads as aws.
+    cloud_provider: Mapped[str | None] = mapped_column(String(16))
     #: The allocation id of the Elastic IP currently associated, so cycling
     #: can release the old address after binding the new one. NULL once no
     #: EIP is attached — a Ghost on its instance's ephemeral public IP.
-    cloud_eip_alloc_id: Mapped[str | None] = mapped_column(String(32))
+    cloud_eip_alloc_id: Mapped[str | None] = mapped_column(String(128))
     #: Elastic IP allocations of this Ghost's that EC2 would not release
     #: (comma-separated) -- after a terminate or an IP cycle, through every
     #: retry. Each is billed until it goes, so it is written down rather
@@ -5110,8 +5113,10 @@ class CloudAccount(Base, TimestampMixin):
     A Ghost records the row it was actually launched from
     (`Agent.cloud_account_id`), so cycling and terminating it keep using
     those credentials even after the project's effective account changes.
-    Only AWS today; `provider` exists so a second one does not need a new
-    table.
+    `provider` is aws, digitalocean, gcp or azure (see `fleets`), at most one
+    row per provider per scope. The secret column holds that provider's one
+    secret: an AWS secret key, a DigitalOcean token, a GCP service account
+    key file or an Azure client secret.
 
     The access key id is an identifier and is stored as given. The secret
     access key is sealed with `cloudcrypto` under the server's master
@@ -5121,7 +5126,9 @@ class CloudAccount(Base, TimestampMixin):
     """
     __tablename__ = "cloud_accounts"
     __table_args__ = (
-        UniqueConstraint("project_id", name="uq_cloud_account_project"),
+        # One account per provider per project.
+        UniqueConstraint("project_id", "provider",
+                         name="uq_cloud_account_project_provider"),
         # One site account (project_id NULL) per provider. The constraint
         # above cannot say it: Postgres treats NULLs as distinct.
         Index("uq_cloud_account_site", "provider", unique=True,
@@ -5142,24 +5149,28 @@ class CloudAccount(Base, TimestampMixin):
     #: under the current server secret.
     secret_key_sealed: Mapped[str | None] = mapped_column(Text)
 
+    #: JSON of the non-secret identifiers some providers need: Azure's
+    #: tenant_id and subscription_id, GCP's gcp_project. Never a secret.
+    provider_config: Mapped[str | None] = mapped_column(Text)
+
     #: Where to launch, and what. All overridable per provision call; these
     #: are the defaults the operator set once so they do not retype them.
     region: Mapped[str] = mapped_column(
         String(32), default="us-east-1", server_default="us-east-1",
         nullable=False)
     instance_type: Mapped[str] = mapped_column(
-        String(32), default="t3.small", server_default="t3.small",
+        String(64), default="t3.small", server_default="t3.small",
         nullable=False)
     #: A specific AMI, or NULL to resolve the current Amazon-Linux/Ubuntu
     #: image from SSM at launch — pinning rots, and an engagement a year
     #: apart wants the patched image, not the one that was current when the
     #: account was configured.
-    ami_id: Mapped[str | None] = mapped_column(String(32))
+    ami_id: Mapped[str | None] = mapped_column(String(255))
     #: Optional existing subnet and security group to launch into. NULL
     #: lets the provisioner use the account's default VPC, which is what a
     #: throwaway scanning account almost always has and wants.
-    subnet_id: Mapped[str | None] = mapped_column(String(32))
-    security_group_id: Mapped[str | None] = mapped_column(String(32))
+    subnet_id: Mapped[str | None] = mapped_column(String(255))
+    security_group_id: Mapped[str | None] = mapped_column(String(255))
     #: An EC2 key pair name to attach, for break-glass SSH. Optional and
     #: discouraged: a provisioned Ghost needs no inbound access to do its
     #: job, and a key pair is one more way onto the box.

@@ -6,6 +6,11 @@ operator's account), then provision, cycle an address, or tear an instance
 down. The secret access key is written sealed and NEVER returned — a GET says
 only whether one is on file.
 
+AWS, DigitalOcean, Google Cloud or Azure (`fleets`): every route takes
+`provider`, and each scope holds at most one account per provider. Leaving it
+out means AWS where a route edits an account, and "whichever is configured,
+AWS first" where it uses one.
+
 Two scopes of account. The SITE account (site admins, `/api/site/cloud`) is
 used by every project that has no account of its own; a PROJECT account
 (project admins, `/api/ghosts/cloud?project=`) overrides it for that one
@@ -16,6 +21,8 @@ launched from, so cycle and terminate never follow a later change.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -24,7 +31,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit, cloudaws, cloudcrypto
+from .. import audit, cloudaws, cloudcrypto, fleets
 from ..db import get_session
 from ..events import broker
 from ..models import Agent, CloudAccount, Project, User
@@ -53,12 +60,31 @@ class CloudMemoryLimitIn(BaseModel):
 #: cannot drift apart again.
 MAX_INSTANCES_CAP = 100
 
+PROVIDER_RE = "^(aws|digitalocean|gcp|azure)$"
+#: The provider a route edits: AWS unless named, as before there were others.
+ProviderQ = Annotated[str, Query(pattern=PROVIDER_RE)]
+#: The provider a route uses: None is "whichever is configured, AWS first".
+AnyProviderQ = Annotated[str | None, Query(pattern=PROVIDER_RE)]
+
+
+def _pname(provider: str) -> str:
+    return fleets.PROVIDERS[provider].name
+
+
 
 class CloudAccountIn(BaseModel):
+    #: AWS access key id, or Azure client (application) ID. Google Cloud's
+    #: comes from the key file; DigitalOcean has none.
     access_key_id: str | None = None
     #: Write-only. Omit to leave the stored secret untouched; send a value to
-    #: replace it. Never comes back out.
+    #: replace it. Never comes back out. The provider's one secret: AWS secret
+    #: access key, DigitalOcean token, GCP service account key JSON, Azure
+    #: client secret.
     secret_key: str | None = None
+    tenant_id: str | None = None
+    subscription_id: str | None = None
+    gcp_project: str | None = None
+    #: Omitted: the provider's default.
     region: str = "us-east-1"
     instance_type: str = "t3.small"
     ami_id: str | None = None
@@ -115,6 +141,9 @@ class CloudAccountOut(BaseModel):
     #: "site" for the site-wide account, "project" for a project's own.
     scope: str
     provider: str
+    tenant_id: str | None = None
+    subscription_id: str | None = None
+    gcp_project: str | None = None
     access_key_id: str | None
     #: Whether a secret is on file AND openable under the current server key.
     #: False with an access key present means the secret must be re-entered.
@@ -154,6 +183,9 @@ class EffectiveOut(BaseModel):
     configured: bool
     #: "project" (its own account), "site" (the fallback) or null (none).
     scope: str | None = None
+    provider: str | None = None
+    #: Every provider with an account in force for this project.
+    providers: list[dict] = Field(default_factory=list)
     region: str | None = None
     instance_type: str | None = None
     ghost_memory_limit_mib: int | None = None
@@ -215,6 +247,9 @@ class CloudTestIn(BaseModel):
     access_key_id: str | None = None
     secret_key: str | None = None
     region: str | None = None
+    tenant_id: str | None = None
+    subscription_id: str | None = None
+    gcp_project: str | None = None
 
 
 class ProvisionIn(BaseModel):
@@ -223,8 +258,16 @@ class ProvisionIn(BaseModel):
     #: region must be enabled for the account (DescribeRegions), and gets
     #: its default VPC -- the account's subnet, security group, key pair
     #: and pinned AMI are ids in its default region only.
-    region: str | None = Field(default=None, pattern=cloudaws.REGION_RE,
+    region: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$",
                                max_length=32)
+
+
+def _region_shape(provider: str, region: str) -> None:
+    """422 unless `region` looks like one of this provider's, before it
+    reaches a URL or a log."""
+    if not re.match(fleets.PROVIDERS[provider].region_re, region):
+        raise HTTPException(422, f"{region!r} is not a {_pname(provider)} "
+                                 f"region name")
 
 
 def effective_server_url(acct: CloudAccount, request: Request) -> tuple[str, bool]:
@@ -306,6 +349,8 @@ def _out(acct: CloudAccount, live: int,
     return CloudAccountOut(
         scope="site" if acct.project_id is None else "project",
         provider=acct.provider, access_key_id=acct.access_key_id,
+        **{k: v for k, v in fleets.config_of(acct).items()
+           if k in ("tenant_id", "subscription_id", "gcp_project")},
         secret_set=cloudcrypto.open_secret(acct.secret_key_sealed) is not None,
         region=acct.region, instance_type=acct.instance_type,
         ami_id=acct.ami_id, subnet_id=acct.subnet_id,
@@ -325,13 +370,101 @@ def _out(acct: CloudAccount, live: int,
         server_url_problem=problem)
 
 
-async def _get_account(session: AsyncSession, project_id: int) -> CloudAccount | None:
-    return await cloudaws.project_account(session, project_id)
+async def _get_account(session: AsyncSession, project_id: int,
+                       provider: str = "aws") -> CloudAccount | None:
+    return await cloudaws.project_account(session, project_id, provider)
+
+
+#: Where an operator's own image, subnet and firewall may be named, and what
+#: shape each takes. Checked because some end up inside a provider URL.
+_OVERRIDES = {
+    "digitalocean": {
+        "ami_id": r"^[A-Za-z0-9._-]+$", "subnet_id": r"^[0-9a-fA-F-]{36}$",
+        "key_name": r"^[A-Za-z0-9:=+/_-]+$"},
+    "gcp": {
+        "ami_id": r"^projects/[a-z0-9.:-]+/global/images/(family/)?[a-z0-9-]+$",
+        "subnet_id": r"^projects/[a-z0-9.:-]+/regions/[a-z0-9-]+/subnetworks/"
+                     r"[a-z0-9-]+$",
+        "security_group_id": r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"},
+    "azure": {
+        "ami_id": r"^(/subscriptions/[^?#]+|[\w.-]+:[\w.-]+:[\w.-]+:[\w.-]+)$",
+        "subnet_id": r"^/subscriptions/[^?#]+/subnets/[^/?#]+$",
+        "security_group_id": r"^/subscriptions/[^?#]+/networkSecurityGroups/[^/?#]+$"},
+}
+
+
+def _provider_fields(acct: CloudAccount, body: CloudAccountIn) -> dict:
+    """The non-AWS half of `_apply`: validate, and return the values that
+    differ from what the body says (defaults, derived identifiers). Errors
+    never quote the secret."""
+    meta = fleets.PROVIDERS[acct.provider]
+    given = body.model_fields_set
+    region = body.region if "region" in given else meta.region
+    itype = body.instance_type if "instance_type" in given else meta.instance_type
+    if not re.match(meta.region_re, region):
+        raise HTTPException(422, f"{region!r} is not a {meta.name} region name")
+    if not re.match(meta.instance_type_re, itype):
+        raise HTTPException(422, f"{itype!r} is not a {meta.name} instance type")
+    for r in body.autoscale_regions:
+        if r.strip() and not re.match(meta.region_re, r.strip()):
+            raise HTTPException(422, f"{r!r} is not a {meta.name} region name")
+    allowed = _OVERRIDES[acct.provider]
+    for field in ("ami_id", "subnet_id", "security_group_id", "key_name"):
+        value = getattr(body, field)
+        if not value:
+            continue
+        if field not in allowed:
+            raise HTTPException(422, f"{field} is not supported for {meta.name}")
+        if not re.match(allowed[field], value):
+            raise HTTPException(422, f"{field} is not in the shape {meta.name} uses")
+
+    old = fleets.config_of(acct)
+    akid = (body.access_key_id or "").strip() or None
+    config: dict = {}
+    if acct.provider == "digitalocean":
+        akid = None
+    elif acct.provider == "gcp":
+        config["gcp_project"] = (body.gcp_project or "").strip() or old.get("gcp_project")
+        akid = acct.access_key_id
+        if body.secret_key:
+            try:
+                key = fleets.parse_gcp_key(body.secret_key)
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from None
+            akid = key["client_email"]
+            if not (body.gcp_project or "").strip():
+                config["gcp_project"] = key["project_id"]
+    else:
+        config = {"tenant_id": (body.tenant_id or "").strip(),
+                  "subscription_id": (body.subscription_id or "").strip()}
+    if acct.provider != "gcp" or config.get("gcp_project"):
+        try:
+            fleets.check_config(acct.provider, akid, config)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+    return {"region": region, "instance_type": itype, "access_key_id": akid,
+            "config": config}
+
+
+async def _refuse_move(session: AsyncSession, acct: CloudAccount,
+                       body: CloudAccountIn) -> None:
+    """409 if this save would point a row with live Ghosts at a different
+    Google Cloud project or Azure subscription: they could no longer be
+    cycled or terminated."""
+    if acct.provider not in ("gcp", "azure") or acct.id is None:
+        return
+    old = fleets.config_of(acct)
+    new = _provider_fields(acct, body)["config"]
+    key = "gcp_project" if acct.provider == "gcp" else "subscription_id"
+    if old.get(key) and new.get(key) != old[key] and await _live_count(session, acct.id):
+        raise HTTPException(409, "terminate this account's Ghosts before changing "
+                                 f"its {key}")
 
 
 def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
     """Write a PUT body onto a row, either scope. The secret is sealed on
     the way in and only replaced when a new one is sent."""
+    other = None if acct.provider == "aws" else _provider_fields(acct, body)
     acct.access_key_id = body.access_key_id
     if body.secret_key:
         acct.secret_key_sealed = cloudcrypto.seal_secret(body.secret_key)
@@ -356,6 +489,11 @@ def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
     acct.autoscale_min = body.autoscale_min
     acct.autoscale_max = body.autoscale_max
     acct.autoscale_recycle_stale = body.autoscale_recycle_stale
+    if other:
+        acct.region = other["region"]
+        acct.instance_type = other["instance_type"]
+        acct.access_key_id = other["access_key_id"]
+        acct.provider_config = json.dumps(other["config"]) if other["config"] else None
 
 
 def _clone_account(src: CloudAccount, project_id: int) -> CloudAccount:
@@ -366,6 +504,7 @@ def _clone_account(src: CloudAccount, project_id: int) -> CloudAccount:
     other projects still share."""
     return CloudAccount(
         project_id=project_id, provider=src.provider,
+        provider_config=src.provider_config,
         access_key_id=src.access_key_id, secret_key_sealed=src.secret_key_sealed,
         region=src.region, instance_type=src.instance_type,
         ami_id=src.ami_id, subnet_id=src.subnet_id,
@@ -404,25 +543,46 @@ async def _fleet_stats(session: AsyncSession, acct: CloudAccount) -> dict:
 def _set_detail(acct: CloudAccount, scope: str) -> str:
     # The access key id is an identifier; it is safe (and useful) in the
     # log. The secret never is, and is not touched here.
-    return (f"set {scope} AWS account {acct.access_key_id or '(no id)'} "
+    return (f"set {scope} {_pname(acct.provider)} account "
+            f"{acct.access_key_id or '(no id)'} "
             f"region={acct.region} memory_limit_mib={acct.ghost_memory_limit_mib or 'automatic'}"
             + (" ghost_insecure" if acct.ghost_insecure else ""))
 
 
 async def _test(session: AsyncSession, request: Request,
-                acct: CloudAccount | None, body: CloudTestIn) -> dict:
+                acct: CloudAccount | None, body: CloudTestIn,
+                provider: str = "aws") -> dict:
     """The access test, either scope: typed values win, blanks fall back
     to the stored row (the sealed secret above all)."""
     akid = (body.access_key_id or "").strip() or (acct.access_key_id if acct else None)
     secret = (body.secret_key or "").strip() or (
         cloudcrypto.open_secret(acct.secret_key_sealed) if acct else None)
-    region = (body.region or "").strip() or (acct.region if acct else "us-east-1")
-    if not akid or not secret:
+    meta = fleets.PROVIDERS[provider]
+    region = (body.region or "").strip() or (acct.region if acct else meta.region)
+    config = fleets.config_of(acct) if acct else {}
+    config.update({k: v.strip() for k in ("tenant_id", "subscription_id", "gcp_project")
+                   if (v := getattr(body, k))})
+    if provider == "gcp" and secret:
+        try:
+            akid = fleets.parse_gcp_key(secret)["client_email"]
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+    if provider != "aws":
+        _region_shape(provider, region)
+        if not secret or (provider == "azure" and not akid):
+            raise HTTPException(
+                409, f"no {meta.name} credential to test -- enter it, or save "
+                     "an account first")
+    elif not akid or not secret:
         raise HTTPException(
             409, "no access key and secret to test -- enter them, or save an "
                  "account first (a stored secret cannot be opened if "
                  "ODDJOB_SECRET changed)")
-    res = await asyncio.to_thread(cloudaws.check_access, akid, secret, region)
+    if provider == "aws":
+        res = await asyncio.to_thread(cloudaws.check_access, akid, secret, region)
+    else:
+        res = await asyncio.to_thread(fleets.check_access, provider, secret,
+                                      akid, config, region)
     if acct is not None:
         url, explicit = effective_server_url(acct, request)
         insecure = bool(acct.ghost_insecure)
@@ -433,12 +593,14 @@ async def _test(session: AsyncSession, request: Request,
             res.update(server_reachable=False, server_error=problem)
         else:
             res.update(await cloudaws.probe_server(url, insecure))
-    res["_akid"], res["_region"] = akid, region
+    res["_akid"], res["_region"] = akid or "(token)", region
+    res["_provider"] = _pname(provider)
     return res
 
 
 def _test_detail(res: dict) -> str:
-    return (f"tested AWS key {res.pop('_akid')} in {res.pop('_region')}: "
+    return (f"tested {res.pop('_provider')} key {res.pop('_akid')} "
+            f"in {res.pop('_region')}: "
             + (f"ok, account {res.get('account')}" if res.get("ok")
                else f"refused ({res.get('error_code')})"))
 
@@ -452,14 +614,23 @@ async def _live_count(session: AsyncSession, account_id: int) -> int:
     return int(n or 0)
 
 
+@router.get("/providers", response_model=list[dict])
+async def providers(_: User = Depends(get_current_user)):
+    """The providers Oddjob can launch on, with what each form needs."""
+    return [{"provider": p.key, "name": p.name, "secret_label": p.secret_label,
+             "region": p.region, "instance_type": p.instance_type}
+            for p in fleets.PROVIDERS.values()]
+
+
 @router.get("", response_model=CloudAccountOut | None)
 async def get_account(request: Request, project: str = Query(...),
+                      provider: ProviderQ = "aws",
                       pr: Project = Depends(require_project("admin")),
                       session: AsyncSession = Depends(get_session)):
     """This engagement's OWN account (the override), or null if it has
     none -- in which case a provision uses the site account, if there is
     one; see `/effective`."""
-    acct = await _get_account(session, pr.id)
+    acct = await _get_account(session, pr.id, provider)
     if acct is None:
         return None
     return _out(acct, await _live_count(session, acct.id), request)
@@ -468,18 +639,23 @@ async def get_account(request: Request, project: str = Query(...),
 @router.put("", response_model=CloudAccountOut)
 async def set_account(body: CloudAccountIn, request: Request,
                       project: str = Query(...),
+                      provider: ProviderQ = "aws",
                       pr: Project = Depends(require_project("admin")),
                       user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
     """Create or update this project's own account, which overrides the
     site account for it. The secret is sealed on the way in and only
     replaced when a new one is sent."""
-    acct = await _get_account(session, pr.id)
+    acct = await _get_account(session, pr.id, provider)
+    new = acct is None
     if acct is None:
-        acct = CloudAccount(project_id=pr.id, provider="aws")
-        session.add(acct)
+        acct = CloudAccount(project_id=pr.id, provider=provider)
+    else:
+        await _refuse_move(session, acct, body)
     was_on = bool(acct.autoscale_enabled)
     _apply(acct, body)
+    if new:
+        session.add(acct)
     # Same reason as set_autoscale: if this PUT turns autoscaling on but leaves
     # Server URL blank, pin the one this request resolves to so the unattended
     # floor is not a silent no-op.
@@ -500,6 +676,7 @@ async def set_account(body: CloudAccountIn, request: Request,
 
 @router.delete("", status_code=204)
 async def delete_account(project: str = Query(...),
+                         provider: ProviderQ = "aws",
                          pr: Project = Depends(require_project("admin")),
                          user: User = Depends(get_current_user),
                          session: AsyncSession = Depends(get_session)):
@@ -507,12 +684,13 @@ async def delete_account(project: str = Query(...),
     account (if any). Instances already launched on it keep running —
     terminate them first, or they are left billing on an account Oddjob can
     no longer reach."""
-    acct = await _get_account(session, pr.id)
+    acct = await _get_account(session, pr.id, provider)
     if acct is None:
         return
     await audit.record(session, "ui", "cloud.account.delete", user=user,
                        project_code=pr.code,
-                       detail="removed the project's AWS account (override)")
+                       detail=f"removed the project's {_pname(provider)} account "
+                              "(override)")
     await session.delete(acct)
     await session.commit()
     await broker.publish("agents", action="cloud", project=pr.code)
@@ -521,6 +699,7 @@ async def delete_account(project: str = Query(...),
 @router.post("/test", response_model=dict)
 async def test_access(request: Request, body: CloudTestIn | None = None,
                       project: str = Query(...),
+                      provider: ProviderQ = "aws",
                       pr: Project = Depends(require_project("admin")),
                       user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
@@ -537,8 +716,8 @@ async def test_access(request: Request, body: CloudTestIn | None = None,
     instance; a security group can still differ. It catches a wrong
     scheme, port or certificate, which is what has actually gone wrong."""
     body = body or CloudTestIn()
-    acct = await _get_account(session, pr.id)
-    res = await _test(session, request, acct, body)
+    acct = await _get_account(session, pr.id, provider)
+    res = await _test(session, request, acct, body, provider)
     await audit.record(session, "ui", "cloud.test", user=user,
                        project_code=pr.code, detail=_test_detail(res))
     await session.commit()
@@ -547,16 +726,23 @@ async def test_access(request: Request, body: CloudTestIn | None = None,
 
 @router.get("/effective", response_model=EffectiveOut)
 async def effective(request: Request, project: str = Query(...),
+                    provider: AnyProviderQ = None,
                     pr: Project = Depends(require_project("user")),
                     session: AsyncSession = Depends(get_session)):
     """Which account a provision for this project would use, and where its
     Ghosts would dial -- for the Ghosts page to say before anyone clicks.
     `user` on the project: it carries no credential, only the region,
     instance type and server URL an operator needs to see."""
-    acct = await cloudaws.effective_account(session, pr.id)
+    found = await cloudaws.effective_accounts(session, pr.id)
+    listed = [{"provider": a.provider, "name": _pname(a.provider),
+               "scope": "site" if a.project_id is None else "project",
+               "region": a.region} for a in found]
+    acct = next((a for a in found if provider in (None, a.provider)), None)
     if acct is None:
-        return EffectiveOut(configured=False)
-    return _effective_out(acct, request, await _live_count(session, acct.id))
+        return EffectiveOut(configured=False, providers=listed)
+    out = _effective_out(acct, request, await _live_count(session, acct.id))
+    out.providers = listed
+    return out
 
 
 def _effective_out(acct: CloudAccount, request: Request,
@@ -567,14 +753,14 @@ def _effective_out(acct: CloudAccount, request: Request,
     return EffectiveOut(
         configured=True,
         scope="site" if acct.project_id is None else "project",
+        provider=acct.provider,
         region=acct.region, instance_type=acct.instance_type,
         ghost_memory_limit_mib=acct.ghost_memory_limit_mib,
         effective_server_url=url,
         server_url_problem=server_url_problem(url, explicit),
         ghost_insecure=bool(acct.ghost_insecure),
         max_instances=acct.max_instances, live_instances=live,
-        usable=bool(acct.access_key_id)
-        and cloudcrypto.open_secret(acct.secret_key_sealed) is not None,
+        usable=fleets.usable(acct),
         autoscale_enabled=bool(acct.autoscale_enabled),
         autoscale_min=acct.autoscale_min, autoscale_max=acct.autoscale_max,
         autoscale_regions=[r for r in (acct.autoscale_regions or "").split(",")
@@ -584,14 +770,22 @@ def _effective_out(acct: CloudAccount, request: Request,
 @router.put("/memory-limit", response_model=EffectiveOut)
 async def set_memory_limit(body: CloudMemoryLimitIn, request: Request,
                            project: str = Query(...),
+                           provider: AnyProviderQ = None,
                            pr: Project = Depends(require_project("admin")),
                            user: User = Depends(get_current_user),
                            session: AsyncSession = Depends(get_session)):
     """Set the Go memory limit for future launches on the project's own account."""
-    acct = await _get_account(session, pr.id)
+    if provider is None:
+        for key in cloudaws.PROVIDER_KEYS:
+            if await _get_account(session, pr.id, key) is not None:
+                provider = key
+                break
+    acct = await _get_account(session, pr.id, provider or "aws")
     if acct is None:
-        raise HTTPException(409, "This project has no AWS account of its own. "
-                            "Set a project override or edit the site AWS account in Site Config.")
+        name = _pname(provider or "aws")
+        raise HTTPException(409, f"This project has no {name} account of its own. "
+                            f"Set a project override or edit the site {name} account "
+                            "in Site Config.")
     acct.ghost_memory_limit_mib = body.ghost_memory_limit_mib
     limit = ("automatic" if body.ghost_memory_limit_mib is None
              else f"{body.ghost_memory_limit_mib} MiB")
@@ -603,20 +797,29 @@ async def set_memory_limit(body: CloudMemoryLimitIn, request: Request,
     return _effective_out(acct, request, await _live_count(session, acct.id))
 
 
-async def _usable_account(session: AsyncSession, pr: Project
+def _no_account(provider: str | None) -> str:
+    if provider in (None, "aws"):
+        return cloudaws.NO_ACCOUNT
+    return (f"No {_pname(provider)} account is configured. Configure one in Site "
+            "settings, or in this project's settings.")
+
+
+async def _usable_account(session: AsyncSession, pr: Project,
+                          provider: str | None = None
                           ) -> tuple[CloudAccount, str]:
     """The effective account and its opened secret, or 409 saying which
     is missing."""
-    acct = await cloudaws.effective_account(session, pr.id)
+    acct = await cloudaws.effective_account(session, pr.id, provider)
     secret = cloudcrypto.open_secret(acct.secret_key_sealed) if acct else None
-    if acct is None or not acct.access_key_id or not secret:
-        raise HTTPException(409, cloudaws.NO_ACCOUNT if acct is None else
+    if acct is None or not cloudaws.has_credentials(acct) or not secret:
+        raise HTTPException(409, _no_account(provider) if acct is None else
                             "no usable access key and secret on the account")
     return acct, secret
 
 
 @router.get("/regions", response_model=dict)
 async def regions(project: str = Query(...), fresh: bool = Query(False),
+                  provider: AnyProviderQ = None,
                   pr: Project = Depends(require_project("admin")),
                   session: AsyncSession = Depends(get_session)):
     """Every region the EFFECTIVE account can launch in, each with its
@@ -630,7 +833,7 @@ async def regions(project: str = Query(...), fresh: bool = Query(False),
     provision, cycle or terminate; `fresh=true` skips it). If the key may
     not DescribeRegions, `listed` is false, the list is just the default
     region, and `note` says what the policy is missing."""
-    acct, _ = await _usable_account(session, pr)
+    acct, _ = await _usable_account(session, pr, provider)
     try:
         return await cloudaws.account_regions(acct, fresh=fresh)
     except cloudaws.CloudError as e:
@@ -640,6 +843,7 @@ async def regions(project: str = Query(...), fresh: bool = Query(False),
 @router.put("/autoscale", response_model=EffectiveOut)
 async def set_autoscale(body: AutoscaleIn, request: Request,
                         project: str = Query(...),
+                        provider: AnyProviderQ = None,
                         pr: Project = Depends(require_project("admin")),
                         user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
@@ -656,10 +860,18 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
     sealed secret carried over, never re-typed) and edits that -- a project
     needs an account of its own to carry an autoscaling setting, and one
     project's autoscaling must not change another's."""
-    eff = await cloudaws.effective_account(session, pr.id)
+    eff = await cloudaws.effective_account(session, pr.id, provider)
     if eff is None:
-        raise HTTPException(409, cloudaws.NO_ACCOUNT)
-    own = await _get_account(session, pr.id)
+        raise HTTPException(409, _no_account(provider))
+    if eff.provider != "aws":
+        meta = fleets.PROVIDERS[eff.provider]
+        if body.instance_type.strip() and not re.match(meta.instance_type_re,
+                                                       body.instance_type.strip()):
+            raise HTTPException(422, f"not a {meta.name} instance type")
+        for r in body.regions:
+            if r.strip():
+                _region_shape(eff.provider, r.strip())
+    own = await _get_account(session, pr.id, eff.provider)
     cloned = own is None
     if own is None:
         own = _clone_account(eff, pr.id)
@@ -723,6 +935,7 @@ async def set_autoscale(body: AutoscaleIn, request: Request,
 
 @router.get("/instance-types", response_model=dict)
 async def instance_types(project: str = Query(...), regions: str = Query(""),
+                         provider: AnyProviderQ = None,
                          pr: Project = Depends(require_project("admin")),
                          session: AsyncSession = Depends(get_session)):
     """The recommended instance types for this project's autoscaling, filtered
@@ -734,8 +947,14 @@ async def instance_types(project: str = Query(...), regions: str = Query(""),
     account with the stored key. A selected region whose catalogue could not be
     read is named in `note` and left out of the match, rather than hiding every
     type."""
-    acct, secret = await _usable_account(session, pr)
+    acct, secret = await _usable_account(session, pr, provider)
     want = [r.strip() for r in regions.split(",") if r.strip()]
+    if acct.provider != "aws":
+        for r in want:
+            _region_shape(acct.provider, r)
+        if not want:
+            listing = await cloudaws.account_regions(acct)
+            want = [r["region"] for r in listing["regions"]]
     if not want:
         try:
             want, _ = await asyncio.to_thread(
@@ -748,7 +967,8 @@ async def instance_types(project: str = Query(...), regions: str = Query(""),
     except cloudaws.CloudError as e:
         raise HTTPException(409, str(e)) from e
     stats = await _fleet_stats(session, acct)
-    types = cloudaws.recommend_instance_types(offerings, want, stats)
+    types = cloudaws.recommend_instance_types(
+        offerings, want, stats, cloudaws.curated_types(acct.provider))
     unread = [r for r in want if not offerings.get(r)]
     note = None
     if unread:
@@ -763,7 +983,8 @@ async def instance_types(project: str = Query(...), regions: str = Query(""),
 @router.get("/eip-headroom", response_model=dict)
 async def eip_headroom(project: str = Query(...),
                        region: str | None = Query(
-                           None, pattern=cloudaws.REGION_RE, max_length=32),
+                           None, pattern=r"^[a-z0-9-]+$", max_length=32),
+                       provider: AnyProviderQ = None,
                        pr: Project = Depends(require_project("admin")),
                        session: AsyncSession = Depends(get_session)):
     """How many Elastic IPs the account's region has room for, read with the
@@ -773,7 +994,16 @@ async def eip_headroom(project: str = Query(...),
     the quota could not be read and the AWS default stands in for it.
     Read on the EFFECTIVE account: the one a provision would launch on,
     in `region` if given, else its default region."""
-    acct, secret = await _usable_account(session, pr)
+    acct, secret = await _usable_account(session, pr, provider)
+    if region:
+        _region_shape(acct.provider, region)
+    if acct.provider != "aws":
+        def read() -> dict:
+            return cloudaws.fleet_for(acct, region).eip_headroom()
+        try:
+            return await asyncio.to_thread(read)
+        except cloudaws.CloudError as e:
+            raise HTTPException(409, str(e)) from e
     return await asyncio.to_thread(
         cloudaws.eip_headroom, acct.access_key_id, secret,
         region or acct.region)
@@ -793,12 +1023,14 @@ async def _check_region(acct: CloudAccount, region: str) -> None:
     if listing["listed"] and region not in {
             r["region"] for r in listing["regions"]}:
         raise HTTPException(
-            400, f"{region} is not a region enabled for this AWS account")
+            400, f"{region} is not a region enabled for this "
+                 f"{_pname(acct.provider)} account")
 
 
 @router.post("/provision", response_model=dict, status_code=201)
 async def provision(body: ProvisionIn, request: Request,
                     project: str = Query(...),
+                    provider: AnyProviderQ = None,
                     pr: Project = Depends(require_project("admin")),
                     user: User = Depends(get_current_user),
                     session: AsyncSession = Depends(get_session)):
@@ -819,11 +1051,13 @@ async def provision(body: ProvisionIn, request: Request,
     that region has fewer free Elastic IPs than `count` -- checked again
     by `cloudaws.provision` under the region's lock, whatever the dialog
     showed."""
-    acct = await cloudaws.effective_account(session, pr.id)
+    acct = await cloudaws.effective_account(session, pr.id, provider)
     if acct is None:
-        raise HTTPException(409, cloudaws.NO_ACCOUNT)
+        raise HTTPException(409, _no_account(provider))
     scope = "site" if acct.project_id is None else "project"
     region = body.region or acct.region
+    if body.region:
+        _region_shape(acct.provider, region)
     server_url, explicit = effective_server_url(acct, request)
     problem = server_url_problem(server_url, explicit)
     if problem:
@@ -853,7 +1087,9 @@ async def provision(body: ProvisionIn, request: Request,
         session, "ui", "cloud.provision", user=user, project_code=pr.code,
         detail=f"provisioned {len(ok)}/{len(agents)} ghost(s) "
                f"({acct.instance_type} in {region}, {scope} account"
-               + ("" if region == acct.region else ", default VPC")
+               + ("" if acct.provider == "aws" else f", {_pname(acct.provider)}")
+               + ("" if region == acct.region or acct.provider != "aws"
+                  else ", default VPC")
                + f") -> {server_url}"
                + (" (TLS verification off)" if acct.ghost_insecure else ""))
     # The provision already committed; this audit row is its own commit.
@@ -939,11 +1175,12 @@ async def terminate(agent_id: int, user: User = Depends(get_current_user),
 # ================================================================ the site account
 @site_router.get("", response_model=CloudAccountOut | None)
 async def get_site_account(request: Request,
+                           provider: ProviderQ = "aws",
                            _: User = Depends(require_site_admin),
                            session: AsyncSession = Depends(get_session)):
     """The site-wide account, or null. `live_instances` counts every
     project's Ghosts on it -- that is what its ceiling limits."""
-    acct = await cloudaws.site_account(session)
+    acct = await cloudaws.site_account(session, provider)
     if acct is None:
         return None
     return _out(acct, await _live_count(session, acct.id), request)
@@ -951,15 +1188,20 @@ async def get_site_account(request: Request,
 
 @site_router.put("", response_model=CloudAccountOut)
 async def set_site_account(body: CloudAccountIn, request: Request,
+                           provider: ProviderQ = "aws",
                            user: User = Depends(require_site_admin),
                            session: AsyncSession = Depends(get_session)):
     """Create or update the site account: what every project without an
     account of its own provisions on. Same rules as a project's."""
-    acct = await cloudaws.site_account(session)
+    acct = await cloudaws.site_account(session, provider)
+    new = acct is None
     if acct is None:
-        acct = CloudAccount(project_id=None, provider="aws")
-        session.add(acct)
+        acct = CloudAccount(project_id=None, provider=provider)
+    else:
+        await _refuse_move(session, acct, body)
     _apply(acct, body)
+    if new:
+        session.add(acct)
     await audit.record(session, "ui", "cloud.site_account", user=user,
                        detail=_set_detail(acct, "site"))
     await session.commit()
@@ -969,16 +1211,17 @@ async def set_site_account(body: CloudAccountIn, request: Request,
 
 
 @site_router.delete("", status_code=204)
-async def delete_site_account(user: User = Depends(require_site_admin),
+async def delete_site_account(provider: ProviderQ = "aws",
+                              user: User = Depends(require_site_admin),
                               session: AsyncSession = Depends(get_session)):
     """Forget the site account. Projects without their own then have none;
     instances already launched on it keep running and billing, unreachable
     by Oddjob -- terminate them first."""
-    acct = await cloudaws.site_account(session)
+    acct = await cloudaws.site_account(session, provider)
     if acct is None:
         return
     await audit.record(session, "ui", "cloud.site_account.delete", user=user,
-                       detail="removed the site AWS account")
+                       detail=f"removed the site {_pname(provider)} account")
     await session.delete(acct)
     await session.commit()
     await broker.publish("agents", action="cloud")
@@ -986,12 +1229,13 @@ async def delete_site_account(user: User = Depends(require_site_admin),
 
 @site_router.post("/test", response_model=dict)
 async def test_site_access(request: Request, body: CloudTestIn | None = None,
+                           provider: ProviderQ = "aws",
                            user: User = Depends(require_site_admin),
                            session: AsyncSession = Depends(get_session)):
     """The access test against the site account (or typed, unsaved values).
     Same answer shape as the project test; never returns the secret."""
-    acct = await cloudaws.site_account(session)
-    res = await _test(session, request, acct, body or CloudTestIn())
+    acct = await cloudaws.site_account(session, provider)
+    res = await _test(session, request, acct, body or CloudTestIn(), provider)
     await audit.record(session, "ui", "cloud.site_test", user=user,
                        detail=_test_detail(res))
     await session.commit()

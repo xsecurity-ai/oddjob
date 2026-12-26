@@ -511,9 +511,12 @@ async def _projects_for_account(session: AsyncSession, account: CloudAccount
         pr = await session.get(Project, account.project_id)
         return [pr] if pr else []
     # Site account: every project that has no account of its own.
+    # "Of its own" for THIS provider: a project's DigitalOcean account does
+    # not take it off the site's AWS one.
     own = set((await session.execute(
         select(CloudAccount.project_id).where(
-            CloudAccount.project_id.is_not(None)))).scalars())
+            CloudAccount.project_id.is_not(None),
+            CloudAccount.provider == account.provider))).scalars())
     projects = (await session.execute(select(Project))).scalars().all()
     return [p for p in projects if p.id not in own]
 

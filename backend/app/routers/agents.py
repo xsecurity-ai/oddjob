@@ -803,6 +803,8 @@ class AgentOut(BaseModel):
     autoscaled: bool = False
     cloud_instance_id: str | None = None
     cloud_region: str | None = None
+    #: aws, digitalocean, gcp or azure; null for a hand-deployed Ghost.
+    cloud_provider: str | None = None
     #: provisioning | running | cycling | error | terminating | terminated
     cloud_state: str | None = None
     cloud_note: str | None = None
@@ -1257,6 +1259,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         autoscaled=bool(a.autoscaled),
         cloud_instance_id=a.cloud_instance_id,
         cloud_region=a.cloud_region, cloud_state=a.cloud_state,
+        cloud_provider=(a.cloud_provider or "aws") if a.cloud_account_id else None,
         cloud_note="; ".join(filter(None, [a.cloud_note, a.cloud_setup_note])) or None,
         cloud_eip_leaked=[x for x in (a.cloud_eip_leaked or "").split(",") if x],
         cloud_ip_cycled_at=a.cloud_ip_cycled_at,

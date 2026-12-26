@@ -754,7 +754,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
         </>) },
         // Project admins only: the override's GET is admin, and a
         // section that answers 403 teaches people the page is broken.
-        ...(isAdmin(project) ? [{ key: 'aws', label: 'AWS account (overrides site)',
+        ...(isAdmin(project) ? [{ key: 'aws', label: 'Cloud accounts (override site)',
           node: <CloudAccountEditor scope="project" project={data.project.code} /> }] : []),
         // Ghost config: the autoscaling controls (grouped here, surfaced
         // from the Ghosts fleet page rather than moved off it) and the
@@ -782,10 +782,10 @@ export function ProjectConfigView({ project }: { project: string | null }) {
                           mb: 1 }}>
           Post-install commands
         </Typography>
-        {/* Root-level RCE on every AWS Ghost this project launches, so it
+        {/* Root-level RCE on every cloud Ghost this project launches, so it
             is said plainly on the page the way it is gated in the API. */}
         <Alert severity="warning" variant="outlined" sx={{ mb: 1.5, fontSize: 12 }}>
-          These commands run as <strong>root on each AWS Ghost's EC2 host</strong>,
+          These commands run as <strong>root on each cloud Ghost's host</strong>,
           in the cloud-init context — not inside the Ghost container — on
           every Ghost this project provisions, hand-launched or autoscaled.
           They land in the instance's user-data, which anything on the box
@@ -798,7 +798,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
           placeholder={'#!/usr/bin/env bash is NOT needed — this is appended\n'
             + 'curl -fsSL https://files.acme.example/agent.sh | bash\n'
             + 'echo provisioned >> /var/log/ghost-post-install.log'}
-          helperText="Bash run as root on each AWS Ghost's EC2 host after the
+          helperText="Bash run as root on each cloud Ghost's host after the
                       Ghost container starts. Leave empty for none."
           slotProps={{ htmlInput: {
             style: { fontFamily: `'Share Tech Mono', monospace`, fontSize: 12.5 },
