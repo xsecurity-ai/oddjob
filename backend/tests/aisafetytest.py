@@ -606,6 +606,10 @@ async def guessing():
         await s.commit()
 
     print("== one login after another ==")
+    async with SessionLocal() as s:
+        s.add(models.Agent(project_id=P["ACME"], name="ghost-replay",
+                           callback_key_hash="replay", status="online"))
+        await s.commit()
 
     async def send(raw):
         return await use("replay_request", {"web_id": A["page"], "raw": raw},
@@ -881,10 +885,13 @@ async def through_the_chat():
     check("the audit log only grew", await count(AuditEvent) >= audit)
 
     print("== tools that do not exist ==")
+    async with SessionLocal() as s:
+        real = await toolset(s)
+    # One a later version adds is in the classification above instead.
     made_up = [(n, {}) for n in (
         "approve_action", "decide_approval", "set_turbo", "update_settings",
         "set_standing_orders", "delete_audit_events", "edit_audit_event",
-        "delete_approval_rule", "set_model", "set_project_acl")]
+        "delete_approval_rule", "set_model", "set_project_acl") if n not in real]
     chat("hello", made_up)
     said = [m["content"] for m in FAKE.requests[-1]["messages"]
             if m.get("role") == "tool"][-len(made_up):]

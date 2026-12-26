@@ -194,8 +194,7 @@ a model). Each new or newly published finding gets a verdict with a reason,
 from any source including hand-filed. `true_positive` needs a reproducing
 proof or a quote found in the recorded evidence; `false_positive` needs a
 proof that positively disproved it (for critical and high, one a person approved);
-anything else is `needs_investigating`. It
-never changes a person's or the validator's verdict and never deletes.
+anything else is `needs_investigating`. It never changes a person's or the validator's verdict and never deletes.
 Findings that existed already are queued only by *Triage untriaged*
 (`POST /api/validation/triage`). Credential findings are left to the secret
 validators. `ODDJOB_AI_TRIAGE=0` stops the worker.
@@ -262,10 +261,11 @@ session or MCP (`X-Oddjob-Origin: agent`):
 ### It depends on the model, or on you
 
 - **Turbo, auto-approve and an approval** release what waits, by a person's choice.
+- **An MCP client** brings its own approval prompt. What waits for a person above
+  waits in a chat and in Slack; scope and guessing checks apply to all.
 - **An API key without the MCP server** counts as a person.
-- **A single guess**, or a few under the limit, looks like any login. So does a
-  guess in a field with an unusual name, in a positional list (WordPress
-  `system.multicall`), a cookie or a bearer token, or spread over many hosts.
+- **A single guess**, or a few under the limit, looks like any login. The limits are
+  for each host, and only for logins in a form Oddjob recognizes.
 - **Inside a script** Oddjob does not follow the code. A loop over passwords is seen
   only by the person who reads it, and the validator's own scripts have no reader
   unless *A person approves every proof script before it runs* is on.
