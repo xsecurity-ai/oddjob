@@ -6,7 +6,7 @@
 |---|---|
 | **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
-| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **AI** | [Agentic usage](agentic.md) · [AI work queue](ai-queue.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
 | **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · **Agent and Slack** · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
@@ -136,15 +136,14 @@ count when it:
 A session a person stopped, or whose start was denied, is not replaced until
 the host is port-scanned again or somebody starts one.
 
-**The line.** Two sessions run at a time on a project. With auto-approval the
-standing order keeps at most 10 started or in line and opens the next as one
-ends. Without it, up to 50 wait for approval, so that they can be decided
+**The line.** Sessions take turns through [the AI work queue](ai-queue.md), up
+to 10 started on a project at once. With auto-approval the standing order keeps
+at most 10 started or in line and opens the next as one ends. Without it, up to 50 wait for approval, so that they can be decided
 together. `reason` gives the place: "queued: 3 of 8, 2 running".
 
 **When one seems stuck**, read `last_error`, `last_error_at`, `last_turn_at`,
 `next_turn_at`, `blocked_since`, `in_turn` and `journal`. One model request may
-take 5 minutes and one turn asks nothing more after 15, because one worker
-takes every session's and task's turns.
+take 5 minutes and one turn asks nothing more after 15, so that it frees its slot.
 
 **Links.** `/projects/CODE/sessions?agenticSession=ID` and
 `/sessions?agenticSession=ID` open a session; `/projects/CODE/aitasks?aitask=ID`

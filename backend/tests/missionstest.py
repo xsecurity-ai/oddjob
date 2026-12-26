@@ -15,6 +15,7 @@ import pathlib
 import sys
 import urllib.error
 import urllib.request
+from datetime import timedelta
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -397,7 +398,8 @@ async def main():
     queued = (await tasks(mid))[0]
     async with SessionLocal() as s:
         row = await s.get(AgentMission, mid)
-        row.deadline = utcnow()
+        # Out of time before it went to sleep on this task.
+        row.deadline = utcnow() - timedelta(minutes=30)
         await s.commit()
     async with SessionLocal() as s:
         t = await s.get(AgentTask, queued.id)

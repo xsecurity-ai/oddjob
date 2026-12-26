@@ -71,6 +71,8 @@ QUEUED = "queued: "
 SEVERITY_PRIORITY = {"critical": 40, "high": 30, "medium": 20, "low": 10}
 #: Kinds that can do nothing without a Ghost.
 NEEDS_GHOST = frozenset({"session"})
+#: Kinds that are one model call and touch nothing: they take no Ghost slot.
+NO_GHOST = frozenset({"proof", "validation", "triage"})
 
 
 def now() -> datetime:
@@ -140,7 +142,7 @@ async def spent(session: AsyncSession, project_id: int | None) -> tuple[int, flo
     """-> (tokens, cost) over the last 30 days, site-wide for no project."""
     since = now() - WINDOW
     tokens = select(func.coalesce(func.sum(
-        LlmCall.input_tokens + LlmCall.output_tokens), 0)).where(
+        LlmCall.total_tokens), 0)).where(
         LlmCall.created_at >= since)
     cost = select(func.coalesce(func.sum(LlmCall.cost), 0.0)).where(
         LlmCall.created_at >= since)
@@ -233,8 +235,14 @@ async def take_leases(session: AsyncSession, job_id: int,
     held = {x.target_id: x for x in (await session.execute(
         select(TargetLease).where(TargetLease.target_id.in_(target_ids))
         .execution_options(populate_existing=True))).scalars()}
+    # A holder that has ended holds nothing, whoever has yet to tidy it up.
+    over = set((await session.execute(
+        select(AgentJob.id).outerjoin(AgentMission, AgentMission.id == AgentJob.mission_id)
+        .where(AgentJob.id.in_([x.job_id for x in held.values()]),
+               AgentJob.status.in_(ENDED) | AgentMission.status.in_(
+                   ("done", "stopped", "exhausted", "failed", "denied"))))).scalars())
     for x in held.values():
-        if x.job_id != job_id and x.expires_at > at:
+        if x.job_id != job_id and x.job_id not in over and x.expires_at > at:
             return (f"the target is being tested by job {x.job_id} until "
                     f"{x.expires_at:%H:%M} UTC unless it renews")
     for tid in dict.fromkeys(target_ids):
@@ -288,7 +296,7 @@ async def admit(session: AsyncSession, job: AgentJob, cfg: dict) -> None:
                 AgentJob.status == "queued", AgentJob.project_id != pr.id))).scalars())
         if waiting and mine >= math.ceil((cap - 1 or 1) / (len(waiting) + 1)):
             raise NotYet("waiting: other projects get their share first")
-    ghost = await pick_ghost(session, job)
+    ghost = None if job.kind in NO_GHOST else await pick_ghost(session, job)
     if (job.target_id is not None and not chat
             and (why := await take_leases(session, job.id, [job.target_id]))):
         raise NotYet(why, "sleeping")
@@ -474,7 +482,7 @@ async def account(session: AsyncSession, call: LlmCall) -> None:
         call.job_id = None
         return
     call.connection = call.connection or job.connection
-    tokens_in, tokens_out = call.input_tokens or 0, call.output_tokens or 0
+    tokens_in, tokens_out = call.prompt_tokens or 0, call.completion_tokens or 0
     cost = 0.0
     if call.connection:
         row = (await session.execute(select(LlmConnection).where(
@@ -543,6 +551,20 @@ async def job_of(session: AsyncSession, m: AgentMission) -> AgentJob:
     return job
 
 
+async def _unstick(session: AsyncSession) -> None:
+    """Work pinned to a Ghost that can no longer take it goes back to any."""
+    pinned = (await session.execute(
+        select(AgentJob).where(AgentJob.status.in_(OPEN),
+                               AgentJob.agent_id.is_not(None)))).scalars().all()
+    able: dict[int, set[int]] = {}
+    for job in pinned:
+        if job.project_id not in able:
+            able[job.project_id] = {a.id for a in await _ghosts(session, job.project_id)}
+        if job.agent_id not in able[job.project_id]:
+            await _move_tasks(session, job, None)
+            job.agent_id = None
+
+
 async def reconcile(session: AsyncSession) -> None:
     """Every open task and session has a job that says what it is doing, and
     a job whose task ended has let go. Commits."""
@@ -553,6 +575,7 @@ async def reconcile(session: AsyncSession) -> None:
                                          "waiting", "paused")),
                 ~have.exists()).limit(200))).scalars().all():
         await job_of(session, m)
+    await _unstick(session)
     codes: set[int] = set()
     for job, m in (await session.execute(
             select(AgentJob, AgentMission)

@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import jobs
@@ -284,8 +284,12 @@ def not_orphaned():
     return or_(AgentTask.mission_id.is_(None),
                exists().where(AgentMission.id == AgentTask.mission_id,
                               AgentMission.status.in_(ACTIVE),
+                              # Time asleep is not charged: what counts is
+                              # whether it had time left when it lay down.
                               or_(AgentMission.deadline > datetime.now(UTC),
-                                  AgentMission.blocked_since.is_not(None))))
+                                  and_(AgentMission.blocked_since < AgentMission.deadline,
+                                       AgentMission.created_at
+                                       > datetime.now(UTC) - jobs.MAX_AGE))))
 
 
 #: Automatic work that pushes on something rather than looking at it.

@@ -6,7 +6,7 @@
 |---|---|
 | **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
-| **AI** | **Agentic usage** · [MCP setup and usage](mcp.md) |
+| **AI** | **Agentic usage** · [AI work queue](ai-queue.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
 | **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
@@ -166,7 +166,8 @@ a session that tests that host further.
   delete what is recorded about targets. It never covers users, Ghosts, scope or
   settings. Turning auto-approve off turns it off.
 - Everything goes out through a Ghost. With none online, the session waits.
-- There is one session for each host and port scan, and two run at a time in a
+- There is one session for each host and port scan, and they take turns in [the
+  AI work queue](ai-queue.md); up to ten are started at a time in a
   project. Each may take 20 turns, 240 minutes and 500,000 tokens.
 - nuclei runs leave out templates that try logins or overload a service.
 
@@ -184,6 +185,11 @@ was: a retry of a service-scoped session never widens to the whole host.
 
 Routes and roles are in the
 [reference](reference-agent.md#agentic-testing-sessions).
+
+## The queue
+
+All of this runs through [the AI work queue](ai-queue.md): limits, sleep and
+wake, pause and steer, goals, and more than one model connection.
 
 ## Skills and campaigns
 
