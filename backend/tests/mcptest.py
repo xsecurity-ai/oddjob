@@ -316,8 +316,11 @@ check("no tool takes a cloud credential",
       not _params & {"secret_key", "access_key_id", "client_secret", "api_token",
                      "tenant_id", "subscription_id"}, sorted(_params))
 check("no tool starts a mission", "start_mission" not in MANIFEST)
+_mcp_source = (_pathlib.Path(__file__).parent.parent / "oddjob_mcp.py").read_text()
 check("no tool can decide an approval",
-      not [n for n in MANIFEST if "approv" in n])
+      "/decide" not in _mcp_source and "/api/approvals" not in _mcp_source
+      and [n for n in MANIFEST if "approv" in n] == ["list_waiting_approvals"]
+      and not MANIFEST["list_waiting_approvals"].writes)
 
 print("\n--- the ghost's own protocol routes are not offered ---")
 # These authenticate with an agent credential, not a user API key. A tool

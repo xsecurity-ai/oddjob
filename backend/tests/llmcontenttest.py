@@ -310,10 +310,11 @@ bare = [f"{p.name}: {line.strip()}" for p in APP.rglob("*.py")
         and p.name != "llmcontent.py"]
 check("no caller adds a usage row without its text", not bare, bare)
 
-import oddjob_mcp  # noqa: E402
 
+# The token totals (/api/overview/usage) are counts; a call's text is under
+# /api/agent/usage, which nothing here may request.
 check("no MCP tool serves a call's text",
-      not [n for n in oddjob_mcp.MANIFEST if "usage" in n or "llm" in n])
+      "/api/agent/usage" not in (APP.parent / "oddjob_mcp.py").read_text())
 
 server.shutdown()
 print(f"\n{'=' * 56}\n  {ok} passed, {fail} failed\n{'=' * 56}")
