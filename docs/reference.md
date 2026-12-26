@@ -1231,10 +1231,22 @@ Mint a key in the API (`POST /api/auth/keys?name=mcp`). The MCP server is a
 thin client over the HTTP API, **not** a second path into the database, so it
 gets exactly the same per-project ACL as the browser. Over HTTP the key comes
 from each request's `Authorization` header (so one endpoint serves many keys);
-over stdio it is the `ODDJOB_API_KEY` in the environment. Eleven tools:
-`list_projects`, `create_project`, `list_targets`, `get_target`,
-`set_target_flags`, `list_ports`, `list_services`, `list_vulns`,
-`bulk_import`, `stats`, `whoami`.
+over stdio it is the `ODDJOB_API_KEY` in the environment. The tool list is in
+the [README](../README.md#driving-it-from-outside-the-mcp-server), and
+`GET /api/tools` returns it with each tool's arguments.
+
+The HTTP routes behind some of them, all with the same bearer key:
+
+| | |
+|---|---|
+| AI Tasks | `GET`/`POST /api/agent/missions?project=`, `GET .../warnings`, `GET .../{id}`, `POST .../{id}/stop` |
+| Target record | `GET /api/targets/{project}/{host}/dossier` |
+| Overview | `GET /api/overview`, `GET /api/overview/usage?bucket=day\|hour\|minute` |
+| CVSS | `cvss_vector` on `POST /api/vulns` and `PATCH /api/vulns/{id}`, `GET /api/vulns/cvss/score?vector=` |
+| Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |
+| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` |
+
+Cloud credentials are write-only over HTTP and absent from MCP.
 
 ## Tests
 
