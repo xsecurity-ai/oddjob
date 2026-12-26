@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import distinct, func, or_, select
+from sqlalchemy import distinct, func, inspect, or_, select
 from sqlalchemy import false as sa_false
 
 #: `select` is also the name of a tool parameter (which hosts to pick),
@@ -105,7 +105,10 @@ def _record_tools(project: Project, user: User, allow_writes: bool,
     """The create/edit/delete tools of `app/tooldefs.py` this person may use.
     What they hold is checked again on every call."""
     rank = ROLE_ORDER.get(role or "", -1)
-    site = user is None or user.is_site_admin      # None: the Tools page
+    # None: the Tools page. A user whose groups were never loaded is offered no
+    # site tools: loading them here would be I/O outside a coroutine.
+    site = user is None or ("groups" not in inspect(user).unloaded
+                            and user.is_site_admin)
     # Not at the top: a migration imports this package, and toolrun needs a
     # configured database to import.
     from .. import toolrun
