@@ -197,7 +197,7 @@ def build_repository_tools(session, project, user, allow_writes, scope_ids, role
                    "credential_id": {"type": "integer"}}, ["url"]),
              add_repository, writes=True,
              title="Add repository",
-             summary="Records a repository. A person confirms that it is authorized."),
+             summary="Records a repository for a person to confirm as authorized."),
         Tool("pull_repository", "Copy an authorized repository into Oddjob, read-only at "
              "the provider, and optionally scan it. An exposed .git needs a person's click.",
              _obj({**one, "ref": {"type": "string", "description": "branch, tag or commit"},
@@ -227,7 +227,7 @@ def build_repository_tools(session, project, user, allow_writes, scope_ids, role
              _obj({**one, "confirm": {"type": "string"}}, ["repository_id"]),
              delete_repository, writes=True,
              title="Delete repository",
-             summary="Deletes a repository and its copy. Its findings are kept.")]
+             summary="Deletes a repository and its copy, and keeps its findings.")]
 
 
 class _NoRequest:

@@ -58,6 +58,8 @@ LOOPS: tuple[Loop, ...] = (
          "Large scan results are imported", "importwork:worker"),
     Loop("assets", "JavaScript reading", "background",
          "Scripts served by targets are fetched and read", "assetwork:worker"),
+    Loop("repositories", "Repositories", "background",
+         "Pulled repositories are unpacked and scanned", "repos.work:worker"),
     Loop("software", "Known Software refresh", "background",
          "The software inventory follows new imports", "softwarework:worker"),
     Loop("version_match", "Version matching", "background",
