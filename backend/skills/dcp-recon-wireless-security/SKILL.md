@@ -66,6 +66,7 @@ airodump-ng -c <channel> wlan0 | grep "OPEN"
 ```bash
 # WPS vulnerability check
 wash -i wlan0 -C
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 reaver -i wlan0 -b <BSSID> -vv
 bully <BSSID> -c <channel> wlan0
 
@@ -173,6 +174,7 @@ proxmark3> hf mfdump
 nfc-list
 nfc-poll
 
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # Mifare Classic analysis
 mfoc -O mf_dump.bin
 
@@ -363,8 +365,8 @@ proxmark3-client
 | `aireplay-ng` | WiFi packet injection | ✅ |
 | `aircrack-ng` | WiFi encryption cracking | ✅ |
 | `wash` | WPS detection | ✅ |
-| `reaver` | WPS brute-force attack | ✅ |
-| `bully` | WPS brute-force attack | ✅ |
+| `reaver` | WPS brute-force attack (person only) | ✅ |
+| `bully` | WPS brute-force attack (person only) | ✅ |
 | `hcxpcapngtool` | PMKID extraction | ✅ |
 | `hashcat` | Password cracking | ✅ |
 | `hcitool` | Bluetooth device scanning | ✅ |

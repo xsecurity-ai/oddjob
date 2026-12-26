@@ -72,7 +72,7 @@ asyncio.run(get_endpoints())
 Key findings to record:
 - `SecurityMode: 1` (None) + `SecurityPolicy: http://opcfoundation.org/UA/SecurityPolicy#None` → plaintext, no signing. Traffic is readable in Wireshark.
 - `TokenType: 0` (Anonymous) accepted → no credentials needed.
-- `TokenType: 1` (UserName) present → attempt default/dictionary creds.
+- `TokenType: 1` (UserName) present → attempt default/dictionary creds (person only).
 
 ## Phase 3 — Auth testing
 
@@ -97,6 +97,8 @@ asyncio.run(anon_connect())
 ```
 
 ### Username/password dictionary attack
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 
 ```python
 import asyncio

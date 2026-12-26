@@ -12,7 +12,7 @@ version: "1.0.0"
 # MFA fatigue and help desk calls
 
 When you already hold valid credentials (from a prior credential-harvest
-phase, a breach dump, or password spray) but MFA blocks login, MFA
+phase, a breach dump, or password spray (person only)) but MFA blocks login, MFA
 fatigue is the bypass. Flood the target with push notifications — at
 3 AM, during meetings, repeatedly — until they approve one to make it
 stop. Combine with a help-desk impersonation vishing call for a
@@ -23,11 +23,15 @@ This is how Lapsus$ breached Uber and Cisco in 2022.
 ## Prerequisites
 
 - Valid `username:password` for the target user (from credential harvest,
-  password spray, or breach data).
+  password spray (person only), or breach data).
 - Knowledge of the target's MFA type (Microsoft Authenticator push,
   Duo push, Okta Verify, etc.).
 - A burner phone or VoIP line for vishing (`T1566.004`).
 - The `lure-deconfliction` handshake COMPLETE.
+
+Getting those credentials by password spray (person only):
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 
 ## Quick Reference
 

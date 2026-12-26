@@ -15,6 +15,8 @@ Exploits template engines that render user input, achieving RCE by injecting tem
 
 ## Default Credentials Fast-Path (when `default_credentials` is a co-tag)
 
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it. Without a person's go-ahead, skip this section and sign in with an account supplied for the test.
+
 When `default_credentials` appears alongside `ssti` in the challenge tags, attempt login FIRST before any template injection probing:
 
 ```bash

@@ -28,6 +28,8 @@ ldapsearch -x -H ldap://DC_IP -D 'USER@DOM' -w 'PASS' \
   sAMAccountName
 ```
 
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
+
 Or brute-force user discovery (only when no LDAP access):
 ```bash
 # Username list from OSINT, kerbrute validates which exist
@@ -69,7 +71,7 @@ forgotten accounts with weak passwords.
 
 ## 4. Userlist sources when zero-auth
 Without LDAP, your userlist comes from:
-- `kerbrute userenum` against common lists (jsmith.txt, statistically-common-usernames)
+- `kerbrute userenum` against common lists (jsmith.txt, statistically-common-usernames) (person only)
 - LinkedIn scrape → format conversion (`firstname.lastname`, `flastname`)
 - Github commit emails from company orgs
 - Email leaks (HIBP, Dehashed if op-authorized)

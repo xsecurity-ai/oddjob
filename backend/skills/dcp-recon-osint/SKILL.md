@@ -40,6 +40,7 @@ dig <target> MX +short
 ```
 
 ### Email Analysis Points
+- PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 - **Naming convention**: Determines brute-force pattern for credential stuffing
 - **Role-based emails**: security@, admin@, devops@ reveal team structure
 - **Personal domains**: Cross-reference with social media for password patterns

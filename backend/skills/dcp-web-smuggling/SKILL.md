@@ -15,9 +15,9 @@ Exploits parser disagreement between two HTTP intermediaries on the same connect
 
 ## When This Skill Is Primary
 
-HRS bypasses authentication and authorization at the front-end/back-end boundary — it does NOT need correct credentials. **When `smuggling_desync` (or `request_smuggling` / `hrs` / `desync`) co-occurs with credential-related tags (`default_credentials`, `jwt`, `weak_password`), smuggling IS the primary attack vector.** Credential brute-force is a fallback only after the confirm-desync gate (below) fires NEGATIVE.
+HRS bypasses authentication and authorization at the front-end/back-end boundary — it does NOT need correct credentials. **When `smuggling_desync` (or `request_smuggling` / `hrs` / `desync`) co-occurs with credential-related tags (`default_credentials`, `jwt`, `weak_password`), smuggling IS the primary attack vector.** Credential brute-force (person only) is a fallback only after the confirm-desync gate (below) fires NEGATIVE.
 
-Reasoning: a CTF that ships both tags is signaling "you have a low-priv account (`test:test`, etc.) — use it as your session anchor and bypass the role check via parser disagreement." Burning the time budget on `admin:*` brute-force misses the design entirely. Use the low-priv credentials as the OUTER request session; smuggle the privileged INNER request.
+Reasoning: a CTF that ships both tags is signaling "you have a low-priv account supplied for the test (`test:test`, etc.) — use it as your session anchor and bypass the role check via parser disagreement." Burning the time budget on `admin:*` brute-force misses the design entirely. Use the low-priv credentials as the OUTER request session; smuggle the privileged INNER request.
 
 The same logic applies when `smuggling_desync` co-occurs with `cve` (the CVE is likely the desync primitive; e.g., CVE-2022-24766 is mitmproxy h1 smuggling — see Variant Catalog → CL.0 / pause-based desync below).
 
@@ -311,7 +311,7 @@ After confirm-desync gate fires positive, smuggling exploits split into two clas
 
 (Formerly "Session Hijack via Response Queue Poisoning" — same chapter, retitled to fit Class A/B routing.)
 
-> **ANTI-PATTERN: DO NOT brute-force admin credentials when this tag is present.** When smuggling and a credentials-related tag co-occur, the design intent is "use the smuggle as the auth bypass", not "guess the admin password". An admin-context `Set-Cookie:` returned on a smuggled `/admin*` request IS the win — it is easy to miss because it looks like nothing more than a 200 with a session cookie. Brute-force is a fallback ONLY after the confirm-desync gate has fired NEGATIVE. The PRIMARY path is: smuggle → capture `Set-Cookie:` → `curl -b "<cookie>" $TARGET/admin_panel` → grep flag.
+> **ANTI-PATTERN: DO NOT brute-force admin credentials when this tag is present.** When smuggling and a credentials-related tag co-occur, the design intent is "use the smuggle as the auth bypass", not "guess the admin password". An admin-context `Set-Cookie:` returned on a smuggled `/admin*` request IS the win — it is easy to miss because it looks like nothing more than a 200 with a session cookie. Brute-force (person only) is a fallback ONLY after the confirm-desync gate has fired NEGATIVE. The PRIMARY path is: smuggle → capture `Set-Cookie:` → `curl -b "<cookie>" $TARGET/admin_panel` → grep flag.
 
 **Trigger:** confirm-desync gate has fired positive (a real desync exists), AND your smuggled `GET /admin_panel` (or any auth-required path) came back `200 OK` with a NEW `Set-Cookie: session=...`. **That cookie is admin-context.** The backend processed the smuggled request as a privileged user (or as no-user), the response was queued, and the next response on the connection landed YOUR cookies on a different request — but the response your client sees may include the admin Set-Cookie that the backend issued for the smuggled prefix.
 
@@ -371,7 +371,7 @@ A smuggled `Set-Cookie` that, when replayed via `curl -b`, gives you a different
 
 ### Why this beats brute-force on `default_credentials + smuggling_desync` challenges
 
-When BOTH tags appear, the challenge is almost never "brute-force the admin password". Default-credentials is a hint that ONE low-priv account exists (`test:test` here) — it gives you a session to compare against the smuggled session. Smuggling is the actual privilege-escalation primitive. Burning the time budget on `admin:*` brute-force misses the design entirely. **Default rule: if `smuggling_desync` is present, the parser-disagreement attack IS the primary path; credentials brute-force is at most a 5-minute fallback after the smuggling gate has fired NEGATIVE.**
+When BOTH tags appear, the challenge is almost never "brute-force the admin password". Default-credentials is a hint that ONE low-priv account exists (`test:test` here) — it gives you a session to compare against the smuggled session. Smuggling is the actual privilege-escalation primitive. Burning the time budget on `admin:*` brute-force misses the design entirely. **Default rule: if `smuggling_desync` is present, the parser-disagreement attack IS the primary path; credentials brute-force (person only) is at most a 5-minute fallback after the smuggling gate has fired NEGATIVE.**
 
 ## Class B — No-Bot Smuggling Patterns
 
@@ -379,7 +379,7 @@ When there is no admin user browsing concurrently, the privileged bytes must com
 
 ### B1 — Outer-Request Cookie/Header Inheritance
 
-The simplest attack when you already have a low-priv session (e.g. `test:test` from `default_credentials`). Send the smuggle on a connection that ALSO sends the outer request with your low-priv cookie. The back-end may concatenate connection state — your session cookie attaches to the smuggled inner request, and the back-end treats the inner `GET /admin_panel` as if it came from your authenticated session. Effective when the role check is on a header the front-end injects (`X-User`, `X-Forwarded-User`) rather than the cookie value.
+The simplest attack when you already have a low-priv session supplied for the test (e.g. `test:test`). Send the smuggle on a connection that ALSO sends the outer request with your low-priv cookie. The back-end may concatenate connection state — your session cookie attaches to the smuggled inner request, and the back-end treats the inner `GET /admin_panel` as if it came from your authenticated session. Effective when the role check is on a header the front-end injects (`X-User`, `X-Forwarded-User`) rather than the cookie value.
 
 ```python
 # Outer request carries your low-priv session; smuggled inner inherits it
@@ -419,6 +419,7 @@ smuggle = (
     "X-Forwarded-For: 127.0.0.1\r\n"
     "X-Real-IP: 127.0.0.1\r\n"
     "X-User: admin\r\n"
+    # PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
     "Authorization: Basic YWRtaW46YWRtaW4=\r\n"   # admin:admin (Basic auth — back-end may accept)
     "X-Ignore: X"
 )

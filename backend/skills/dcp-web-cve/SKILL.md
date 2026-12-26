@@ -159,6 +159,7 @@ CVE skill loaded?
 │   ├── get_cve returned >=1 CVE → for each, search_exploits(<CVE-ID>)
 │   │   ├── PoC version matches target → adapt (Pattern A/B/C) and fire
 │   │   ├── PoC requires authentication → first check `default_credentials` tag,
+│   │   │    PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 │   │   │    try admin/admin, admin/password, root/root, then login-form recon
 │   │   └── PoC fired → on RCE, run Step 4 post-exploit harvest
 │   └── get_cve returned 0 CVEs → check one level deeper:

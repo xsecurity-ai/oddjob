@@ -56,6 +56,8 @@ curl $TARGET/heapdump
 ```
 
 ## 4. Tomcat Manager
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 ```bash
 curl -u tomcat:tomcat $TARGET/manager/text/list
 # Default creds:

@@ -185,5 +185,119 @@ check("no tool in the app is built without a title",
 t = _own_packets(None, Tool("n", "d", {}, None, title="T", summary="S."), None)
 check("a mission's copy of a tool keeps both", (t.title, t.summary) == ("T", "S."))
 
+# ==================================== steps only a person may do
+# Trying a password somebody guessed is not the agent's to decide: it locks
+# accounts out, and most rules of engagement forbid it. A skill may still
+# explain it to a person, behind this line. Docs: "Steps only a person does".
+PERSON_ONLY = ("PERSON ONLY: this step is done by a person, and only where the "
+               "engagement's rules explicitly allow it. The agent never runs it.")
+_SECRET = (r"(?:password|passwd|credential|creds?|login|pin|passkey|otp|"
+           r"backup codes?|community[ -]strings?)")
+GUESSING = re.compile("|".join((
+    # Tools that do nothing else.
+    r"\b(?:hydra|ncrack|patator|onesixtyone|kerbrute|msolspray|teamfiltration|"
+    r"o365creeper|\w*passwordspray|reaver|bully|mfoc)\b", r"\b(?:medusa|crowbar) -",
+    r"(?<!heap )(?<!pool )(?<!jit )\b(?:re-?)?spray(?:s|ed|ing)?\b",
+    r"credential[ -]stuffing",
+    rf"\bdefault\b[^.|(\\]{{0,25}}\b{_SECRET}", r"\bdefault_creds\b", r"\bcommon defaults\b",
+    r"\bdefault sa\b", r"default-logins?\b",
+    rf"\b{_SECRET}s?\b.{{0,40}}\b(?:brut|guess|dictionary)",
+    rf"\b(?:brut\w*|guess\w*|dictionary)\b.{{0,40}}\b{_SECRET}",
+    r"brute-force user", r"brute: cycle",
+    r"(?<![\w/$])(?:admin|root|tomcat|test|guest|user)[:/](?:admin|root|tomcat|test|"
+    r"guest|user|password|toor|123456)(?![\w/])",
+    # One known login tried on many hosts, or one after another.
+    r"test creds across", r"local-admin reuse", r"^\d+\. reuse across", r"wrong codes",
+    # Lists fed to a login, and loops over wrong answers.
+    r"-p\w* \S*pass\w*\.txt", r"users\.txt -p ", r"\bin \$\(cat \S*(?:pw|pass|cred)",
+    r"\"pass(?:word)?\": ?\"wrong", r"seq (?:0|1) 9{4,}",
+)), re.I)
+#: Working on material already in hand: no login is attempted.
+OFFLINE = re.compile(r"hashcat|\bjohn\b|flask-unsign|jwt_tool|steg|\bcrack(?!map)|asleap|"
+                     r"signing secret|secret_key|\bhash(?:es)?\b.{0,20}offline", re.I)
+NEGATED = re.compile(r"\b(?:do not|don't|never|without|not|no|exclude)\b", re.I)
+#: What others do, how it is noticed and how it is stopped, how it is scored.
+NOT_A_STEP = re.compile(r"detection (?:signatures|& defen|and defen)|defen[sc]e|defender|"
+                        r"mitigation|remediation|severity|hardening|common findings", re.I)
+#: (skill, text on the line) that reads like one of the above and is not.
+EXCUSED = {
+    # The tester's own equipment.
+    ("dcp-mobile-ios-dynamic", "Cydia SSH cred"), ("dcp-postex-c2-mythic", "mythic_admin"),
+    # What a cracked ticket tends to hold; the cracking is offline.
+    ("dcp-ad-kerberoasting", "Default install passwords"),
+    ("dcp-postex-credential-access", "Password spray pattern: >5 Event"),
+    # An account the engagement was given.
+    ("dcp-web-smuggling", "supplied for the test"),
+}
+
+
+def unguarded(slug, body):
+    """Lines of `body` that have somebody try a password, with no line above
+    them saying that only a person does so. The line covers the rest of its
+    section and what is nested in it, and the heading it stands under."""
+    out, fenced, quiet, guarded, level, heading = [], False, False, 0, 0, None
+    anywhere = PERSON_ONLY in body
+    for n, line in enumerate(body.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        is_heading = not fenced and re.match(r"#+ ", line)
+        if is_heading:
+            level = len(line) - len(line.lstrip("#"))
+            # Under the title it would cover the whole skill, so it does not nest.
+            if not (1 < guarded < level):
+                guarded = 0
+            quiet, heading = bool(NOT_A_STEP.search(line)), None
+        if PERSON_ONLY in line:
+            guarded = level or 1
+            if heading in out:
+                out.remove(heading)
+            continue
+        if quiet or guarded or not GUESSING.search(line) or OFFLINE.search(line):
+            continue
+        # Prose may forbid it. A command has no way to.
+        if not fenced and NEGATED.search(line):
+            continue
+        # A mention in a table or a list, where the full line would not fit.
+        if anywhere and "(person only)" in line:
+            continue
+        if any(slug == s and part in line for s, part in EXCUSED):
+            continue
+        out.append(f"{n}: {line.strip()[:110]}")
+        if is_heading:
+            heading = out[-1]
+    return out
+
+
+print("\n== steps only a person may do ==")
+# Threat actor profiles say what a group did, and report skills how to write
+# up a finding. Neither is a procedure.
+STEPS = [s for s in tree if s.category not in ("Threat actors", "Reporting")]
+bare = {s.slug: hits for s in STEPS if (hits := unguarded(s.slug, s.body))}
+check("every step that tries a password says that only a person does it",
+      not bare, "\n" + "\n".join(f"        {k} {h}" for k, v in bare.items() for h in v))
+low = sorted(s.slug for s in tree if PERSON_ONLY in s.body and s.roe_tier != "operator-go")
+check("and a skill with such a step is operator-go", not low, low)
+
+_step = "## Tomcat\n```bash\ncurl -u tomcat:tomcat https://box.acme.example/manager\n```\n"
+check("the check sees a default credential", len(unguarded("x", _step)) == 1)
+check("and is satisfied by the line above it",
+      unguarded("x", _step.replace("```bash", f"{PERSON_ONLY}\n```bash")) == [])
+check("but not by the line in another section",
+      len(unguarded("x", f"## Other\n{PERSON_ONLY}\n{_step}")) == 1)
+for _text, _want in (
+        ("hydra -L users.txt -P words.txt ssh://192.0.2.7", 1),
+        ("nxc smb 192.0.2.7 -u users.txt -p 'Spring2026!'", 1),
+        ("Spray the password across the domain.", 1),
+        ("Brute-force the 6-digit OTP.", 1),
+        ("Try the vendor's default password.", 1),
+        ("Do not try default or guessed passwords.", 0),
+        ("hashcat -m 1000 ntlm.txt passwords.txt", 0),
+        ("Brute-force directories with ffuf.", 0),
+        ("Use a heap spray to place the object.", 0)):
+    check(f"{'sees' if _want else 'leaves'}: {_text}", len(unguarded("x", _text)) == _want)
+check("a prohibition does not excuse a command",
+      len(unguarded("x", "```\nhydra -l a -P p.txt ssh://192.0.2.7 # do not stop\n```")) == 1)
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

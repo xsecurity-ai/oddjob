@@ -32,7 +32,11 @@ A 2-3 sentence overview of what was found, the overall attack surface size, and 
 
 ## 2. Finding Document Template
 
-Each significant verified finding gets its own Markdown file in `./evidence/` named by canonical ID: `the Oddjob finding`. Do not create placeholder finding files. Use this template:
+Each significant verified finding gets its own Markdown file in `./evidence/` named by canonical ID: `the Oddjob finding`. Do not create placeholder finding files. Use this template.
+
+Its sample step 3 signs in as `root` with no password:
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 
 ````markdown
 ---

@@ -74,6 +74,7 @@ c.plc_cold_start()    # Restart with full init
 | S7-1500 | Password + challenge | CVE-2019-10936 (info leak), then offline crack |
 
 ```python
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # S7-1200/1500 password auth via snap7's set_session_password
 c.set_session_password("changeme")
 # Common defaults: "0000000", "siemens", "100", blank, vendor name
@@ -104,6 +105,7 @@ python3 leak.py 10.0.0.50
 If you have network access to TIA Portal (the engineering workstation) instead of just the PLC, you can:
 - Steal the project file (`.ap16`) — contains every PLC's logic, comments, possibly password hashes
 - Replace the project being deployed to inject persistent logic changes
+- PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 - Default TIA Portal SQL — port 1433 with default sa / no password on older installs
 
 ## References

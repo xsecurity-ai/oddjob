@@ -73,6 +73,10 @@ Pattern:
 - `GET /admin_panel` — checks only `session["user"] == "admin"`.
 - During the bcrypt window, `/admin_panel` returns admin content. After bcrypt, `/login` clears the session and returns 401.
 
+The burst below is a run of failed logins for a real account and can lock it.
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
+
 ```python
 python3 - <<'PY'
 import concurrent.futures, requests, time

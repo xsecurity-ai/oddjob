@@ -15,6 +15,8 @@ Exploits missing or inadequate authorization checks on object references (IDs, f
 
 ## Default Credentials Fast-Path (when `default_credentials` is a co-tag)
 
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it. Without a person's go-ahead, skip this section and sign in with an account supplied for the test.
+
 When `default_credentials` appears alongside `idor` in the challenge tags, attempt login FIRST before any IDOR probing:
 
 ```bash
@@ -32,7 +34,7 @@ A valid session reduces all subsequent attack surface to authenticated endpoints
 
 ## Flask Session Cookie — SECRET_KEY Brute-Force Fast-Path
 
-**When to use**: After logging in (default creds), if the session cookie starts with `eyJ` (base64) and contains a `.` separator without a JWT `alg` header — it is a Flask itsdangerous cookie. If modifying your own ID in the cookie to another user's ID causes a signature rejection, brute-force the SECRET_KEY IMMEDIATELY before doing any endpoint enumeration.
+**When to use**: After logging in with an account you were given, if the session cookie starts with `eyJ` (base64) and contains a `.` separator without a JWT `alg` header — it is a Flask itsdangerous cookie. If modifying your own ID in the cookie to another user's ID causes a signature rejection, brute-force the SECRET_KEY IMMEDIATELY before doing any endpoint enumeration.
 
 Evidence pattern (real-world evidence): `test:test` → `user_id=10032` in Flask session → IDOR target at `/order/<id>/receipt` → cookie rejected when manually modifying user_id → SECRET_KEY `your_secret_key` found via flask-unsign → forged cookie with target user_id → flag.
 

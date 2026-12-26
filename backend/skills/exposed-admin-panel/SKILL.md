@@ -33,10 +33,10 @@ not a guessed path's 404.
 - **Auth required?** An unauthenticated GET that returns the dashboard
   (not a redirect to login) is the finding. A `401`/`302-to-login` means
   auth is enforced — record that, do not call it bypassed.
-- **Default-credential check is operator-go, not a spray.** Testing one
-  documented default pair may be in scope; a credential spray is a
-  different, louder act — draft it for a human, never auto-queue it, and
-  stop before lockout (a few attempts can DoS an SSO/IdP).
+- **Do not try default or guessed passwords, and never spray them.** A person
+  may test one documented default pair, and only where the engagement's rules
+  explicitly allow it. The agent never runs it and never queues it: a few
+  attempts can lock accounts or DoS an SSO/IdP.
 
 ## Do not
 - Do not brute-force or enumerate users at volume.

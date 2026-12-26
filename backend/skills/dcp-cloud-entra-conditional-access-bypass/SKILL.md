@@ -42,6 +42,8 @@ Sign-in failure error codes reveal CA:
 Despite "basic auth deprecation", many tenants still allow SMTP-AUTH; ROPC (Resource Owner Password Credentials) over `oauth2/token` is also frequently NOT covered by CA (CA gates `Browser` + `Modern auth clients`, but ROPC sneaks through if the policy doesn't include `Other clients`).
 
 ### ROPC spray (no MFA prompt)
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 ```bash
 TARGET=<TARGET>; TENANT=<TENANT>
 for u in $(cat valid_users.txt); do
@@ -124,13 +126,13 @@ jq '.value[] | select(.grantControls.builtInControls | tostring | contains("mfa"
 If BG creds are recovered → unrestricted Global Admin login from any IP, no MFA.
 
 ## Chains
-- **`entra-enum` spray (no 53003) → ROPC password spray → mailbox** (CA gap on `Other clients`).
+- **`entra-enum` spray (no 53003) → ROPC password spray (person only) → mailbox** (CA gap on `Other clients`).
 - **Phished low-priv user with Application.ReadWrite.All → mint app cert → app-token bypasses all user CA** → tenant takeover.
 - **Discover BG account UPN → search internal wiki → unrestricted sign-in**.
 - **CA excludes `Microsoft Azure Management` for emergency cases → use that client_id for ARM ops while avoiding MFA**.
 
 ## Tools
-- **MSOLSpray / TeamFiltration** — ROPC password spray with CA-aware error parsing.
+- **MSOLSpray / TeamFiltration** — ROPC password spray with CA-aware error parsing. (person only)
 - **MailSniper** — EWS legacy-protocol pillage.
 - **AADInternals** `Invoke-AADIntPhoneSubscriberAuth` — Phone-Subscriber-Auth bypass (deprecated but still works in some tenants).
 - **roadtx** — arbitrary `client_id` + scope auth → CA-exclusion exploitation.

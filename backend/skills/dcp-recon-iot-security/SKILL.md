@@ -11,7 +11,7 @@ version: "1.0.0"
 
 # IoT device discovery and review
 
-IoT (Internet of Things) device security reconnaissance focuses on identifying, analyzing, and assessing vulnerabilities in embedded systems and IoT devices. This includes firmware extraction, protocol analysis, default credential verification, and vulnerability identification.
+IoT (Internet of Things) device security reconnaissance focuses on identifying, analyzing, and assessing vulnerabilities in embedded systems and IoT devices. This includes firmware extraction, protocol analysis, default credential verification (person only), and vulnerability identification.
 
 ## 1. Device Discovery and Identification
 
@@ -116,6 +116,8 @@ grep -E "(admin|root|password|secret|backdoor|shell|telnet|ssh)" strings.txt
 
 ## 4. Default Credential Checking
 
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
+
 ### Common Default Credentials
 ```bash
 # Try common admin credentials
@@ -185,6 +187,7 @@ curl -k https://<target_ip>
 curl -k https://<target_ip>/api
 curl -k https://<target_ip>/cgi-bin/
 
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # Check for authentication bypass
 curl -k -H "Authorization: Basic $(echo -n 'admin:admin' | base64)" https://<target_ip>
 ```
@@ -201,7 +204,7 @@ searchsploit upnp | grep -i iot
 ## 6. Vulnerability Scanning
 
 ### Common IoT Vulnerabilities
-- Default/weak credentials
+- Default/weak credentials (person only)
 - Hardcoded backdoors
 - Unauthenticated access
 - Command injection
@@ -318,6 +321,7 @@ az iot hub device list --hub-name <hub_name> -g <resource_group>
 
 ### Gaining Access
 ```bash
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # If default credentials work
 ssh admin@<target_ip>  # with default password
 
@@ -350,7 +354,7 @@ curl -k "https://<target_ip>/cgi-bin/;id"
 | `nmap` | Network scanning and service detection | ✅ |
 | `binwalk` | Firmware extraction and analysis | ✅ |
 | `strings` | String extraction from binaries | ✅ |
-| `hydra` | Brute-force credential attacks | ✅ |
+| `hydra` | Brute-force credential attacks (person only) | ✅ |
 | `mosquitto_sub` | MQTT client for testing | ✅ |
 | `coap-client` | CoAP protocol testing | ✅ |
 | `screen` | Serial terminal emulation | ✅ |

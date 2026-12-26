@@ -122,6 +122,7 @@ curl -s "https://<TARGET>/" | grep "attacker.com"
 Applications that rate-limit or IP-allowlist based on `X-Forwarded-For` or `X-Real-IP` without validating the source (i.e., trusting the client-supplied header rather than the proxy-appended one):
 
 ```bash
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # Bypass IP-based rate limit or allowlist
 for i in $(seq 1 20); do
   curl -s "${TARGET}/api/login" \

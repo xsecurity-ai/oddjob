@@ -46,6 +46,7 @@ The `<wsse:UsernameToken>` often carries `<wsse:Password>` in clear text. If the
 ```bash
 # WSPolicy may demand: Type="...#PasswordText"
 curl -sk -X POST -d @ws-attack.xml https://target/svc
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # Brute: cycle a username dict, observe response time/error class
 ```
 

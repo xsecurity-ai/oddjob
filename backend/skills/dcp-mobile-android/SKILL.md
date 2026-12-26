@@ -152,6 +152,8 @@ or devices w/ keystore bugs, keys extractable via:
 - TEE exploitation (rare, advanced)
 
 ### 3.5 PIN brute / passkey
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 Android 14+ passkey biometric flow — LockKnife exploits Android pre-A14
 keystore quirks. Modern Android raises the bar significantly.
 

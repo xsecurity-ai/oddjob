@@ -324,7 +324,8 @@ peepdf document.pdf -i             # interactive analysis
 ```
 1. file + strings + xxd (30 seconds) → category decision
 2. Category-specific triage (Phases 1-6 above)
-3. Quick wins first: hardcoded strings, empty passphrase, default creds
+3. Quick wins first: hardcoded strings, empty passphrase, default creds (person only)
+   PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 4. If stuck > 15 min: try adjacent technique (encoding layer, nested file)
 5. Note flag format from challenge description (e.g., FLAG{...}, ctf{...})
 6. Validate flag matches expected format before submitting

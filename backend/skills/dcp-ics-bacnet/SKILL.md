@@ -90,6 +90,7 @@ BBMD (BACnet Broadcast Management Device) forwards broadcasts across IP subnets.
 ### Vendor-specific overrides
 - Johnson Controls Metasys: `device.system-status` writable from network → restart device
 - Siemens Apogee: `program-state` writable → halt/run program objects
+- PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 - Honeywell Niagara: web UI on port 80/443 often unauth or default creds (`tridium/tridium`)
 
 ## Pivot from BACnet to OT network

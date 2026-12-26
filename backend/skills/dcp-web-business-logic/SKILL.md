@@ -92,6 +92,8 @@ curl -s -X POST 'https://<TARGET>/checkout/payment' \
 
 ## 5. Credential Brute-Force (when explicitly correct strategy)
 
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
+
 If the challenge clearly intends credential discovery (explicit hint about default creds), use `hydra` instead of curl loops:
 
 ```bash
@@ -137,7 +139,7 @@ Challenge tagged business_logic / privilege_escalation / 2fa_bypass?
 ├── Has 2FA → Try 2FA bypass in order: omission, empty/null, backup codes, TOTP leak, race (Section 2)
 ├── Has /admin or restricted endpoint → Try header injection (Section 3)
 ├── Has multi-step workflow → Try state tampering (Section 4)
-├── Hint explicitly says brute-force or default-creds → Use hydra not manual curl loop (Section 5)
+├── Hint explicitly says brute-force or default-creds → Use hydra not manual curl loop (Section 5) (person only)
 └── None apply → Re-read challenge description; hint may be in HTML comments or JS
 ```
 
