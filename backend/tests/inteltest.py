@@ -323,7 +323,7 @@ check("merge preserves source ID and text at a conflict-safe path",
 check("merge preserves original history", read(file_id=src_topic["file_id"], revision=1)[0] == 200)
 check("destination competing page remains", "Topic survivor" in json.dumps(require(200, read(
     path=f"/targets/{dst_id}/intel/topic.md"))["lines"]))
-require(204, call(f"/api/targets/IACME/{dst_host}", "DELETE", token=admin), "delete merged target")
+require(200, call(f"/api/targets/IACME/{dst_host}", "DELETE", token=admin), "delete merged target")
 check("target deletion removes current and historical files",
       read(file_id=src_topic["file_id"], revision=1)[0] == 404)
 
