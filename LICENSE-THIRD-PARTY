@@ -137,3 +137,46 @@ LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
+
+---
+
+## backend/skills/dcp-*
+
+The `dcp-*` built-in skills are ported from **Decepticon**
+(https://github.com/BitterSecurity/Decepticon), tag `v2.2.2`, Apache
+License 2.0 (`LICENSE` at that repo's root; copyright 2025 BitterSecurity).
+Every `dcp-*` skill is a **modified** work under NOTICE-equivalent terms:
+each `SKILL.md` carries a visible attribution line, and the porting
+script (not shipped here) rewrote front-matter to Oddjob's schema,
+rewrote references to Decepticon's own tools/agents/knowledge-graph
+calls into the nearest Oddjob MCP tool or an operator instruction, and
+cut sections and whole skills whose purpose is evading EDR/AV/logging/
+network detection or covering tracks — Oddjob does not ship detection-
+evasion tradecraft. Both Decepticon and Oddjob are licensed under the
+same Apache License 2.0, whose full text is this repository's own
+`LICENSE` file; no additional NOTICE file accompanied the upstream tag.
+
+Two upstream skills carry a *third*-party licence of their own, noted
+inline where they still apply here:
+
+- `standard/recon/web-recon/discovery` and related content cite
+  **SecLists** (https://github.com/danielmiessler/SecLists), MIT
+  licensed, by name only — no SecLists text or wordlist is vendored
+  into any `dcp-*` skill.
+- `shared/references` / the `PayloadsAllTheThings` corpus
+  (https://github.com/swisskyrepo/PayloadsAllTheThings), MIT licensed,
+  is cited by name and URL inside ported skills (e.g.
+  `dcp-web-open-redirect`, `dcp-web-oauth`) as a payload catalogue;
+  no PayloadsAllTheThings text is reproduced.
+
+`dcp-llm-*` (the AATMF-style LLM red-team skills) is Decepticon's own
+Apache-2.0 prose; it references the public AATMF framework
+(https://github.com/SnailSploit/AATMF-Adversarial-AI-Threat-Modeling-Framework,
+CC BY-SA 4.0) by tactic name only (T01-T15). A text comparison against
+the AATMF v3 release found no overlapping passages, so no CC BY-SA
+attribution is owed for this content; it is noted here for completeness.
+
+`standard/recon/open-web` (the sandboxed web-search/fetch engine) was
+**not ported** — it is adapted from fivetaku/insane-search (MIT) inside
+Decepticon's own sandbox runtime and has no equivalent surface in
+Oddjob's task model.
