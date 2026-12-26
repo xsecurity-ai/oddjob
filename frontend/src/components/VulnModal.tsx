@@ -29,6 +29,8 @@ import { useAuth } from '../lib/auth'
  *  the line breaks in a tool's output usually mean something. */
 import { IntelBacklinks } from './IntelBacklinks'
 import { CvssField } from './CvssField'
+import { AddRepositoryDialog } from './RepositoryDialogs'
+import { openRepository, shortCommit } from '../lib/repositories'
 
 function Prose({ label, text }: { label: string; text: string | null | undefined }) {
   if (!text?.trim()) return null
@@ -320,6 +322,7 @@ export function VulnModal({ id, onClose, onHost }: {
   // sits in front because the row is gone from every table, export
   // and report afterwards; proofs are kept (the server nulls their
   // link) as evidence it was real.
+  const [pulling, setPulling] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const del = useMutation({
     mutationFn: () => api.deleteVuln(id as number),
@@ -456,6 +459,24 @@ export function VulnModal({ id, onClose, onHost }: {
                 </Box>
               ))}
             </Stack>
+
+            {data.repository_id != null && (
+              <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
+                <Button size="small" variant="outlined" onClick={() => {
+                  onClose()
+                  openRepository(data.project_code, data.repository_id!, data.file_path, data.line_number)
+                }}>View in repository</Button>
+                <Typography variant="caption" color="text.secondary">Read at commit {shortCommit(data.repo_commit)}</Typography>
+              </Stack>
+            )}
+            {data.recheck_commit && (
+              <Alert severity="warning">Code changed, check again. The verdict below was given before commit{' '}
+                {shortCommit(data.recheck_commit)} changed this code. It is kept until you set it again.</Alert>
+            )}
+            {data.exposed_git_url && canWrite(data.project_code) && (
+              <Alert severity="info" action={<Button size="small" onClick={() => setPulling(true)}>Pull repository</Button>}>
+                This site exposes a .git directory, so its source code can be read from {data.exposed_git_url}.</Alert>
+            )}
 
             <Divider sx={{ borderColor: alpha(neon.purple, 0.25) }} />
 
@@ -746,6 +767,11 @@ export function VulnModal({ id, onClose, onHost }: {
         )}
       </DialogContent>
     </Dialog>
+
+    {pulling && data?.exposed_git_url && (
+      <AddRepositoryDialog project={data.project_code} onClose={() => setPulling(false)}
+        initial={{ url: data.exposed_git_url, access: 'exposed_git', found_by_vuln_id: data.id }} />
+    )}
 
     {confirmingDelete && (
       <Dialog open onClose={() => !del.isPending && setConfirmingDelete(false)}>

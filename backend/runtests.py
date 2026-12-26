@@ -266,6 +266,7 @@ SUITES = [
     # the re-score and the filter.
     "tests/secretvalidatetest.py",
     "tests/secretautoverifytest.py",
+    "tests/repotest.py",
     "tests/trapstest.py",
     "tests/vulnlifecycletest.py",
     "tests/vulndedupetest.py",
@@ -520,6 +521,10 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # race its assertions about their state. secretautoverifytest
            # drives the worker's `project_tick` by hand instead.
            "ODDJOB_SECRET_AUTOVERIFY": "0",
+           # Pulled repositories: unpacked by the suite's own worker, into a
+           # directory of this run's.
+           "ODDJOB_REPO_WORKER": "0",
+           "ODDJOB_REPO_DIR": str(TMP / f"ms-repos-{port}"),
            # Per-suite, and NOT the default /var/lib/oddjob/geoip: a
            # suite that places a database file here must not be able to
            # write into a real installation's, and the server under

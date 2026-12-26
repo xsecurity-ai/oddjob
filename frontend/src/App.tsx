@@ -8,6 +8,7 @@ import TuneIcon from '@mui/icons-material/TuneOutlined'
 import FolderIcon from '@mui/icons-material/FolderOutlined'
 import DnsIcon from '@mui/icons-material/DnsOutlined'
 import LanIcon from '@mui/icons-material/LanOutlined'
+import RepositoryIcon from '@mui/icons-material/SourceOutlined'
 import SoftwareIcon from '@mui/icons-material/Inventory2Outlined'
 import BugReportIcon from '@mui/icons-material/BugReportOutlined'
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined'
@@ -52,6 +53,7 @@ const TargetsView = lazy(loadTargets)
 const IntelView = lazy(() => import('./views/IntelView').then((m) => ({ default: m.IntelView })))
 const preloadTargets = () => { void loadTargets().catch(() => {}) }
 const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ default: m.ServicesView })))
+const RepositoriesView = lazy(() => import('./views/RepositoriesView').then((m) => ({ default: m.RepositoriesView })))
 const SoftwareView = lazy(() => import('./views/SoftwareView').then((m) => ({ default: m.SoftwareView })))
 const VulnsView = lazy(() => import('./views/VulnsView').then((m) => ({ default: m.VulnsView })))
 const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ default: m.OverviewView })))
@@ -398,6 +400,7 @@ export default function App() {
                icon: <PublicIcon fontSize="small" /> }] satisfies NavLeaf[])
           : []),
         { key: 'software', label: 'Software', icon: <SoftwareIcon fontSize="small" /> },
+        { key: 'repositories', label: 'Repositories', icon: <RepositoryIcon fontSize="small" /> },
       ],
     },
     { key: 'vulns', label: 'Vulns', icon: <BugReportIcon fontSize="small" /> },
@@ -468,6 +471,7 @@ export default function App() {
     intel: <IntelView key={scope ?? 'all'} route={route} onNavigate={push} />,
     services: <ServicesView project={scope} />,
     software: <SoftwareView key={scope ?? 'all'} project={scope} />,
+    repositories: <RepositoriesView key={scope ?? 'all'} project={scope} />,
     vulns: <VulnsView project={scope} />,
     coverage: <CoverageView project={scope} />,
     lineage: <LineageView project={scope} />,

@@ -431,6 +431,9 @@ export interface Vuln {
   port: number | null; protocol: string | null
   /** Source location for code findings (SAST/SCA). null for network. */
   file_path: string | null; line_number: number | null
+  /** The repository a source code finding is in, the commit it was read
+   *  at, and the commit whose changes put its verdict in doubt. */
+  repository_id?: number | null; repo_commit?: string | null; recheck_commit?: string | null
   description: string | null; remediation: string | null
   external_id: string | null
   created_at: string; updated_at: string
@@ -831,6 +834,8 @@ export interface VulnDetail extends Vuln {
   cvss_pending?: string | null
   has_secret?: boolean
   secret_validation_detail?: SecretValidationDetail | null
+  /** An exposed `.git` this finding names, which a person may pull. */
+  exposed_git_url?: string | null
   occurrences: VulnOccurrence[]
   /** Whether the hosts were grouped by identifier or by title. */
   grouped_by: string

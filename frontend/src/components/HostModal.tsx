@@ -25,6 +25,7 @@ import { useStoredFlag } from '../lib/useStoredFlag'
 import { useAuth } from '../lib/auth'
 import { parse, push, replace, useRouteParam } from '../lib/route'
 import { openTargetIntel } from '../lib/intel'
+import { RepositoryLinks } from './RepositoryLinks'
 import { REACHABILITY, REACHABILITY_OPTIONS } from '../lib/waf'
 import { neon, glow } from '../theme'
 
@@ -788,6 +789,10 @@ function Body({ project, host, wafFirst, onVuln }: {
       </Section>
 
       {/* Legacy data stays visible, but Intel is where maintained synthesis belongs. */}
+      <Section title="Repositories">
+        <RepositoryLinks project={project} targetId={t.id} canWrite={canWrite(project)} />
+      </Section>
+
       <Section title="Legacy Notes" count={t.notes ? 1 : 0}>
         <Box sx={{
           whiteSpace: 'pre-wrap', fontSize: 12.5, color: neon.text, lineHeight: 1.6,

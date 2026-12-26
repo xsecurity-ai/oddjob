@@ -34,6 +34,8 @@ id_rsa*
 *.nmap
 evidence/
 loot/
+# Source code pulled into a project: a client's, and full of secrets.
+backend/data/repos/
 scans/
 recon/
 

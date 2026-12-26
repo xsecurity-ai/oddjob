@@ -111,9 +111,14 @@ def record_triage(v: Vuln, triage: str, note: str | None,
     """
     moved = v.triage != triage
     noted = (not moved and note is not None and note != v.triage_note)
+    if not (moved or noted) and v.recheck_commit:
+        # "Code changed, check again": the same verdict given now IS news,
+        # and the note already there still explains it.
+        noted, note = True, v.triage_note
     if moved or noted:
         v.triage = triage
         v.triage_note = note
+        v.triage_commit, v.recheck_commit = v.repo_commit, None
         v.triage_by = actor
         v.triage_at = at or datetime.now(UTC)
     return moved, noted

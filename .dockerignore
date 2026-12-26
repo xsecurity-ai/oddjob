@@ -18,6 +18,7 @@
 **/.env
 **/*.pem
 **/*.key
+backend/data/repos/
 
 docs/
 .github/

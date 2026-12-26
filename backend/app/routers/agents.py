@@ -23,6 +23,7 @@ path that drifts.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import ipaddress
 import json
@@ -114,6 +115,8 @@ from ..models import (
     Project,
     ProxyConnection,
     ProxyGrant,
+    Repository,
+    RepositoryPull,
     Setting,
     ShellSession,
     Target,
@@ -122,6 +125,11 @@ from ..models import (
     Vuln,
     WebAsset,
 )
+from ..repos import creds as repo_creds
+from ..repos import paths as repo_paths
+from ..repos import service as repo_service
+from ..repos import urls as repo_urls
+from ..repos.work import worker as repo_worker
 from ..scopegate import as_host, check_task_targets, index_for, refuse, task_hosts
 from ..security import (
     effective_role,
@@ -629,6 +637,9 @@ TASK_KINDS: dict[str, str | None] = {
     #: `secretvalidate.apply_result` in `submit_result`. Queued ONLY by
     #: `POST /api/vulns/{id}/secret/validate` -- see OWN_ROUTE_KINDS.
     "secret_validate": None,
+    #: Fetch a repository's objects and send them home (app/repos/). Queued
+    #: ONLY from the repository -- see OWN_ROUTE_KINDS.
+    "repo_pull": None,
     "install": None,
     "shell": None,
 }
@@ -1806,6 +1817,8 @@ SCOPED_KINDS = tuple(k for k in TASK_KINDS if k not in ("install",))
 OWN_ROUTE_KINDS: dict[str, str] = {
     "secret_validate": ("queue secret validation from the finding: "
                         "POST /api/vulns/{id}/secret/validate"),
+    "repo_pull": ("pull a repository from its own record: "
+                  "POST /api/repositories/{id}/pull"),
 }
 
 #: The external tool each kind needs on the agent. The authoritative
@@ -2203,7 +2216,8 @@ def _retryable(error: str) -> bool:
 #: to another ghost answers a different question, and sending the same
 #: edited POST twice because the first ghost's report was lost is a
 #: second real request at a client.
-NO_REQUEUE_KINDS = ("replay",)
+#: `repo_pull` too: the person was told which address the provider would see.
+NO_REQUEUE_KINDS = ("replay", "repo_pull")
 
 #: How a ghost reports a task that was in flight when the ghost ITSELF
 #: stopped (ghost/internal/agent/runstate.go, `interruptedMark`). Every
@@ -4392,6 +4406,8 @@ def _subject(kind: str, args: dict) -> str:
         if isinstance(v, list) and v:
             head = ", ".join(str(x) for x in v[:3])
             return head + (f" and {len(v) - 3} more" if len(v) > 3 else "")
+    if kind == repo_service.KIND:
+        return str(args.get("repository") or "repository")
     if kind == "install":
         return ", ".join(str(x) for x in (args.get("tools") or [])) or "tools"
     return "—"
@@ -7495,6 +7511,97 @@ async def _validation_secret(session: AsyncSession, t: AgentTask,
                          or sec.detector or "")}
 
 
+async def _repo_task(session: AsyncSession, task_id: int, a: Agent
+                     ) -> tuple[AgentTask, RepositoryPull, Repository, Project]:
+    """The pull a running `repo_pull` task of THIS agent is for.
+
+    The authorisation is asked again here, not trusted from queue time: a
+    repository taken out of scope since is not read, and its credential
+    does not leave this server.
+    """
+    t = await session.get(AgentTask, task_id)
+    if t is None or t.agent_id != a.id or t.kind != repo_service.KIND:
+        raise HTTPException(404, "no such task for this agent")
+    pull = (await session.execute(select(RepositoryPull).where(
+        RepositoryPull.task_id == t.id))).scalars().first()
+    if pull is None:
+        raise HTTPException(404, "that repository was deleted")
+    if t.status not in ("claimed", "running") or t.cancel_requested_at is not None \
+            or pull.status not in ("queued", "fetching"):
+        raise HTTPException(409, "that task is not a running pull")
+    repo = await session.get(Repository, pull.repository_id)
+    pr = await session.get(Project, repo.project_id)
+    if pr.id != t.project_id:
+        raise HTTPException(404, "no such task for this agent")
+    why = roe.refusal(pr, t.kind) or await repo_service.refusal(session, pr, repo)
+    if why:
+        raise HTTPException(403, f"not released: {why}")
+    return t, pull, repo, pr
+
+
+@router.get("/tasks/{task_id}/repository", response_model=dict)
+async def task_repository(task_id: int, a: Agent = Depends(agent_from_key),
+                          session: AsyncSession = Depends(get_session)):
+    """What a `repo_pull` fetches, and with what. Audited every time.
+
+    Held to what `task_secret` is: the agent's own identity, a task it was
+    assigned, only while it runs. The response travels sealed.
+    """
+    t, pull, repo, pr = await _repo_task(session, task_id, a)
+    lim = await repo_service.limits(session)
+    try:
+        got = await repo_creds.reveal(session, repo)
+    except repo_creds.CredentialError as e:
+        raise HTTPException(409, str(e)) from None
+    pull.status, repo.status = "fetching", "pulling"
+    if got:
+        await audit.record(
+            session, "agent", "repository.credential.release", project_code=pr.code,
+            detail=f"released the {got[0]} for repository {repo.id} to agent "
+                   f"{a.name!r} for pull {pull.id} (task {t.id})")
+    await session.commit()
+    await repo_service.changed(pr.code)
+    return {"url": repo.url, "ref": pull.ref or "", "full_history": pull.full_history,
+            "exposed": repo.access == "exposed_git", "max_bytes": lim["max_bytes"],
+            "cred_kind": got[0] if got else "",
+            "username": (repo_urls.token_username(repo.provider, got[1])
+                         if got and got[0] == "token" else ""),
+            "secret": got[2] if got else "", "host_key": repo.ssh_host_key or ""}
+
+
+class RepoPartIn(BaseModel):
+    offset: int = Field(ge=0)
+    data: str = Field(max_length=12 * 1024 * 1024)
+
+
+@router.post("/tasks/{task_id}/repository/part", response_model=dict)
+async def task_repository_part(task_id: int, body: RepoPartIn,
+                               a: Agent = Depends(agent_from_key),
+                               session: AsyncSession = Depends(get_session)):
+    """One piece of the pack, in order. Resending a piece is harmless."""
+    _, pull, _, _ = await _repo_task(session, task_id, a)
+    lim = await repo_service.limits(session)
+    try:
+        data = base64.b64decode(body.data, validate=True)
+    except ValueError:
+        raise HTTPException(422, "data is not base64") from None
+    if body.offset + len(data) > lim["max_bytes"]:
+        raise HTTPException(413, f"the repository is over the "
+                                 f"{lim['max_bytes'] >> 20} MB limit")
+    path = repo_paths.incoming() / f"{pull.id}.pack"
+
+    def put() -> int:
+        have = path.stat().st_size if path.exists() else 0
+        if body.offset > have:
+            return have
+        with open(path, "r+b" if path.exists() else "xb") as fh:
+            fh.seek(body.offset)
+            fh.write(data)
+            fh.truncate()
+        return body.offset + len(data)
+    return {"have": await asyncio.to_thread(put)}
+
+
 async def _late_cancelled_result(session: AsyncSession, a: Agent,
                                  t: AgentTask, body: ResultIn) -> dict:
     """A result for a task the server already closed out as cancelled.
@@ -7886,6 +7993,9 @@ async def submit_result(task_id: int, body: ResultIn,
                                  if requeued else "")
                               + (f" exit={t.exit_code}" if t.exit_code is not None else "")
                               + (f" import={t.import_as}" if t.import_as else ""))
+    if t.kind == repo_service.KIND:
+        # Finished either way; the unpacking is the worker's (app/repos/work.py).
+        repo_worker.wake()
     if t.kind == secretvalidate.KIND and t.status in ("failed", "cancelled"):
         # Ended with no verdict: the finding must not read `pending` for
         # ever. A requeued attempt stays pending -- it may yet answer.

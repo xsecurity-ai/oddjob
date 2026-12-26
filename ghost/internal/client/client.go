@@ -19,6 +19,7 @@ import (
 	"github.com/xsecurity-ai/oddjob/ghost/internal/identity"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/livedriver"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/shell"
+	"github.com/xsecurity-ai/oddjob/ghost/internal/tasks"
 )
 
 type Client struct {
@@ -694,6 +695,27 @@ func (c *Client) ValidationSecret(ctx context.Context, id int64) (string, string
 		return "", "", err
 	}
 	return out.Secret, out.Detector, nil
+}
+
+// RepoSource fetches what a `repo_pull` task reads, and with what. The
+// server asks its authorisation again before it answers and audits the
+// release of a credential.
+func (c *Client) RepoSource(ctx context.Context, id int64) (tasks.RepoFetch, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var out tasks.RepoFetch
+	err := c.do(ctx, http.MethodGet,
+		fmt.Sprintf("/api/ghosts/tasks/%d/repository", id), nil, &out)
+	return out, err
+}
+
+// RepoPart sends one piece of a pulled repository. Resending is harmless.
+func (c *Client) RepoPart(ctx context.Context, id, offset int64, data []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	return c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/ghosts/tasks/%d/repository/part", id),
+		map[string]any{"offset": offset, "data": data}, nil)
 }
 
 // ReplayPlan is what a browser replay is told, and what it is NOT told.

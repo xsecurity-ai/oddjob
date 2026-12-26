@@ -57,6 +57,7 @@ from .routers import (
     projects,
     reports,
     reports_draft,
+    repositories,
     research,
     rest,
     scans,
@@ -228,6 +229,10 @@ async def lifespan(app: FastAPI):
     # on `validate_secrets` (owner's decision; see app/secretautoverify.py).
     from .secretautoverify import worker as secret_autoverify
     secret_autoverify.start()
+
+    # Unpacks pulled repositories and scans the copies. See app/repos/work.py.
+    from .repos.work import worker as repo_worker
+    repo_worker.start()
 
     # Missions: the agent working a goal an operator gave it. Inert until
     # someone starts one. See app/agent/missions.py.
@@ -728,6 +733,7 @@ async def lifespan(app: FastAPI):
     await _ds_worker.close()
     await slack_worker.stop()
     await secret_autoverify.stop()
+    await repo_worker.stop()
     await slack_digest.stop()
     # Last: everything above can still be audited on its way out, and a
     # queue thrown away at shutdown is a gap in the trail that nothing
@@ -891,6 +897,7 @@ setup_tracing(app, metrics_enabled=_metrics_on)
 
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,
+          repositories.router,
           explore.router, exploration.router, planner.router, actions.router,
           settings.router, skills.router, facts.router, overview.router,
               toolcatalog.router,
@@ -1044,6 +1051,7 @@ if _DIST.is_dir():
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
                   "settings", "health", "agent", "c2", "timeline", "software", "intel",
+                  "repositories",
                   "skills", "overview", "tools", "aitasks", "sessions", "approvals")
 
     @app.get("/{full_path:path}", include_in_schema=False)

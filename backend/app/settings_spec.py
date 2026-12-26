@@ -613,6 +613,30 @@ SPEC = [
              "engagement is governed separately: it follows that switch, and "
              "changing anyone's role additionally requires the person who "
              "sent the message to hold admin on that engagement."},
+    # -------------------------------------------------------- repositories
+    {"key": "repos.max_mb", "group": "Repositories",
+     "label": "Largest repository (MB)", "type": "number", "default": 500,
+     "help": "Applies to what is downloaded and to the unpacked files. A "
+             "repository over it is refused, not cut short."},
+    {"key": "repos.quota_gb", "group": "Repositories",
+     "label": "Disk space for all repositories (GB)", "type": "number",
+     "default": 10,
+     "help": "Copies are kept on this server's data volume, not in the "
+             "database. Over this total, new pulls are refused until "
+             "something is deleted."},
+    {"key": "repos.max_files", "group": "Repositories",
+     "label": "Most files in one repository", "type": "number",
+     "default": 50000},
+    {"key": "repos.max_file_mb", "group": "Repositories",
+     "label": "Largest single file (MB)", "type": "number", "default": 5,
+     "help": "A larger file is left out of the copy and counted, so the page "
+             "says how many are missing."},
+    {"key": "repos.osv_lookup", "group": "Repositories",
+     "label": "Check dependencies against osv.dev", "type": "bool",
+     "default": True,
+     "help": "Sends the names and versions of a repository's dependencies to "
+             "osv.dev, and nothing else: no code, project or client name. "
+             "Off lists dependencies without checking them."},
 ]
 
 # Per-source amass API keys, one write-only secret each. Generated from

@@ -149,7 +149,10 @@ TARGET_KEYS = ("targets", "target", "hosts", "host", "url", "urls")
 #: it can only narrow a crawl the subject already cleared. Tested as a
 #: host it is refused on every project, which made the feature
 #: unusable rather than safer.
-NON_TARGET_KEYS = frozenset({"template", "scope", "out_of_scope"})
+#: `repository` is a repo_pull's display name (`acme.example/app`). The
+#: Ghost gets the address over its sealed channel, after the repository's
+#: own authorisation is checked (app/repos/service.py).
+NON_TARGET_KEYS = frozenset({"template", "scope", "out_of_scope", "repository"})
 
 #: Everything else in the args dict is read too -- see `task_hosts`.
 #: This used to be an allowlist of six keys and nothing else, which

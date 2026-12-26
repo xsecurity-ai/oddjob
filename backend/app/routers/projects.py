@@ -1,6 +1,7 @@
 """Projects. Every target belongs to exactly one."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -24,6 +25,7 @@ from ..models import (
     ProjectContact,
     ProjectScope,
     ProjectSlackMember,
+    Repository,
     Service,
     Target,
     TargetShare,
@@ -33,6 +35,7 @@ from ..models import (
     utcnow,
 )
 from ..query import apply_search, apply_sort, paginate
+from ..repos import paths as repo_paths
 from ..schemas import (
     AclOut,
     AgentOverride,
@@ -912,7 +915,12 @@ async def _violations(session: AsyncSession, pr: Project) -> list[ViolationOut]:
         select(Target).where(in_project(pr.id))
         .order_by(Target.host))).scalars().all()
     bad = [(t, idx.check(t.host, t.ip_addresses)) for t in rows]
-    bad = [(t, r) for t, r in bad if not r.allowed]
+    # A repository's own row is not a host. Whether it may be read is on the
+    # repository, where somebody confirmed it (app/repos/service.py).
+    source = set((await session.execute(select(Repository.target_id).where(
+        Repository.project_id == pr.id,
+        Repository.authorized_at.is_not(None)))).scalars())
+    bad = [(t, r) for t, r in bad if not r.allowed and t.id not in source]
     if not bad:
         return []
 
@@ -1661,8 +1669,10 @@ async def delete_project(project: str, confirm: str = Query(
             handed += 1
     if handed:
         lost += f"; {handed} shared target(s) handed to their other project(s)"
+    source = repo_paths.project_dir(pr.id)
     await session.delete(pr)
     await session.commit()
+    await asyncio.to_thread(repo_paths.remove, source)
     await audit.record(session, "ui", "project.delete", user=user,
                        project_code=code,
                        detail=f"deleted {code} ({pname}) with {lost}",

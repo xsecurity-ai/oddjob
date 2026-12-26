@@ -1232,6 +1232,13 @@ class VulnOut(_VulnFields):
     triage_note: str | None = None
     triage_by: str | None = None
     triage_at: datetime | None = None
+    #: For a finding in a pulled repository (app/repos/): which one, the
+    #: commit its line is in, the commit the verdict was given on, and the
+    #: later commit whose code there is different ("check again").
+    repository_id: int | None = None
+    repo_commit: str | None = None
+    triage_commit: str | None = None
+    recheck_commit: str | None = None
 
     #: CVSS 3.1 base vector, the score worked out from it, and who chose
     #: it: `model` (a suggestion nobody has saved) or `person`.
