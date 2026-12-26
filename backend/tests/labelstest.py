@@ -11,7 +11,7 @@ _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 import asyncio  # noqa: E402
 import re  # noqa: E402
 
-from app import skillindex, skills  # noqa: E402
+from app import skillindex, skills, tooldefs  # noqa: E402
 from app.agent.missions import _own_packets  # noqa: E402
 from app.agent.tools import Tool  # noqa: E402
 from app.routers.toolcatalog import catalog  # noqa: E402
@@ -45,7 +45,7 @@ PROPER = set("""
     Cozy Dark Directory Django Double Dragon Dropping Electron Elephant Elfin Energy
     Entra ESC1 Fancy FIN7 Firebase Flutter FragAttacks Ghidra Ghost Ghosts Grafana Group
     Havoc Kubernetes Linux Low Microsoft Modbus MuddyWater Mythic NetExec Next.js Nmap
-    Nuclei Oddjob OilRig Panda PassRole Prometheus Reaper S7 Sandstorm SideWinder Spider
+    Nuclei Oddjob OilRig Panda PassRole Prometheus Reaper S7 Sandstorm SideWinder Slack Spider
     Spring Stone Sub-GHz Supabase Task Tasks Team Terraform Themida Touchlink
     Transparent Tribe Typhoon U-Boot Unicode Windows WPA-Enterprise WPA2-PSK WPA3-SAE
     Z-Wave Zigbee""".split())
@@ -168,7 +168,9 @@ bad = [(t["name"], t["summary"]) for t in rows
        or DASHES.search(t["summary"]) or ". " in t["summary"]]
 check("each has a one-sentence summary", not bad, bad)
 check("the model still gets the full description",
-      all(t["description"] and t["description"] != t["summary"] for t in rows))
+      all(t["description"] and (t["description"] != t["summary"]
+                                # One sentence is all some of these need.
+                                or t["name"] in tooldefs.BY_NAME) for t in rows))
 titles = {t["name"]: t["title"] for t in rows}
 bad = [(m.name, m.title) for m in oddjob_mcp.MANIFEST.values()
        if m.title != titles[m.agent_equivalent or m.name]]

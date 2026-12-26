@@ -57,7 +57,9 @@ async def revise(provider: str, token: str, model: str, base_url: str | None,
             503, "The model provider could not complete this revision.") from None
 
 
-_HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+([^\n]+?)[ \t]*#*[ \t]*$", re.M)
+# Only the marker is matched here; `_title` trims the closing hashes. Doing
+# both in one pattern is cubic in a run of spaces.
+_HEADING = re.compile(r"^[ \t]{0,3}#{1,6}([ \t][^\n]*)$", re.M)
 _PLAIN_LABEL = re.compile(r"^[ \t]*([\w][\w /-]{0,79}):(?:.*)$")
 _LABEL = re.compile(r"[\w][\w &+(),.'’–-]{0,99}")
 _PROCEDURE = re.compile(
@@ -74,6 +76,19 @@ _ARTIFACT = re.compile(
     r"|\b(?:run|execute|send|inject|paste|replace|submit)\b.{0,80}"
     r"\b(?:command|request|payload|script|shell|exploit)\b"
 )
+
+
+def _title(after: str) -> str | None:
+    """The heading text in what follows the `#` marker, or None if there is none."""
+    rest = after.lstrip(" \t")
+    if rest:
+        return rest.rstrip(" \t").rstrip("#").rstrip(" \t") or rest[0]
+    return after[-1] if len(after) > 1 else None
+
+
+def _heading(line: str) -> str | None:
+    found = _HEADING.fullmatch(line)
+    return _title(found[1]) if found else None
 
 
 def _clean(value: str) -> bool:
@@ -99,8 +114,8 @@ def defensive_notes(raw: str) -> str:
             continue
         if fence is not None:
             continue
-        if heading := _HEADING.fullmatch(line):
-            eligible = not _PROCEDURE.search(lint.normalize(heading[1]))
+        if heading := _heading(line):
+            eligible = not _PROCEDURE.search(lint.normalize(heading))
             sections.append("")
         elif ((label := _PLAIN_LABEL.fullmatch(line))
               and _PROCEDURE.search(lint.normalize(label[1]))):
@@ -123,7 +138,8 @@ def type_structure(manifest: dict, documents: dict) -> tuple[dict, list[str]]:
     """Use headings and a language tag; never forward free-form pack guidance."""
     required = [s for s in manifest.get("required_sections") or [] if isinstance(s, str)]
     template = documents.get("template.md") or ""
-    headings = dict.fromkeys([*(_HEADING.findall(template)), *required])
+    headings = dict.fromkeys(
+        [*(t for after in _HEADING.findall(template) if (t := _title(after))), *required])
     language = manifest.get("language")
     return {
         "language": language if isinstance(language, str) and re.fullmatch(
@@ -159,10 +175,10 @@ def hold_sections(draft: str, names: list[str]) -> tuple[str, dict[str, str]]:
                 fence = block[1]
             elif block[1].startswith(fence) and not line[block.end():].strip():
                 fence = None
-        elif fence is None and (heading := _HEADING.fullmatch(line)):
+        elif fence is None and (heading := _heading(line)):
             depth = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
             if name is None or depth <= level:
-                title = heading[1].casefold()
+                title = heading.casefold()
                 name, level = (title, depth) if title in wanted else (None, 0)
         (kept if name is None else held.setdefault(name, [])).append(line)
     return "\n".join(kept).strip(), {k: "\n".join(v).strip() for k, v in held.items()}

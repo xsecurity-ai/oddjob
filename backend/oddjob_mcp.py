@@ -93,6 +93,7 @@ import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
+from app import tooldefs
 from app.agent.untrusted import frame
 from app.intel_guide import FINDING_OR_INTEL
 from app.intel_guide import GUIDE as TARGET_INTEL_GUIDE
@@ -194,6 +195,9 @@ class McpTool:
         self.params = {
             p.name: {
                 "annotation": ("" if p.annotation is inspect.Parameter.empty
+                               else p.annotation.__name__
+                               if isinstance(p.annotation, type)
+                               and not hasattr(p.annotation, "__args__")
                                else str(p.annotation)),
                 "required": p.default is inspect.Parameter.empty,
             }
@@ -212,7 +216,7 @@ MANIFEST: dict[str, McpTool] = {}
 
 def tool(*, agent_equivalent: str | None = None, writes: bool = False,
          destructive: bool = False, guidance: str | None = None,
-         title: str = "", summary: str = "") -> Callable:
+         title: str = "", summary: str = "", gated: bool = True) -> Callable:
     """Register a tool with MCP and record it in the manifest.
 
     `agent_equivalent` is the name of the tool in `app/agent/tools.py`
@@ -223,6 +227,9 @@ def tool(*, agent_equivalent: str | None = None, writes: bool = False,
     `title` is the name a person reads, here and on the Tools page; it is
     the agent tool's own where there is one. `summary` is that page's line
     for a tool only this server has.
+
+    A writing tool asks the server first whether a person has to approve the
+    call (`_waiting`). `gated=False` is for one whose own route does that.
 
     `writes` and `destructive` become MCP tool annotations, so a client
     that asks before mutating has something to ask about. They are
@@ -256,6 +263,8 @@ def tool(*, agent_equivalent: str | None = None, writes: bool = False,
         # framed text would be a hole exactly the size of this feature.
         @functools.wraps(fn)
         async def framed(*args: Any, **kwargs: Any) -> str:
+            if writes and gated and (wait := await _waiting(rec, args, kwargs)):
+                return frame(_as_text(wait))
             return frame(_as_text(await fn(*args, **kwargs)))
 
         mcp.tool(title=title or None, annotations=ToolAnnotations(
@@ -264,6 +273,18 @@ def tool(*, agent_equivalent: str | None = None, writes: bool = False,
         ), structured_output=False)(framed)
         return fn
     return deco
+
+
+async def _waiting(rec: McpTool, args: tuple, kwargs: dict) -> dict | None:
+    """What to answer instead of running the tool, or None to run it."""
+    given = dict(zip(rec.params, args, strict=False)) | kwargs
+    out = await _req("POST", "/api/tools/gate", json={
+        "tool": rec.agent_equivalent or rec.name,
+        "project": given.get("project"), "args": given})
+    if _failed(out):
+        # A server from before Require Approval has no such route.
+        return None if out.get("detail") == "Not Found" else out
+    return None if out.get("allow") else {k: v for k, v in out.items() if k != "allow"}
 
 
 def _as_text(result: Any) -> str:
@@ -315,8 +336,10 @@ AGENT_ONLY: dict[str, str] = {
 
 @tool(title="List test accounts", agent_equivalent="list_test_accounts")
 async def list_test_accounts(project: str, search: str = "", limit: int = 100,
-                             origin: str = "") -> Any:
+                             origin: str = "", offset: int = 0) -> Any:
     """List project provisioned-account metadata, never saved values or cookies.
+
+    When `has_more`, call again with `offset=next_offset`.
 
     Use get_test_session to queue verification, renewal or a scoped page visit.
     """
@@ -327,31 +350,28 @@ async def list_test_accounts(project: str, search: str = "", limit: int = 100,
     if origin:
         want = origin.strip().lower().rstrip("/")
         rows = [row for row in rows if (row.get("origin") or "").lower().rstrip("/") == want]
-    return _bare(rows, None, max(1, min(int(limit), 200)))
+    return _bare(rows, None, max(1, min(int(limit), 200)), max(0, offset))
 
 
 @tool(title="List sign-in recordings", agent_equivalent="list_test_recordings")
-async def list_test_recordings(project: str, origin: str = "", limit: int = 50) -> Any:
+async def list_test_recordings(project: str, origin: str = "", limit: int = 50,
+                               offset: int = 0) -> Any:
     """List recordings on this engagement: origin, signup/signin, trace size, validation.
 
     Metadata only -- no trace, value or cookie. Read ONE with
     get_test_recording (project `user`; it holds application traffic).
+    When `has_more`, call again with `offset=next_offset`.
     """
     got = await _req("GET", "/api/credentials/accounts/recordings",
-                     params={"project": project,
-                             "q": origin or None,
-                             "limit": max(1, min(int(limit), 200))})
+                     params={"project": project, "q": origin or None,
+                             "limit": max(1, min(int(limit), 200)),
+                             "offset": max(0, offset)})
     if _failed(got):
         return got
-    rows = (got or {}).get("items") if isinstance(got, dict) else None
-    pages = _bare(rows, None, max(1, min(int(limit), 200)))
-    # `_bare` counts what the API returned, not everything; the API already
-    # capped at `limit`, so a full page may be truncation. Said plainly.
-    if isinstance(pages, dict) and pages.get("truncated"):
-        pages["truncated"] = False
-        pages["note"] = ("the API returned its limit; there may be older "
-                         "recordings not shown. Narrow with `origin`.")
-    return pages
+    rows, after = got["items"], got["next_offset"]
+    return {"total": None if after else max(0, offset) + len(rows),
+            "returned": len(rows), "truncated": after is not None,
+            "has_more": after is not None, "next_offset": after, "items": rows}
 
 
 @tool(title="Read sign-in recording",
@@ -550,13 +570,11 @@ async def list_pocs(project: str | None = None, host: str | None = None,
                             params={"project": project, "host": host,
                                     "status": status, "limit": limit,
                                     "offset": max(0, offset)}),
-                 ("host", "title", "status", "exit_code", "path", "notes"),
+                 ("id", "host", "title", "status", "exit_code", "path", "notes"),
                  limit, max(0, offset))
 
 
-@tool(title="Add proof of concept",
-      summary="Records a proof of concept against a host.",
-      writes=True, agent_equivalent=None)
+@tool(title="Add proof of concept", agent_equivalent="create_poc", writes=True)
 async def create_poc(project: str, host: str, title: str,
                      status: str = "unconfirmed", path: str | None = None,
                      exit_code: int | None = None,
@@ -592,9 +610,7 @@ async def create_poc(project: str, host: str, title: str,
                             "template": template, "vuln_id": vuln_id})
 
 
-@tool(title="Edit proof of concept",
-      summary="Changes a proof, or links it to its finding.",
-      writes=True, agent_equivalent=None)
+@tool(title="Edit proof of concept", agent_equivalent="edit_poc", writes=True)
 async def edit_poc(project: str, poc_id: int, vuln_id: int | None = None,
                    unlink: bool = False, title: str | None = None,
                    path: str | None = None, notes: str | None = None,
@@ -702,9 +718,7 @@ async def run_poc_template(project: str, host: str, url: str,
             "note": ran.get("note")}
 
 
-@tool(title="Check proof of concept",
-      summary="Shows whether a proof reproduced the issue on its last run.",
-      agent_equivalent=None)
+@tool(title="Check proof of concept", agent_equivalent="get_poc")
 async def poc_status(project: str, poc_id: int) -> Any:
     """Where a proof stands, and what its newest run found.
 
@@ -944,12 +958,6 @@ async def pack_edit(pack_id: int, expected_revision: int, documents: list[dict],
         "expected_revision": expected_revision, "note": note})
 
 
-@tool(title="Delete report type", agent_equivalent="pack_delete", writes=True)
-async def pack_delete(pack_id: int) -> Any:
-    """Delete an unused type. A report's current or historical pin protects it."""
-    return await _req("DELETE", f"/api/reports/packs/{pack_id}")
-
-
 @tool(title="Attach file to report", agent_equivalent="report_attach", writes=True)
 async def report_attach(report_id: int, expected_revision: int, filename: str,
                          kind: str = "attachment", content_text: str | None = None,
@@ -1008,19 +1016,17 @@ async def reports_guide() -> Any:
 # ================================================================== activity
 @tool(title="List requested probes", agent_equivalent="list_actions")
 async def list_actions(project: str | None = None, limit: int = 100, offset: int = 0) -> Any:
-    """What has been DONE on an engagement, newest first.
+    """Probes asked for against services, such as a banner grab, newest first:
+    which host and port, and how each went.
 
-    The audit trail as the UI shows it: who ran what, against which
-    host, and when. Distinct from the findings -- this is the record
-    of the work, not of its results, and it is how you answer "has
-    anybody looked at this yet".
-
+    For what people did, read the log book (list_logbook) or project_timeline.
     When `has_more`, call again with `offset=next_offset`.
     """
     return _rows(await _req("GET", "/api/actions",
                             params={"project": project, "limit": limit,
                                     "offset": max(0, offset)}),
-                 ("at", "actor", "action", "project_code", "host", "detail"),
+                 ("id", "kind", "status", "project_code", "host", "port",
+                  "result", "error", "created_at", "finished_at"),
                  limit, max(0, offset))
 
 
@@ -1049,36 +1055,10 @@ MCP_ONLY: dict[str, str] = {
         "The full trace can contain application traffic and recorded credentials. "
         "It is available only to an authorized private MCP client; the in-product "
         "assistant can list recording metadata with `list_test_recordings`.",
-    "create_poc":
-        "A PoC record is a claim that somebody DEMONSTRATED a thing -- "
-        "not that a scanner reported it. An MCP caller is the "
-        "operator's own client, usually the thing that just ran the "
-        "exploit, so it is in a position to make that claim. The "
-        "in-product assistant is not: it reads the database and has "
-        "run nothing, and a tool letting it write 'this was "
-        "reproduced' would put a claim in a client's report that "
-        "nobody made. It can already read them with `list_pocs`.",
     "run_poc_template":
         "Creates a proof AND sends it at the client in one call. The "
-        "in-product assistant may not record a PoC at all (see create_poc "
-        "above), and it already runs nuclei through task_ghost when an "
-        "operator asks it to probe something. A second, combined path for "
-        "it would put a 'reproduced' claim in the report from a template "
-        "the operator never saw, which is the thing create_poc's waiver "
-        "exists to stop.",
-    "edit_poc":
-        "Amends a proof record -- links it to a finding, renames its "
-        "script, or replaces the script. The in-product assistant may not "
-        "record a PoC at all (see create_poc above), and amending one is "
-        "the same claim made after the fact: linking a proof to a finding "
-        "is what makes that finding read 'proven' in the report. It reads "
-        "proofs with `list_pocs`; linking is an operator's call in the UI "
-        "or from their own MCP client.",
-    "poc_status":
-        "The read half of run_poc_template, and only useful to a caller "
-        "that can make one. The assistant reads proofs with `list_pocs`, "
-        "which carries the status and exit code, and the run's task with "
-        "ghost_task_status; it has no proof of its own to poll.",
+        "in-product assistant does it in two, create_poc and run_poc, so a "
+        "person can see the template in between.",
     "replay_status":
         "The assistant reaches the same answer without it: its "
         "replay_request tells it to read the result back from the web "
@@ -1086,29 +1066,6 @@ MCP_ONLY: dict[str, str] = {
         "exchange and the task state. A separate polling tool exists here "
         "because an MCP caller drives the loop itself and needs one cheap "
         "call that says 'not yet' or returns the trimmed response.",
-    "cloud_status":
-        "Whether this engagement can launch Ghosts in a cloud, and on which "
-        "account. Only useful to a caller that deploys infrastructure; "
-        "the in-product assistant tasks the Ghosts that exist and "
-        "provisions nothing, so it would be a question whose answer it "
-        "can never act on.",
-    "set_cloud_ghost_memory_limit":
-        "Project cloud account settings belong to infrastructure operators. "
-        "The in-product assistant does not configure cloud launches.",
-    **dict.fromkeys(("cloud_regions", "deploy_cloud_ghosts", "cycle_ghost_ip",
-                     "set_cloud_autoscale"),
-                    "Cloud infrastructure spends the operator's money and is run by "
-                    "an operator or their own MCP client. The in-product assistant "
-                    "tasks the Ghosts that exist and provisions nothing."),
-    **dict.fromkeys(("list_missions", "get_mission", "stop_mission"),
-                    "A mission IS the in-product agent running unattended. An "
-                    "agent reading or stopping missions would be reading its own "
-                    "unattended runs or ending one somebody else is watching. "
-                    "People do it from the Chat page; MCP is the outside door."),
-    **dict.fromkeys(("overview", "usage_series"),
-                    "Dashboard data: the assistant answers the same questions with "
-                    "project_overview and list_findings, and a token usage series "
-                    "about its own calls is not evidence about the engagement."),
     **dict.fromkeys(("ghost_proxy_status", "set_ghost_proxy",
                      "create_proxy_grant", "revoke_proxy_grant"),
                     _PROXY_MCP_ONLY),
@@ -1122,15 +1079,14 @@ MCP_ONLY: dict[str, str] = {
         "An operator reads it in the Ghosts page proxy dialog, "
         "Connections tab, which is where the follow-up (revoke) lives.",
     **dict.fromkeys(
-        ("list_agentic_sessions", "get_agentic_session",
-         "list_waiting_approvals", "start_agentic_session",
-         "stop_agentic_session", "set_agentic_testing"),
+        ("start_agentic_session", "set_agentic_testing"),
         "The in-product assistant is the same agent that runs inside an agentic "
-        "session. Letting it open, stop or switch on its own testing, or watch "
-        "the queue that holds it, is the model steering its own oversight; a "
-        "person does these in the UI."),
-    **dict.fromkeys(("traffic_search", "traffic_get", "traffic_targets"),
-                    "Admin-only proxy audit metadata, not available to the in-product agent."),
+        "session. Opening or switching on its own unattended testing is a "
+        "person's call. It can list, read and stop sessions."),
+    "check_approval":
+        "An MCP client has no conversation the answer could arrive in, so it "
+        "asks. In a chat the person approves beside the conversation and the "
+        "assistant makes the call again.",
 }
 
 
@@ -1287,7 +1243,7 @@ def _rows(page: Any, fields: tuple[str, ...], limit: int, offset: int = 0) -> An
     }
 
 
-def _bare(rows: Any, fields: tuple[str, ...] | None, limit: int) -> Any:
+def _bare(rows: Any, fields: tuple[str, ...] | None, limit: int, offset: int = 0) -> Any:
     """Same, for the routes that answer with a plain JSON array.
 
     Several routers return `list[X]` rather than `Page[X]` — the agents
@@ -1300,35 +1256,54 @@ def _bare(rows: Any, fields: tuple[str, ...] | None, limit: int) -> Any:
         return rows
     if not isinstance(rows, list):
         return rows
-    keep = rows[:limit]
+    keep = rows[offset:offset + limit]
+    more = offset + len(keep) < len(rows)
     return {
         "total": len(rows),
         "returned": len(keep),
-        "truncated": len(rows) > limit,
+        "truncated": more,
+        "has_more": more,
+        "next_offset": offset + len(keep) if more and keep else None,
         "items": [({k: r.get(k) for k in fields} if fields and isinstance(r, dict)
                    else r) for r in keep],
     }
 
 
+def _page(rows: Any, limit: int, offset: int) -> Any:
+    """A page of a route with no count: `rows` is one more than `limit`, if
+    there is one more. `total` is known on the last page only."""
+    if not isinstance(rows, list):
+        return rows
+    more = len(rows) > limit
+    keep = rows[:limit]
+    end = offset + len(keep)
+    return {"total": None if more else end, "returned": len(keep),
+            "truncated": more, "has_more": more,
+            "next_offset": end if more else None, "items": keep}
+
+
 # ----------------------------------------------------------- agentic testing
 # No tool here approves or denies anything, and none switches auto-approval on:
 # an MCP client is a model, and a model must not approve what a model does.
-@tool(title="List agentic sessions",
-      summary="Shows the hosts that Oddjob's agent is testing or waiting to test.")
-async def list_agentic_sessions(project: str | None = None, limit: int = 200) -> Any:
+@tool(title="List agentic sessions", agent_equivalent="list_agentic_sessions")
+async def list_agentic_sessions(project: str | None = None, limit: int = 200,
+                                offset: int = 0) -> Any:
     """Agentic testing sessions: Oddjob's own agent testing one host through a
     Ghost. Status `proposed` is waiting for a person to approve its start;
     `waiting` and `paused` say why in `reason`; `queued` gives its place
     (`queue_position` of `queue_length`). `incomplete` means it ended before it
     tested much, so do not report the host as tested; `next_session` and
     `retry_of` link the tries. `last_error` and `last_turn_at` show one that is
-    stuck."""
-    return await _req("GET", "/api/agentic-sessions",
-                      params={"project": project, "limit": limit})
+    stuck.
+
+    When `has_more`, call again with `offset=next_offset`."""
+    limit = max(1, min(int(limit), 999))
+    return _page(await _req("GET", "/api/agentic-sessions",
+                            params={"project": project, "limit": limit + 1,
+                                    "offset": max(0, offset)}), limit, max(0, offset))
 
 
-@tool(title="Get agentic session",
-      summary="Shows one session's report and the approvals it asked for.")
+@tool(title="Get agentic session", agent_equivalent="get_agentic_session")
 async def get_agentic_session(project: str, session_id: int) -> Any:
     """One agentic session: its report, and every approval it asked for with
     who or what decided each, and `journal`: every state it has been in."""
@@ -1336,30 +1311,38 @@ async def get_agentic_session(project: str, session_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(title="List waiting approvals",
-      summary="Shows the actions that wait for a person to approve or deny.")
-async def list_waiting_approvals(project: str | None = None, limit: int = 200) -> Any:
+@tool(title="List waiting approvals", agent_equivalent="list_waiting_approvals")
+async def list_waiting_approvals(project: str | None = None, limit: int = 200,
+                                 offset: int = 0) -> Any:
     """What is waiting for a person to approve or deny, oldest first. Read
     only: a person decides in the UI (AI, Waiting Approvals) or with their own
-    REST call. Do not try to get round an approval you are waiting on."""
-    return await _req("GET", "/api/agentic-sessions/waiting",
-                      params={"project": project, "limit": limit})
+    REST call. Do not try to get round an approval you are waiting on.
+
+    When `has_more`, call again with `offset=next_offset`."""
+    limit = max(1, min(int(limit), 1999))
+    return _page(await _req("GET", "/api/agentic-sessions/waiting",
+                            params={"project": project, "limit": limit + 1,
+                                    "offset": max(0, offset)}), limit, max(0, offset))
 
 
 @tool(title="Request agentic session",
-      summary="Asks to have Oddjob's agent test one scanned host.",
+      summary="Asks to have Oddjob's agent test one scanned host or one service on it.",
       writes=True)
-async def start_agentic_session(project: str, host: str) -> Any:
+async def start_agentic_session(project: str, host: str, port: int | None = None,
+                                protocol: str = "tcp") -> Any:
     """Ask for an agentic testing session on one host whose scans have
-    finished. Agentic testing must be on for the project. It waits for
-    approval as an automatic one would."""
+    finished. Agentic testing must be on for the project. With `port`, the
+    session is confined to that one service instead of the whole host: it
+    will not queue Ghost work, replay a request, or report a finding against
+    any other port or address on the host. It waits for approval as an
+    automatic one would."""
     return await _req("POST", "/api/agentic-sessions",
-                      params={"project": project}, json={"host": host})
+                      params={"project": project},
+                      json={"host": host, "port": port, "protocol": protocol})
 
 
 @tool(title="Stop agentic session",
-      summary="Ends a session and cancels its queued tasks.",
-      writes=True, destructive=True)
+      agent_equivalent="stop_agentic_session", writes=True, destructive=True)
 async def stop_agentic_session(project: str, session_id: int) -> Any:
     """Stop a session: it runs no further tools and its queued tasks are
     cancelled."""
@@ -1830,23 +1813,6 @@ async def edit_waf_observation(project: str, host: str, observation_id: int,
                       json=body)
 
 
-@tool(title="Delete WAF observation", writes=True, destructive=True,
-      agent_equivalent="delete_waf_observation")
-async def delete_waf_observation(project: str, host: str,
-                                 observation_id: int) -> Any:
-    """Withdraw one WAF observation recorded by mistake. Needs `user` on the project.
-
-    The withdrawal stays in the project's audit trail; the shared target
-    timeline gets nothing, deliberately — it is read by every engagement
-    the host is shared with. Only this engagement's records can be
-    deleted: another engagement's id answers 404, the same as one that
-    never existed, so an id cannot be used to probe a shared host.
-    """
-    return await _req(
-        "DELETE",
-        f"/api/targets/{project}/{host}/waf-observations/{int(observation_id)}")
-
-
 @tool(title="Rank targets", agent_equivalent="rank_targets")
 async def rank_targets(project: str, kind: str = "all", limit: int = 25,
                        offset: int = 0) -> Any:
@@ -2087,7 +2053,7 @@ async def list_services(project: str | None = None, host: str | None = None,
     return _rows(await _req("GET", "/api/services",
                             params={"limit": 20000, "offset": max(0, offset), "project": project,
                                     "host": host, "q": search}),
-                 ("host", "name", "port", "protocol", "state", "banner",
+                 ("id", "host", "name", "port", "protocol", "state", "banner",
                   "project_code"), limit, max(0, offset))
 
 
@@ -2663,7 +2629,8 @@ async def list_credentials(project: str | None = None, search: str | None = None
         "truncated": max(0, offset) + len(keep) < page.get("total", len(items)),
         "next_offset": (max(0, offset) + len(keep) if keep and
                         max(0, offset) + len(keep) < page.get("total", len(items)) else None),
-        "items": [{"host": c.get("host"), "username": c.get("username"),
+        "items": [{"id": c.get("id"), "host": c.get("host"),
+                   "username": c.get("username"),
                    "kind": c.get("kind"), "service": c.get("service"),
                    "port": c.get("port"), "validated": c.get("validated"),
                    "project_code": c.get("project_code"),
@@ -2772,7 +2739,7 @@ async def target_timeline(project: str, host: str, kind: str | None = None,
     page = await _req("GET", f"/api/targets/{project}/{host}/timeline",
                       params={"kind": kind, "limit": min(limit, 1000),
                               "offset": max(0, offset)})
-    return _rows(page, ("at", "kind", "summary", "actor", "source", "detail"), limit,
+    return _rows(page, ("id", "at", "kind", "summary", "actor", "source", "detail"), limit,
                  max(0, offset))
 
 
@@ -3121,8 +3088,7 @@ async def ghost_routing(project: str) -> Any:
     return await _req("GET", "/api/ghosts/routing", params={"project": project})
 
 
-@tool(title="Check cloud setup",
-      summary="Shows whether Ghosts can be launched in the cloud, and where.")
+@tool(title="Check cloud setup", agent_equivalent="cloud_status")
 async def cloud_status(project: str, provider: str | None = None) -> Any:
     """Whether Ghosts can be provisioned in the cloud for this engagement,
     and on what. `provider` is aws, digitalocean, gcp or azure; omitted, the
@@ -3142,9 +3108,7 @@ async def cloud_status(project: str, provider: str | None = None) -> Any:
     return await _req("GET", "/api/ghosts/cloud/effective", params=params)
 
 
-@tool(title="Set cloud Ghost memory",
-      summary="Sets the memory limit for cloud Ghosts launched later.",
-      writes=True)
+@tool(title="Set cloud Ghost memory", agent_equivalent="set_cloud_ghost_memory_limit", writes=True)
 async def set_cloud_ghost_memory_limit(project: str, memory_limit_mib: int | None,
                                        provider: str | None = None) -> Any:
     """Set the Go soft memory limit for future cloud Ghost launches.
@@ -3172,8 +3136,7 @@ async def _ghost_in(project: str, agent_id: int) -> dict | None:
     return None
 
 
-@tool(title="List cloud regions",
-      summary="Shows the regions available and the free addresses in each.")
+@tool(title="List cloud regions", agent_equivalent="cloud_regions")
 async def cloud_regions(project: str, provider: str | None = None) -> Any:
     """The regions the cloud account in force can launch in, each with how many
     public addresses are in use and free. Admin on the project. Read it before
@@ -3185,8 +3148,7 @@ async def cloud_regions(project: str, provider: str | None = None) -> Any:
 
 
 @tool(title="Deploy cloud Ghosts",
-      summary="Launches billable cloud Ghosts and enrolls them.",
-      writes=True, destructive=True)
+      agent_equivalent="deploy_cloud_ghosts", writes=True, destructive=True)
 async def deploy_cloud_ghosts(project: str, count: int,
                               provider: str | None = None,
                               region: str | None = None) -> Any:
@@ -3204,9 +3166,7 @@ async def deploy_cloud_ghosts(project: str, count: int,
                       json={"count": count, "region": region})
 
 
-@tool(title="Change Ghost IP address",
-      summary="Gives a cloud Ghost a new public address.",
-      writes=True)
+@tool(title="Change Ghost IP address", agent_equivalent="cycle_ghost_ip", writes=True)
 async def cycle_ghost_ip(project: str, agent_id: int) -> Any:
     """Give a cloud Ghost a fresh public IP now. Needs `user` on the project.
     Connections through the old address drop. Refused for a Ghost Oddjob did
@@ -3218,8 +3178,7 @@ async def cycle_ghost_ip(project: str, agent_id: int) -> Any:
 
 
 @tool(title="Set cloud autoscaling",
-      summary="Turns automatic scaling of cloud Ghosts on or off, with limits.",
-      writes=True, destructive=True)
+      agent_equivalent="set_cloud_autoscale", writes=True, destructive=True)
 async def set_cloud_autoscale(project: str, enabled: bool,
                               min_ghosts: int | None = None,
                               max_ghosts: int | None = None,
@@ -4424,9 +4383,7 @@ TrafficRelayState = Literal[
     "refused", "not_relayed", "transferred", "closed_no_bytes", "unobserved"]
 
 
-@tool(title="Search proxy traffic",
-      summary="Searches recorded proxy connections by host, time and other filters.",
-      agent_equivalent=None)
+@tool(title="Search proxy traffic", agent_equivalent="traffic_search")
 async def traffic_search(project: str | None = None, agent_id: int | None = None,
                          transport: Literal["socks5", "http_connect", "unknown"] | None = None,
                          host: str | None = None, port: int | None = None,
@@ -4459,9 +4416,7 @@ async def traffic_search(project: str | None = None, agent_id: int | None = None
     })
 
 
-@tool(title="Summarize proxy traffic",
-      summary="Groups recorded proxy traffic by project and destination.",
-      agent_equivalent=None)
+@tool(title="Summarize proxy traffic", agent_equivalent="traffic_targets")
 async def traffic_targets(project: str | None = None, agent_id: int | None = None,
                           host: str | None = None, port: int | None = None,
                           since: str | None = None, until: str | None = None,
@@ -4486,9 +4441,7 @@ async def traffic_targets(project: str | None = None, agent_id: int | None = Non
     })
 
 
-@tool(title="Get proxy connection",
-      summary="Shows one recorded proxy connection in detail.",
-      agent_equivalent=None)
+@tool(title="Get proxy connection", agent_equivalent="traffic_get")
 async def traffic_get(connection_id: int, project: str | None = None) -> Any:
     """Inspect one recorded Ghost proxy connection by ID from traffic_search.
 
@@ -4657,8 +4610,7 @@ _OVERVIEW = ("totals", "triage", "tasks", "standing", "confirmed",
              "confirmed_hosts", "top", "running")
 
 
-@tool(title="Show dashboard",
-      summary="Returns the Overview page's figures as data.")
+@tool(title="Show dashboard", agent_equivalent="overview")
 async def overview(project: str | None = None) -> Any:
     """The Overview dashboard as data: findings by severity (`standing` is
     confirmed or still to triage, `confirmed` is true positives only), the
@@ -4675,8 +4627,7 @@ async def overview(project: str | None = None) -> Any:
     return out
 
 
-@tool(title="Show model usage",
-      summary="Shows how many model tokens were used over time.")
+@tool(title="Show model usage", agent_equivalent="usage_series")
 async def usage_series(bucket: str = "day", project: str | None = None) -> Any:
     """Model tokens over time (prompt, completion, cache_read, calls).
     `bucket` is day (30 days), hour (48 hours) or minute (3 hours); every
@@ -4686,26 +4637,27 @@ async def usage_series(bucket: str = "day", project: str | None = None) -> Any:
                       params={"bucket": bucket, "project": project})
 
 
-@tool(title="List AI Tasks",
-      summary="Shows the goals the agent works on alone, with status and budget.")
-async def list_missions(project: str, limit: int = 20) -> Any:
+@tool(title="List AI Tasks", agent_equivalent="list_missions")
+async def list_missions(project: str, limit: int = 20, offset: int = 0) -> Any:
     """AI Tasks (missions): goals the in-product agent works at unattended,
     newest first, with status and budget spent. `warnings` names project
     automation and shared targets that act on a mission's results without
     a person asking. Starting one is a person's decision, made in the UI:
-    no tool here does it.
+    no tool here does it. When `has_more`, call again with `offset=next_offset`.
     """
+    limit = max(1, min(int(limit), 200))
     rows = await _req("GET", "/api/agent/missions",
-                      params={"project": project, "limit": limit})
+                      params={"project": project, "limit": limit + 1,
+                              "offset": max(0, offset)})
     if _failed(rows):
         return rows
     warnings = await _req("GET", "/api/agent/missions/warnings",
                           params={"project": project})
-    return {"missions": rows, "warnings": warnings}
+    page = _page(rows, limit, max(0, offset))
+    return {"missions": page.pop("items"), "warnings": warnings, **page}
 
 
-@tool(title="Get AI Task",
-      summary="Shows one AI Task's report, tasks and findings.")
+@tool(title="Get AI Task", agent_equivalent="get_mission")
 async def get_mission(project: str, mission_id: int) -> Any:
     """One AI Task: its report so far, the Ghost tasks it queued, and the
     findings and hosts that came of it.
@@ -4714,9 +4666,7 @@ async def get_mission(project: str, mission_id: int) -> Any:
                       params={"project": project})
 
 
-@tool(title="Stop AI Task",
-      summary="Stops an AI Task and cancels its queued tasks.",
-      writes=True, destructive=True)
+@tool(title="Stop AI Task", agent_equivalent="stop_mission", writes=True, destructive=True)
 async def stop_mission(project: str, mission_id: int) -> Any:
     """Stop an AI Task and cancel the tasks it has queued. Tasks a Ghost
     already holds run to the end.
@@ -4739,6 +4689,57 @@ async def explore(dimension: str, value: str, project: str | None = None,
     return await _req("GET", "/api/explore",
                       params={"dimension": dimension, "value": value,
                               "project": project, "protocol": protocol})
+
+
+# ================================================= the shared create/edit/delete tools
+_ANNOTATION = {"string": str, "integer": int, "number": float, "[object]": list[dict],
+               "boolean": bool, "object": dict,
+               "[integer]": list[int], "[string]": list[str]}
+
+
+def _register(op: tooldefs.Op) -> None:
+    """One tool of `app/tooldefs.py`. The server runs it, after its own checks
+    of the key's role, the project, the preview and the approval."""
+    async def call(**given: Any) -> Any:
+        project = given.pop("project", None)
+        return await _req("POST", "/api/tools/run", json={
+            "tool": op.name, "project": project,
+            "args": {k: v for k, v in given.items() if v is not None}})
+
+    kw = inspect.Parameter.KEYWORD_ONLY
+    params = [inspect.Parameter("project", kw, annotation=str)] if op.project_bound else []
+    for p in op.all_params:
+        kind = Literal[p.enum] if p.enum else _ANNOTATION[p.type]
+        params.append(inspect.Parameter(
+            p.name, kw, annotation=kind if p.required else kind | None,
+            default=inspect.Parameter.empty if p.required else None))
+    params.sort(key=lambda p: p.default is not inspect.Parameter.empty)
+    call.__name__ = call.__qualname__ = op.name
+    call.__signature__ = inspect.Signature(params, return_annotation=Any)
+    call.__annotations__ = {p.name: p.annotation for p in params} | {"return": Any}
+    said = [f"`{p.name}`: {p.desc}." for p in op.params if p.desc]
+    call.__doc__ = op.description + ("\n\n" + " ".join(said) if said else "")
+    globals()[op.name] = tool(
+        agent_equivalent=op.name, writes=op.writes, destructive=op.kind == "delete",
+        title=op.title, summary=op.short, gated=False)(call)
+
+
+for _op in tooldefs.OPS:
+    if _op.mcp:
+        _register(_op)
+
+
+@tool(title="Check approval",
+      summary="Shows whether a person has approved a call that was waiting.")
+async def check_approval(approval_id: int) -> Any:
+    """Whether a call that answered `approval_required` was decided yet.
+
+    `status` is pending, approved or denied, with the person's note. Once
+    approved, make the same call again with exactly the same arguments: it
+    runs then, once. A person decides in Oddjob; nothing here can.
+    """
+    return await _req("GET", f"/api/tools/approvals/{int(approval_id)}")
+
 
 
 @tool(title="Show current user", agent_equivalent="whoami")
