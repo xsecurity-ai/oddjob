@@ -826,7 +826,7 @@ project" may mean "not yours".
 |---|---|
 | **Engagements** | `list_projects` `create_project` `stats` `whoami` |
 | **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` |
-| **Targets** | `list_targets` `get_target` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
+| **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
 | **WAF evidence** | `list_waf_observations` `add_waf_observation` `edit_waf_observation` `delete_waf_observation` |
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
 | **Target intel** | `intel_ls` `intel_find` `intel_grep` `intel_read` `intel_change` |
@@ -889,6 +889,17 @@ carries a compact digest of it (`logbook`: counts and the most recent
 attempts, failures first) and `logbook_check` answers "have we tried
 this?" with a one-line verdict. Log failures too: a failed attempt is as
 valuable as a success, because it tells the next person not to repeat
+it.
+
+**The target record.** Every model call about a host is handed the same
+size-bounded summary of it by the server, not left to ask: log book,
+findings with their triage and proof results, services, scan tasks,
+working memory, notes, web and intel. The built-in chat and missions get
+it for a host named in the request and with the first tool call that
+touches one; the remediation and proof workers get it with each finding.
+Stored credentials are withheld and the text is marked as data from the
+assessed estate. MCP clients read the same record with `target_dossier`.
+A task the assistant queues is logged on its host, and so is what came of
 it.
 
 **Target Intel** is the maintained picture of one target: concise UTF-8 files in the

@@ -92,7 +92,7 @@ from .. import (
     taskqueue,
     useragents,
 )
-from ..agent import missionctx
+from ..agent import missionctx, writeback
 from ..automation import CRED_TASK_KINDS
 from ..db import get_session
 from ..events import broker
@@ -3870,6 +3870,7 @@ async def create_task(agent_id: int, body: TaskIn,
     await session.flush()
     await _record_tasking(session, pr, body.kind, task_args, user,
                           a, t.id)
+    await writeback.queued(session, pr.id, t)
     await session.commit()
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
@@ -4325,6 +4326,7 @@ async def create_pooled_task(body: TaskIn,
     await session.flush()
     await _record_tasking(session, pr, body.kind, task_args, user,
                           None, t.id)
+    await writeback.queued(session, pr.id, t)
     await session.commit()
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
@@ -8122,6 +8124,10 @@ async def submit_result(task_id: int, body: ResultIn,
             await session.rollback()
             log.warning("recording the confirmation result of task %s failed",
                         tid, exc_info=True)
+
+    # What a task the model queued came to, onto the hosts it was for.
+    await writeback.finished(session, task_id)
+    await session.refresh(t)
 
     code = await _project_code(session, t.project_id)
     await broker.publish("agents", action="result", project=code)

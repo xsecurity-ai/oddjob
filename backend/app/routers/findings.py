@@ -2693,6 +2693,10 @@ async def build_poc(vuln_id: int, body: PocRequest | None = None,
         # Not a server error: the model answered and the answer may
         # not be run. Said plainly so the operator knows whether to
         # write one by hand.
+        from ..agent import writeback
+        await writeback.no_proof(session, target_id=target.id, project_id=pr.id,
+                                 vuln_id=vuln_id, reason=str(e))
+        await session.commit()
         raise HTTPException(
             422, f"no proof was written: {e}") from e
     await session.commit()

@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import func, or_, select, update
 
 from ..db import SessionLocal, release
+from ..dossier import preload
 from ..models import (
     ROLE_ORDER,
     AgentMission,
@@ -33,7 +34,7 @@ from ..models import (
     User,
 )
 from ..security import effective_role
-from . import gate, missionctx, missionscrub
+from . import gate, missionctx, missionscrub, writeback
 from .accounting import llm_call_from_reply, usage_totals
 from .budget import fit as budget_fit
 from .providers import anthropic_chat, openai_chat
@@ -67,7 +68,7 @@ READ_TOOLS = frozenset({
     "get_skill", "read_facts", "list_tags", "tagged_items", "host_timeline",
     "project_timeline", "list_logbook", "logbook_check", "list_fingerprint_rules",
     "software_exposure", "software_guide", "list_known_software",
-    "get_software_intel", "web_research",
+    "get_software_intel", "web_research", "target_dossier",
 })
 
 LEASE = timedelta(minutes=2)
@@ -236,6 +237,7 @@ async def _turn(mission_id: int, token: str) -> None:
             over = ("exhausted", "the token budget ran out")
         if over:
             finish(m, *over)
+            await writeback.mission_ended(s, m)
             await cancel_queued(s, m.id)
             await s.commit()
             return
@@ -276,6 +278,17 @@ async def _turn(mission_id: int, token: str) -> None:
             prompt += "\n\nContinue the mission.\n" + (news or "Nothing new has arrived.")
         elif news:
             prompt += "\n\n" + news
+        # The hosts the goal and the finished tasks name, so the turn starts
+        # from their record. Not stored in the thread: it is rebuilt each time.
+        named = [m.goal, news]
+        if m.last_turn_at is not None:
+            named += (await s.execute(
+                select(AgentTask.args).where(AgentTask.mission_id == m.id,
+                                             AgentTask.finished_at > m.last_turn_at)
+                .order_by(AgentTask.id).limit(20))).scalars().all()
+        supplied: set[int] = set()
+        records = missionscrub.scrub(await preload(
+            s, " ".join(x or "" for x in named), [pr.id], supplied), secrets)
         prompt += (f"\n\n(Turn {m.turns_used + 1} of {m.max_turns}; "
                    f"{max(0, m.max_tokens - m.tokens_used)} tokens left.)")
         await s.refresh(sess, ["turns"])
@@ -301,7 +314,8 @@ async def _turn(mission_id: int, token: str) -> None:
         pr = await ts.get(Project, project_id)
         user = await ts.get(User, owner_id)
         role = await effective_role(ts, user, project_id)
-        tools = [t for t in build(ts, pr, user, allow, role=role)
+        tools = [t for t in build(ts, pr, user, allow, role=role,
+                                  supplied=supplied)
                  if t.name in (WRITE_TOOLS if t.writes else READ_TOOLS)]
         tools.append(Tool(
             "mission_complete", "End the mission, with a short report.",
@@ -312,7 +326,7 @@ async def _turn(mission_id: int, token: str) -> None:
             code=pr.code, client=f" for {pr.client}" if pr.client else "",
             today=_today(),
             reach=GHOST_ON if any(t.name == "task_ghost" for t in tools) else "",
-            writes=WRITES_ON if allow else WRITES_OFF) + MISSION_ON
+            writes=WRITES_ON if allow else WRITES_OFF) + MISSION_ON + records
         messages, _shed = budget_fit(
             messages, int(cfg.get("agent.context_tokens") or 0), system,
             recall_tool="read_facts")
@@ -410,6 +424,7 @@ async def _turn(mission_id: int, token: str) -> None:
         elif "report" in done:
             m.report = done["report"]
             finish(m, "done", "the agent reported the goal complete")
+            await writeback.mission_ended(s, m, secrets)
             await cancel_queued(s, m.id)
         else:
             m.next_run_at = _now()
@@ -423,6 +438,8 @@ async def _turn(mission_id: int, token: str) -> None:
                 if m.idle >= 2:
                     finish(m, "stopped", "two turns in a row did nothing and "
                                          "left nothing to wait for")
+            if m.status not in missionctx.ACTIVE:
+                await writeback.mission_ended(s, m, secrets)
         await s.commit()
 
 

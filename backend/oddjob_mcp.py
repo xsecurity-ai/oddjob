@@ -1312,6 +1312,9 @@ async def list_targets(project: str | None = None, search: str | None = None,
 async def get_target(project: str, host: str) -> Any:
     """Everything known about one target: detail, ports, services, vulns, PoCs, implants.
 
+    Before acting on the host, read target_dossier: it adds scan task results,
+    working memory, triage reasons and notes.
+
     One round trip. This used to be four — detail, then services, then
     vulns, then PoCs — until `/detail` turned out to exist and to return
     exactly this shape for the host modal in the UI. The four-call
@@ -1366,6 +1369,19 @@ async def get_target(project: str, host: str) -> Any:
         # log book is never mistaken for an empty one.
         "logbook": lb,
     }
+
+
+@tool(agent_equivalent="target_dossier")
+async def target_dossier(project: str, host: str, max_chars: int = 12000) -> Any:
+    """Everything recorded about one host in one size-bounded text: log book,
+    findings with triage and proof results, services, scan tasks, working
+    memory, notes, web and intel. Stored secrets are withheld.
+
+    Call it before doing anything with a host, and record what came of it
+    with add_logbook_entry afterwards, including what did not work.
+    """
+    return await _req("GET", f"/api/targets/{project}/{quote(host, safe='')}/dossier",
+                      params={"max_chars": max(500, min(max_chars, 24000))})
 
 
 @tool(agent_equivalent="add_target", writes=True)
