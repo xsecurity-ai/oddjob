@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/xsecurity-ai/oddjob/ghost/internal/recon"
@@ -151,9 +152,9 @@ func TestRequestsToIPv6(t *testing.T) {
 	if got := string(rawRequest("GET", "2001:db8::1", 80, "http", "/a", "", "", "", "")); !strings.Contains(got, "Host: [2001:db8::1]\r\n") {
 		t.Errorf("%q", got)
 	}
-	var host string
+	var seen atomic.Value
 	_, port := server6(t, func(w http.ResponseWriter, r *http.Request) {
-		host = r.Host
+		seen.Store(r.Host)
 		if len(r.URL.Path) > 2 {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -169,6 +170,7 @@ func TestRequestsToIPv6(t *testing.T) {
 		}
 	}
 	res := runGobuster(t.Context(), map[string]any{"url": "http://[::1]:" + port, "words": []any{"a"}}, t.TempDir())
+	host, _ := seen.Load().(string)
 	if res.Status != "done" || host != "[::1]:"+port {
 		t.Errorf("gobuster: host %q, %+v", host, res)
 	}
