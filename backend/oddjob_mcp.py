@@ -4453,7 +4453,8 @@ async def explore(dimension: str, value: str, project: str | None = None,
 
 
 # ================================================= the shared create/edit/delete tools
-_ANNOTATION = {"string": str, "integer": int, "boolean": bool, "object": dict,
+_ANNOTATION = {"string": str, "integer": int, "number": float, "[object]": list[dict],
+               "boolean": bool, "object": dict,
                "[integer]": list[int], "[string]": list[str]}
 
 

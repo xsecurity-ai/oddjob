@@ -954,7 +954,7 @@ project" may mean "not yours".
 
 | | |
 |---|---|
-| **Engagements** | `list_projects` `create_project` `stats` `overview` `usage_series` `whoami` `list_categories` `create_category` `edit_category` `delete_categories` `set_project_categories` `list_engagement_templates` `create_engagement_template` `edit_engagement_template` `delete_engagement_templates` `list_contacts` `add_contact` `edit_contact` `delete_contacts` |
+| **Engagements** | `list_projects` `create_project` `stats` `overview` `usage_series` `whoami` `list_categories` `create_category` `edit_category` `delete_categories` `set_project_categories` `list_engagement_templates` `create_engagement_template` `edit_engagement_template` `delete_engagement_templates` `list_contacts` `add_contact` `edit_contact` `delete_contacts` `get_project` `edit_project` `set_engagement_rules` `clear_engagement_dates` `set_standing_orders` `set_ghost_startup_script` `set_target_color_legend` `delete_project` `get_project_llm` `edit_project_llm` `clear_project_llm_token` `list_project_llm_profiles` `set_project_llm_profiles` `get_project_slack` `edit_project_slack` `clear_project_slack_token` |
 | **AI Tasks** | `list_missions` `get_mission` `stop_mission` |
 | **Agentic testing** | `list_agentic_sessions` `get_agentic_session` `list_waiting_approvals` `start_agentic_session` `stop_agentic_session` `set_agentic_testing` `check_approval` (no tool approves or denies, or turns an approval off) |
 | **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` `edit_scope_entry` `delete_scope_entries` |
@@ -983,13 +983,17 @@ project" may mean "not yours".
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` `web_research` |
 | **Browsers & shells** | `list_browser_sessions` `close_browser_sessions` `list_listeners` `edit_listener` `delete_listeners` `list_shell_sessions` `label_shell_session` `close_shell_session` |
+| **Access** | `list_project_access` `grant_project_access` `revoke_project_access` `list_users` `invite_user` `resend_invite` `edit_user` `delete_users` `list_groups` `create_group` `add_group_member` `remove_group_member` `delete_groups` `list_api_keys` `revoke_api_keys` |
+| **Site Config** | `get_site_settings` `edit_site_settings` `test_site_settings` `reset_site_settings` |
+| **Cloud accounts** | `get_cloud_account` `set_cloud_account` `test_cloud_account` `delete_cloud_account` `get_site_cloud_account` `set_site_cloud_account` `test_site_cloud_account` `delete_site_cloud_account` |
 | **Deployment** | `site_health` |
 
 ### Require Approval
 
 Every tool that changes something has a **Require Approval** switch on the
 Tools page, which a site admin sets. It starts on for deletes, bulk changes,
-credentials, wider scope, skills, and launching or stopping Ghosts. With it
+credentials, wider scope, skills, launching or stopping Ghosts, users and
+access, and project and site settings. With it
 on, the call waits under **AI → Waiting Approvals** for a person who holds the
 role the change needs. The built-in agent carries on once it is approved. An
 MCP client gets `approval_required` and an `approval_id`: it reads
@@ -1007,6 +1011,14 @@ skip the preview, the caller's role or the project boundary, and the audit log
 records which switch it was. No tool and no API key can throw them, decide an
 approval, or change Require Approval.
 
+Users, groups and Site Config are for site admins' models only. A secret can be
+stored but is never returned: it reads as `[withheld]` in results, approvals
+and the audit log. The last active site admin cannot be deleted, turned off or
+taken out of `site-admins`. A model cannot set a password, create an API key,
+or change the settings that limit it: letting the agent change data, scope
+enforcement, which projects Slack may change, and how long the audit log is
+kept.
+
 Require Approval covers tools. A script calling the HTTP API with a key is
 held to that key's role only.
 
@@ -1021,7 +1033,7 @@ automatic sizing. This does not modify an inherited site account.
 
 `deploy_cloud_ghosts`, `cycle_ghost_ip` and `set_cloud_autoscale` work on the
 account a person configured; `kill_ghost` terminates a cloud Ghost. Cloud
-credentials are never read or written over MCP, and `set_cloud_autoscale`
+credentials can be stored with `set_cloud_account` and are never returned, and `set_cloud_autoscale`
 will not raise the account's instance cap. AI Tasks can be listed, read and
 stopped over MCP; starting one is left to a person (the UI or the HTTP API).
 The same operations are under `/api/ghosts/cloud`, `/api/agent/missions` and

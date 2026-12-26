@@ -22,7 +22,8 @@ MASK = "[withheld]"
 
 @dataclass(frozen=True)
 class P:
-    """One argument. `type` is a JSON type, or `[integer]` / `[string]`."""
+    """One argument. `type` is a JSON type, or `[integer]`, `[string]` or
+    `[object]`."""
     name: str
     type: str = "string"
     desc: str = ""
@@ -55,6 +56,9 @@ class Op:
     #: already does the same.
     mcp: bool = True
     mcp_name: str = ""
+    #: The route replaces the whole record: read it first, and send back what
+    #: the caller did not mention.
+    merge: bool = False
 
     @property
     def two_step(self) -> bool:
@@ -68,7 +72,7 @@ class Op:
     def project_bound(self) -> bool:
         """False for what belongs to the whole site."""
         return self.role != "site" and not self.path.startswith(
-            ("/api/categories", "/api/templates"))
+            ("/api/categories", "/api/templates", "/api/auth/keys"))
 
     @property
     def unattended(self) -> bool:
@@ -149,6 +153,26 @@ CREDENTIAL = (P("host"), P("service"), P("port", "integer"), P("username"),
               P("kind"), P("source"), P("validated"), P("notes"))
 CLOUD = (P("provider", desc="aws, digitalocean, gcp or azure; default aws",
            where="query"),)
+PROVIDER = P("provider", required=True, where="query",
+             enum=("aws", "digitalocean", "gcp", "azure"))
+CLOUD_ACCOUNT = (
+    PROVIDER,
+    P("access_key_id", desc="AWS key ID, or the provider's equivalent", secret=True),
+    P("secret_key", desc="The secret key or API token. Stored, never shown back. "
+                         "Leave out to keep the stored one.", secret=True),
+    P("tenant_id", desc="Azure"), P("subscription_id", desc="Azure"),
+    P("gcp_project", desc="Google Cloud"), P("region"), P("instance_type"),
+    P("ami_id"), P("subnet_id"), P("security_group_id"), P("key_name"),
+    P("ghost_image"), P("server_url"), P("ghost_insecure", "boolean"),
+    P("ghost_auto_update", "boolean"), P("ghost_memory_limit_mib", "integer"),
+    P("max_instances", "integer"), P("rotate_minutes", "integer"),
+    P("autoscale_enabled", "boolean"), P("autoscale_hours", "number"),
+    P("autoscale_regions", "[string]"), P("autoscale_min", "integer"),
+    P("autoscale_max", "integer"), P("autoscale_recycle_stale", "boolean"))
+USERNAME = P("username", required=True, where="path")
+GROUP = P("group", desc="The group's name", required=True, where="path")
+ROLE = P("role", required=True, enum=("readonly", "user", "admin"))
+ACCESS = "/api/projects/{project}/acl"
 SKILL = P("slug", desc="The skill's id", required=True, where="path")
 
 
@@ -602,6 +626,189 @@ OPS: tuple[Op, ...] = (
                 role="admin"),
 )
 
+OPS += (
+    # ---------------------------------------------------------- the project
+    _read("get_project", "Get project",
+          "One project's settings: rules of engagement, standing orders, "
+          "Slack and status.", "/api/projects/{project}"),
+    Op("edit_project", "Edit project",
+       "Change a project's name, client, description or status.",
+       "update", "PATCH", "/api/projects/{project}",
+       (P("name"), P("codename"), P("client"), P("description"), P("status")),
+       role="admin"),
+    Op("set_engagement_rules", "Set rules of engagement",
+       "Change what testing is allowed: the dates, the technique ceiling, how "
+       "hard hosts may be hit and whether found secrets are checked.",
+       "update", "PATCH", "/api/projects/{project}",
+       (P("engagement_starts_at", desc="ISO 8601"),
+        P("engagement_ends_at", desc="ISO 8601"), P("max_impact"),
+        P("validate_secrets", "boolean"),
+        P("noise_profile", enum=("quiet", "balanced", "aggressive"))),
+       role="admin"),
+    Op("clear_engagement_dates", "Clear engagement dates",
+       "Remove both engagement dates, so testing is not bounded in time.",
+       "update", "DELETE", "/api/projects/{project}/engagement-window",
+       role="admin"),
+    Op("set_standing_orders", "Set standing orders",
+       "Turn the scans Oddjob queues by itself on or off, and what they send.",
+       "update", "PATCH", "/api/projects/{project}",
+       (P("auto_amass", "boolean"), P("auto_resolve_ips", "boolean"),
+        P("auto_reverse_dns", "boolean"), P("auto_nmap"),
+        P("nmap_aggressive", "boolean"),
+        P("auto_web", desc="off, crawl, gobuster or both"),
+        P("auto_nuclei", desc="off, vuln, tech or both"),
+        P("auto_vhost", "boolean"), P("auto_httpx", "boolean"), P("auto_poc"),
+        P("kitchen_sink", "boolean"), P("auto_version_confirm", "boolean"),
+        P("url_wordlist", desc="Extra paths, one per line"), P("user_agent"),
+        P("user_agent_random", "boolean")),
+       role="admin"),
+    Op("set_ghost_startup_script", "Set Ghost startup script",
+       "Set the shell commands run as root on every AWS Ghost's host at "
+       "launch. An empty string clears them.",
+       "update", "PATCH", "/api/projects/{project}",
+       (P("script", required=True, field="ghost_post_install"),), role="admin"),
+    _delete("delete_project", "Delete project",
+            "Delete this project with every target, finding, credential, report "
+            "and Ghost in it. It cannot be undone.",
+            "/api/projects/{project}", "project", role="admin",
+            key=P("code", desc="The project's code, typed out again", required=True)),
+    Op("set_target_color_legend", "Set target color legend",
+       "Say what each target color means here. Replaces the whole legend.",
+       "update", "PUT", "/api/projects/{project}/target-colors",
+       (P("legend", "object", "Color to label", True),)),
+    _read("get_project_llm", "Get project LLM",
+          "Which LLM this project uses instead of the site's, and which tokens "
+          "are set. Never a token.", "/api/projects/{project}/agent", role="admin"),
+    Op("edit_project_llm", "Edit project LLM",
+       "Change which LLM this project uses. Tokens are stored, never shown back.",
+       "update", "PATCH", "/api/projects/{project}/agent",
+       (P("agent_provider", enum=("anthropic", "openai", "local")),
+        P("agent_model"), P("agent_local_base_url"),
+        P("agent_anthropic_token", secret=True), P("agent_openai_token", secret=True),
+        P("agent_local_token", secret=True)), role="admin"),
+    Op("clear_project_llm_token", "Clear project LLM token",
+       "Remove a project's own LLM token, so it uses the site's.",
+       "update", "DELETE", "/api/projects/{project}/agent/{which}",
+       (P("which", required=True, enum=("anthropic", "openai"), where="path"),),
+       role="admin"),
+    _read("list_project_llm_profiles", "List LLM failover profiles",
+          "The project's LLMs in the order they are tried.",
+          "/api/projects/{project}/agent/profiles", role="admin"),
+    Op("set_project_llm_profiles", "Set LLM failover profiles",
+       "Replace the project's list of LLMs, tried in the order given.",
+       "update", "PUT", "/api/projects/{project}/agent/profiles",
+       (P("profiles", "[object]", "Each: name, provider, model, and optionally "
+          "token and base_url", True),), role="admin"),
+    _read("get_project_slack", "Get project Slack settings",
+          "Where this project posts in Slack.", "/api/projects/{project}/slack"),
+    Op("edit_project_slack", "Edit project Slack settings",
+       "Change where this project posts in Slack, or turn it off.",
+       "update", "PUT", "/api/projects/{project}/slack",
+       (P("channel"), P("delivery", enum=("site", "override", "both")),
+        P("token", desc="A bot token for this project only. Never shown back.",
+          secret=True),
+        P("private", "boolean"), P("disabled", "boolean"),
+        P("create", "boolean", "Create the channel if it is not there")),
+       role="admin"),
+    Op("clear_project_slack_token", "Clear project Slack token",
+       "Remove a project's own Slack token, so it uses the site's.",
+       "update", "DELETE", "/api/projects/{project}/slack-token", role="admin"),
+    # --------------------------------------------------------- who has access
+    _read("list_project_access", "List project access",
+          "Who holds which role on this project. A negative id is a site admin, "
+          "who has access without a grant.", ACCESS, role="admin"),
+    Op("grant_project_access", "Grant project access",
+       "Give one user or one group a role on this project, or change the role "
+       "they have.",
+       "create", "POST", ACCESS, (ROLE, P("username"), P("group")), role="admin"),
+    _delete("revoke_project_access", "Revoke project access",
+            "Take away access to this project.", ACCESS + "/{id}",
+            "access grant", role="admin", what="Grant"),
+    # -------------------------------------------------------------- the site
+    _read("list_users", "List users", "Every account, with its groups and "
+          "whether it is active.", "/api/users", role="site"),
+    Op("invite_user", "Invite user",
+       "Create an account and email its owner a link to set a password. Needs "
+       "email set up in Site Config.",
+       "create", "POST", "/api/users/invite",
+       (P("email", required=True), P("full_name"), P("username"),
+        P("grants", "[object]", "Each: project (code) and role")), role="site"),
+    Op("resend_invite", "Resend invite",
+       "Email a new sign-in link to an account that has never signed in.",
+       "update", "POST", "/api/auth/invite/{username}", (USERNAME,),
+       entity="user", role="site", key="username"),
+    Op("edit_user", "Edit user",
+       "Rename an account, change its email or full name, or turn it on or off. "
+       "A password cannot be set here.",
+       "update", "PATCH", "/api/users/{username}",
+       (USERNAME, P("new_username", field="username"), P("email"), P("full_name"),
+        P("is_active", "boolean")), entity="user", role="site", key="username"),
+    _delete("delete_users", "Delete users",
+            "Delete accounts with their API keys and access. The last site "
+            "admin cannot be deleted.", "/api/users/{id}", "user", role="site",
+            key=P("usernames", "[string]", f"At most {MAX_IDS}", True)),
+    _read("list_groups", "List groups", "Every group and its members.",
+          "/api/groups", role="site"),
+    Op("create_group", "Create group", "Create a group of users.",
+       "create", "POST", "/api/groups",
+       (P("name", required=True), P("description")), role="site"),
+    Op("add_group_member", "Add group member",
+       "Put a user in a group. site-admins gives them everything.",
+       "update", "POST", "/api/groups/{group}/members/{username}",
+       (GROUP, USERNAME), entity="group", role="site", key="group"),
+    Op("remove_group_member", "Remove group member", "Take a user out of a group.",
+       "update", "DELETE", "/api/groups/{group}/members/{username}",
+       (GROUP, USERNAME), entity="group", role="site", key="group"),
+    _delete("delete_groups", "Delete groups",
+            "Delete groups with the access they gave. site-admins cannot be "
+            "deleted.", "/api/groups/{id}", "group", role="site",
+            key=P("names", "[string]", f"At most {MAX_IDS}", True)),
+    _read("list_api_keys", "List API keys",
+          "Your own API keys by name and prefix. Never a key.", "/api/auth/keys"),
+    _delete("revoke_api_keys", "Revoke API keys",
+            "Revoke your own API keys. What uses them stops working.",
+            "/api/auth/keys/{id}", "API key", role="readonly", what="Key"),
+    _read("get_site_settings", "Get site settings",
+          "Site Config: each setting with its value, or for a secret only "
+          "whether it is set.", "/api/settings", role="site"),
+    Op("edit_site_settings", "Edit site settings",
+       "Change Site Config. Secrets are stored, never shown back. Email, Google "
+       "and database settings need a test_token from test_site_settings.",
+       "update", "PATCH", "/api/settings",
+       (P("values", "object", "Setting key to new value", True),
+        P("test_tokens", "object", "Provider to its test_token")), role="site"),
+    Op("test_site_settings", "Test site settings",
+       "Try email, Google, database or Slack settings before saving them. A "
+       "pass returns a test_token for exactly those values.",
+       "update", "POST", "/api/settings/test/{provider}",
+       (P("provider", required=True, where="path",
+          enum=("smtp", "google", "postgres", "slack")),
+        P("values", "object", "The values to try; the rest are the saved ones"),
+        P("to", desc="Where to send the test email")), role="site"),
+    _delete("reset_site_settings", "Reset site settings",
+            "Clear settings back to their defaults. The only way to remove a "
+            "stored secret.", "/api/settings/{id}", "site setting", role="site",
+            key=P("keys", "[string]", f"Setting keys, at most {MAX_IDS}", True)),
+    *(op for scope, path, role, where in (
+        ("", "/api/ghosts/cloud", "admin", "this project's own"),
+        ("site_", "/api/site/cloud", "site", "the site's"))
+      for op in (
+        _read(f"get_{scope}cloud_account", f"Get {scope.replace('_', ' ')}cloud account",
+              f"Shows {where} cloud account on a provider. Never its secret.",
+              path, (PROVIDER,), role=role),
+        Op(f"set_{scope}cloud_account", f"Set {scope.replace('_', ' ')}cloud account",
+           f"Add or change {where} cloud account. What you leave out stays as "
+           "it is.", "update", "PUT", path, CLOUD_ACCOUNT, role=role, merge=True),
+        Op(f"test_{scope}cloud_account", f"Test {scope.replace('_', ' ')}cloud account",
+           f"Check that {where} stored cloud credentials work.",
+           "update", "POST", f"{path}/test", (PROVIDER,), role=role),
+        _delete(f"delete_{scope}cloud_account",
+                f"Delete {scope.replace('_', ' ')}cloud account",
+                f"Remove {where} cloud account. Ghosts already running on it keep "
+                "running and keep costing money.", path,
+                f"{scope.replace('_', ' ')}cloud account", role=role, key=PROVIDER))),
+)
+
 BY_NAME: dict[str, Op] = {op.name: op for op in OPS}
 
 
@@ -643,6 +850,15 @@ DANGEROUS = {
     # Instructions every engagement's agent follows.
     "create_skill": _always, "edit_skill": _always,
     "set_skill_visibility": _always,
+    # Who and what may do anything at all.
+    **dict.fromkeys((
+        "set_engagement_rules", "clear_engagement_dates", "set_standing_orders",
+        "set_ghost_startup_script", "edit_project_llm", "clear_project_llm_token",
+        "set_project_llm_profiles", "edit_project_slack",
+        "clear_project_slack_token", "grant_project_access", "invite_user",
+        "resend_invite", "edit_user", "create_group", "add_group_member",
+        "remove_group_member", "edit_site_settings", "test_site_settings",
+        "set_cloud_account", "set_site_cloud_account"), _always),
 }
 
 
@@ -676,7 +892,7 @@ def dangerous_call(name: str, args: dict) -> bool:
 # ------------------------------------------------------------- secrets
 _SECRET_NAME = re.compile(
     r"^(secret|password|new_password|passphrase|private_key|secret_key|"
-    r"access_key_id|api_key)$|(_token|_secret|_password)$")
+    r"access_key_id|api_key|token)$|(_token|_secret|_password)$")
 
 
 def mask_args(name: str, args: dict) -> dict:
@@ -684,6 +900,9 @@ def mask_args(name: str, args: dict) -> dict:
     and for the record."""
     op = BY_NAME.get(name)
     known = {p.name for p in op.params if p.secret} if op else set()
+    if name in ("edit_site_settings", "test_site_settings"):
+        from .settings_spec import SPEC
+        known |= {s["key"] for s in SPEC if s["type"] in ("secret", "dsn")}
 
     def clean(value, key=""):
         if key != TOKEN and (key in known or _SECRET_NAME.search(key)):

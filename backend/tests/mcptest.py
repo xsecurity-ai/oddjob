@@ -310,10 +310,9 @@ for n in ("list_missions", "get_mission", "stop_mission", "overview",
 check("launching, autoscaling and stopping are marked destructive",
       all(MANIFEST[n].destructive for n in
           ("deploy_cloud_ghosts", "set_cloud_autoscale", "stop_mission")))
-_params = {p for n in MANIFEST for p in MANIFEST[n].params}
-check("no tool takes a cloud credential",
-      not _params & {"secret_key", "access_key_id", "client_secret", "api_token",
-                     "tenant_id", "subscription_id"}, sorted(_params))
+check("only the cloud account tools take a cloud credential", {
+    n for n in MANIFEST if {"secret_key", "access_key_id", "client_secret", "api_token"}
+    & set(MANIFEST[n].params)} == {"set_cloud_account", "set_site_cloud_account"})
 check("no tool starts a mission", "start_mission" not in MANIFEST)
 _mcp_source = (_pathlib.Path(__file__).parent.parent / "oddjob_mcp.py").read_text()
 check("no tool can decide an approval",
@@ -1697,13 +1696,6 @@ NEVER_EXPOSED = {
     "/tools": "the catalogue of these tools, for the web page, and its Require "
               "Approval switches, which no model may throw; `run`, `gate` and "
               "`approvals` are how this server calls them",
-    "/settings": "site configuration, including the Slack bot token and "
-                 "SMTP credentials",
-    "/users": "account administration",
-    "/site": "the site-wide AWS account -- credentials that launch billable "
-             "instances, site admin only; `cloud_status` reports what a "
-             "project would launch on without them",
-    "/groups": "group membership, which is authorisation",
     "/secrets": "the secret VALUES themselves -- see get_finding_secret",
     "/agent": "the in-product assistant; an MCP client calling it would "
               "be a model driving a model. Includes the text of each model call "
@@ -1751,7 +1743,8 @@ NEVER_EXPOSED = {
                 "and `step` is an operator's decision to let the engine act. "
                 "The first slice ships the endpoints and no MCP tool, so "
                 "there is nothing to reach yet",
-    **dict.fromkeys(("/categories", "/templates", "/browser-sessions"),
+    **dict.fromkeys(("/categories", "/templates", "/browser-sessions",
+                     "/settings", "/users", "/groups", "/site"),
                     "reached through POST /api/tools/run, which holds the list "
                     "in app/tooldefs.py; tests/toolcoverage.py accounts for "
                     "every one of its routes"),

@@ -1318,7 +1318,14 @@ in neither half of it.
 
 | | List | Read | Create | Change | Delete |
 |---|---|---|---|---|---|
-| Projects | `list_projects` | `project_overview` | `create_project` |  |  |
+| Projects | `list_projects` | `get_project`, `project_overview` | `create_project` | `edit_project`, `set_engagement_rules`\*, `clear_engagement_dates`\*, `set_standing_orders`\*, `set_ghost_startup_script`\*, `set_target_color_legend` | `delete_project`\* |
+| Project LLM and Slack | `list_project_llm_profiles` | `get_project_llm`, `get_project_slack` |  | `edit_project_llm`\*, `set_project_llm_profiles`\*, `clear_project_llm_token`\*, `edit_project_slack`\*, `clear_project_slack_token`\* |  |
+| Project access | `list_project_access` |  | `grant_project_access`\* | `grant_project_access`\* | `revoke_project_access`\* |
+| Users | `list_users` |  | `invite_user`\* | `edit_user`\*, `resend_invite`\* | `delete_users`\* |
+| Groups | `list_groups` |  | `create_group`\* | `add_group_member`\*, `remove_group_member`\* | `delete_groups`\* |
+| API keys (your own) | `list_api_keys` |  |  |  | `revoke_api_keys`\* |
+| Site settings |  | `get_site_settings` |  | `edit_site_settings`\*, `test_site_settings`\* | `reset_site_settings`\* |
+| Cloud accounts |  | `get_cloud_account`, `get_site_cloud_account` | `set_cloud_account`\*, `set_site_cloud_account`\* | `set_cloud_account`\*, `set_site_cloud_account`\*, `test_cloud_account`, `test_site_cloud_account` | `delete_cloud_account`\*, `delete_site_cloud_account`\* |
 | Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\* | `delete_scope_entries`\* |
 | Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
 | Services | `list_services` |  | `add_service` | `edit_service` | `delete_services`\* |
@@ -1355,7 +1362,7 @@ No model has a tool for these routes:
 | Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
 | How the MCP server runs tools | `POST /api/tools/run`, `POST /api/tools/gate` |
 | A person's own sign-in and profile | `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `PATCH /api/auth/me`, `POST /api/auth/magic-link`, `POST /api/projects/{project}/slack/me`, `POST /api/projects/{project}/slack/me/adopt`, `POST /api/projects/{project}/slack/me/decline` |
-| Answers with a new secret | `POST /api/auth/keys`, `POST /api/ghosts/{agent_id}/reenroll` |
+| Answers with a new secret | `POST /api/auth/keys`, `POST /api/ghosts/{agent_id}/reenroll`, `PUT /api/projects/{project}/decepticon` |
 | A person's sign-off on text or a result a model may have written | `POST /api/pocs/{poc_id}/approve`, `POST /api/pocs/{poc_id}/confirm`, `POST /api/reports/{report_id}/review`, `POST /api/credentials/accounts/recordings/{recording_id}/review` |
 | Sends the client's data out of Oddjob, or renders a file for a person | `POST /api/reports/{report_id}/share`, `POST /api/reports/{report_id}/download`, `POST /api/exports/pdf`, `POST /api/exports/email` |
 | Shows one engagement's data to another | `POST /api/targets/{project}/{host}/share`, `POST /api/targets/{project}/{host}/unshare` |
@@ -1369,7 +1376,6 @@ No model has a tool for these routes:
 | Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
 | Layout or versioning choices of the person writing the report | `POST /api/reports/{report_id}/move`, `POST /api/reports/{report_id}/upgrade`, `POST /api/reports/packs/{pack_id}/archive` |
 | Limits on proxied traffic for the whole site, set by its operator | `PUT /api/ghosts/traffic/policy` |
-| Users, groups, access, projects and site settings: the next change | `POST /api/users`, `POST /api/users/invite`, `PATCH /api/users/{username}`, `DELETE /api/users/{username}`, `POST /api/groups`, `DELETE /api/groups/{name}`, `POST /api/groups/{name}/members/{username}`, `DELETE /api/groups/{name}/members/{username}`, `POST /api/projects/{project}/acl`, `DELETE /api/projects/{project}/acl/{acl_id}`, `DELETE /api/auth/keys/{key_id}`, `POST /api/auth/invite/{username}`, `PATCH /api/projects/{project}`, `DELETE /api/projects/{project}`, `DELETE /api/projects/{project}/engagement-window`, `DELETE /api/projects/{project}/slack-token`, `PUT /api/projects/{project}/target-colors`, `PATCH /api/projects/{project}/agent`, `DELETE /api/projects/{project}/agent/{which}`, `PUT /api/projects/{project}/agent/profiles`, `PUT /api/projects/{project}/slack`, `PUT /api/projects/{project}/decepticon`, `PATCH /api/settings`, `DELETE /api/settings/{key}`, `POST /api/settings/test/{provider}`, `PUT /api/ghosts/cloud`, `DELETE /api/ghosts/cloud`, `POST /api/ghosts/cloud/test`, `PUT /api/site/cloud`, `DELETE /api/site/cloud`, `POST /api/site/cloud/test` |
 
 <!-- tool coverage: end -->
 
@@ -1384,7 +1390,7 @@ The HTTP routes behind some of them, all with the same bearer key:
 | Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |
 | Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` |
 
-Cloud credentials are write-only over HTTP and absent from MCP.
+Cloud credentials are write-only over HTTP and MCP alike.
 
 ## Tests
 

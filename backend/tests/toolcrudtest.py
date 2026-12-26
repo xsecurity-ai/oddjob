@@ -120,11 +120,23 @@ async def seed(s, entity, pid):
     own = {"project_id": pid}
     if entity == "target":
         return t
+    if entity == "project":
+        if pid == A:                 # one to lose, not the one under test
+            t = m.Project(code=f"GONE{n}", name=f"Gone {n}")
+            s.add(t)
+            await s.flush()
+            return t
+        return await s.get(m.Project, pid)
     if entity in ("listener",):
         g = m.Agent(name=f"g{n}", callback_key_hash="x", **own)
         s.add(g)
         await s.flush()
         row = m.ShellListener(agent_id=g.id, port=4000 + n, **own)
+    elif entity == "access grant":
+        u = m.User(username=f"granted{n}")
+        s.add(u)
+        await s.flush()
+        row = m.ProjectACL(user_id=u.id, role="user", **own)
     elif entity in ("report", "report file"):
         row = m.Report(title=f"Report {n}", revision=1, archived_at=m.utcnow(), **own)
         s.add(row)
@@ -165,6 +177,13 @@ async def seed(s, entity, pid):
                                                 document="{}", **own),
             "intel file": lambda: m.IntelFile(path=f"n{n}.md", body="b", revision=1,
                                               updated_by="t", source="ui", **on),
+            "user": lambda: m.User(username=f"user{n}", email=f"user{n}@acme.example"),
+            "group": lambda: m.Group(name=f"group{n}"),
+            "API key": lambda: m.ApiKey(user_id=UIDS["root"], name=f"key{n}", prefix="msk_test",
+                                        key_hash=f"{n:064d}"),
+            "site setting": lambda: m.Setting(key="site.name", value=f"Name {n}"),
+            "cloud account": lambda: m.CloudAccount(provider="aws", region="us-east-1", **own),
+            "site cloud account": lambda: m.CloudAccount(provider="gcp", region="us-east1"),
             "contact": lambda: m.ProjectContact(name=f"Contact {n}", **own),
             "shell session": lambda: m.ShellSession(**own),
             "browser session": lambda: m.BrowserSession(**own),
@@ -182,18 +201,21 @@ async def seed(s, entity, pid):
 
 def named(op, row):
     """The arguments that name `row`, for this op."""
-    value = (row.id if op.key == "target_id" else row.host if op.entity == "target"
-             else row.slug if op.entity == "skill" else row.id)
+    ent = toolrun.ENTITIES[op.entity]
+    value = row.id if op.key == "target_id" else getattr(row, ent.key)
     p = next(p for p in op.params if p.name == op.key)
     return {op.key: [value] if p.type.startswith("[") else value}
 
 
-def filled(op, row):
-    """...and something for whatever else it requires."""
+def required(op):
+    """Something for each argument it requires."""
     sample = {"string": "x", "integer": 1, "boolean": True, "object": {"a": "b"},
-              "[string]": ["x"], "[integer]": [1]}
-    out = {p.name: sample[p.type] for p in op.params if p.required}
-    return {**out, **named(op, row)}
+              "[string]": ["x"], "[integer]": [1], "[object]": [{"a": "b"}], "number": 1.0}
+    return {p.name: p.enum[0] if p.enum else sample[p.type] for p in op.params if p.required}
+
+
+def filled(op, row):
+    return {**required(op), **named(op, row)}
 
 
 # ------------------------------------------------------------ declarations
@@ -267,23 +289,27 @@ for op in tooldefs.OPS:
     args = named(op, row)
     if op.name == "delete_waf_observation":
         args["host"] = db(lambda s, r=row: s.get(m.Target, r.target_id)).host
-    model, pk = type(row), row.slug if op.entity == "skill" else row.id
-    first = mcp("root", op.name, **args)
+    where = {"project": row.code} if op.entity == "project" else {}
+    model = type(row)
+    pk = next(iter(model.__table__.primary_key.columns)).key
+    pk = getattr(row, pk)
+    first = mcp("root", op.name, **args, **where)
     token = first.get("confirm_token")
     here = db(lambda s, mo=model, k=pk: s.get(mo, k))
     check(f"{op.name}: the first call only previews",
           token and first.get("deleted") == 0 and here is not None, first)
     if not token:
         continue
-    other = mcp("lead", op.name, **args, confirm_token=token)
+    other = mcp("lead", op.name, **args, **where, confirm_token=token)
     check(f"{op.name}: somebody else cannot use the token", "error" in other, other)
-    done = mcp("root", op.name, **args, confirm_token=token)
+    done = mcp("root", op.name, **args, **where, confirm_token=token)
     gone = db(lambda s, mo=model, k=pk: s.get(mo, k))
     # A closed session keeps its record, and an earlier report revision its file.
     ended = gone is None or op.entity == "report file" or (
-        op.entity == "browser session" and gone.state != here.state)
+        op.entity == "browser session" and gone.state != here.state) or (
+        op.entity == "API key" and gone.revoked)
     check(f"{op.name}: the second call deletes", done.get("deleted") == 1 and ended, done)
-    again = mcp("root", op.name, **args, confirm_token=token)
+    again = mcp("root", op.name, **args, **where, confirm_token=token)
     check(f"{op.name}: the token works once", "error" in again, again)
     n = db(lambda s, name=op.name: s.scalar(select(func.count(m.AuditEvent.id)).where(
         m.AuditEvent.action == "tool.delete", m.AuditEvent.detail.startswith(f"{name} by"))))
@@ -529,6 +555,122 @@ s2 = call("/api/tools/delete_findings", "PATCH", {"require_approval": False}, TO
 s3 = call("/api/tools/list_findings", "PATCH", {"require_approval": True}, ROOT)
 check("not by a key, not by a project admin, not on a read",
       (s1[0], s2[0], s3[0]) == (403, 403, 404), (s1, s2, s3))
+
+# ---------------------------------------------------------------- the site
+print("\n== users, access, site and project settings ==")
+for op in tooldefs.OPS:
+    if op.role == "site":
+        out = mcp("lead", op.name, project=None, **required(op))
+        check(f"{op.name} is refused to a project admin", "site admins" in str(out.get("error")), out)
+on = lambda who, value: call(  # noqa: E731
+    f"/api/auth/keys/{KEYS[who]['id']}", "PATCH", {"bypass_approvals": value}, TOK[who])
+on("lead", True)
+out = mcp("lead", "edit_user", project=None, username="tester", is_active=False)
+check("...with the bypass on too", "site admins" in str(out.get("error")), out)
+out = mcp("lead", "delete_users", project=None, usernames=["tester"])
+check("...and a delete does not even preview", "site admins" in str(out.get("error")), out)
+on("lead", False)
+
+out = mcp("root", "edit_user", project=None, username="viewer", full_name="V")
+check("changing a user waits", out.get("approval_required"), out)
+s1 = call("/api/approvals/bulk", "POST",
+          {"ids": [out["approval_id"]], "decision": "approve"}, TOK["lead"])
+check("...and only a site admin can approve it", db(lambda s: s.get(
+    m.Approval, out["approval_id"])).status == "pending", s1)
+on("root", True)
+out = mcp("root", "edit_user", project=None, username="viewer", full_name="V", new_username="seer")
+check("with the bypass on it runs", out.get("ok") and out["result"]["username"] == "seer", out)
+out = mcp("root", "edit_user", project=None, username="seer", new_username="viewer")
+check("no tool sets a password", "no argument" in str(
+    mcp("root", "edit_user", project=None, username="viewer", password="x" * 12).get("error")))
+out = mcp("root", "edit_user", project=None, username="root", is_active=False)
+check("the last site admin cannot be turned off", "last active site admin" in str(out.get("error")), out)
+out = mcp("root", "remove_group_member", project=None, group="site-admins", username="root")
+check("...or taken out of the group", "at least one" in str(out.get("error")), out)
+out = mcp("root", "delete_users", project=None, usernames=["root"])
+check("...or deleted", "error" in out and "confirm_token" not in out, out)
+out = mcp("root", "delete_groups", project=None, names=["site-admins"])
+check("...nor the group", "cannot be deleted" in str(out.get("error")), out)
+
+
+async def inactive_admin(s):
+    u = m.User(username="dormant", is_active=False)
+    u.groups = [(await s.execute(select(m.Group).where(
+        m.Group.name == "site-admins"))).scalar_one()]
+    s.add(u)
+
+
+db(inactive_admin)
+s1 = call("/api/users/root", "PATCH", {"is_active": False}, ROOT)
+s2 = call("/api/groups/site-admins/members/root", "DELETE", token=ROOT)
+check("a disabled admin does not count as another one", s1[0] == s2[0] == 409, (s1, s2))
+
+out = mcp("root", "create_group", project=None, name="qa")
+check("a group is created", out.get("ok"), out)
+out = mcp("root", "add_group_member", project=None, group="qa", username="tester")
+check("...and joined", out.get("ok"), out)
+out = mcp("lead", "grant_project_access", role="admin", username="viewer")
+check("granting access waits", out.get("approval_required"), out)
+out = mcp("tester", "grant_project_access", role="user", username="viewer")
+check("...and takes a project admin", "admin required" in str(out.get("error")), out)
+out = mcp("lead", "grant_project_access", project="TOOLB", role="user", username="viewer")
+check("...on that project", out.get("http") == 404, out)
+out = mcp("root", "invite_user", project=None, email="new@acme.example")
+check("an invite without email set up says so", "SMTP" in str(out.get("error")), out)
+other = db(lambda s: seed(s, "API key", A))
+
+
+async def not_mine(s):
+    (await s.get(m.ApiKey, other.id)).user_id = UIDS["lead"]
+
+
+db(not_mine)
+out = mcp("root", "revoke_api_keys", project=None, ids=[other.id])
+check("another person's API key is not found", "no such API key" in str(out.get("error")), out)
+
+listing = mcp("root", "get_site_settings", project=None)
+check("site settings are read", listing["settings"]["site.name"]["label"] == "Site name", listing)
+out = mcp("root", "edit_site_settings", project=None,
+          values={"websearch.api_key": SECRET, "site.name": "Synthetic"})
+check("a secret is stored and not returned", out.get("ok") and SECRET not in json.dumps(out)
+      and db(lambda s: s.get(m.Setting, "websearch.api_key")).value == SECRET, out)
+listing = mcp("root", "get_site_settings", project=None)
+check("...then shown only as set", listing["settings"]["websearch.api_key"].get("secret_set")
+      and SECRET not in json.dumps(listing), listing["settings"]["websearch.api_key"])
+for key, value in (("agent.allow_writes", True), ("agent.egress_enforce", "warn"),
+                   ("slack.chat_write_projects", "TOOLA"), ("audit.retain_days", 1)):
+    out = mcp("root", "edit_site_settings", project=None, values={key: value})
+    check(f"{key} takes a person", out.get("status") == 403, out)
+s1 = call("/api/settings", "PATCH", {"values": {"audit.retain_days": 90}}, KEYS["root"]["key"])
+s2 = call("/api/settings/audit.retain_days", "DELETE", token=KEYS["root"]["key"])
+s3 = call("/api/settings", "PATCH", {"values": {"audit.retain_days": 90}}, ROOT)
+check("...not an API key", (s1[0], s2[0], s3[0]) == (403, 403, 200), (s1, s2, s3))
+mcp("root", "edit_project", name="Tools A")
+out = mcp("root", "get_project")
+check("a project is edited", out["name"] == "Tools A", out)
+out = mcp("root", "edit_project", agentic_auto_approve=True)
+check("no tool turns auto-approve on", "no argument" in str(out.get("error")), out)
+out = mcp("root", "edit_project_llm", agent_provider="local", agent_local_token=SECRET)
+check("a project's LLM token is stored, not returned", out.get("ok")
+      and SECRET not in json.dumps(out) + json.dumps(mcp("root", "get_project_llm")), out)
+out = mcp("root", "set_project_llm_profiles", profiles=[
+    {"name": "a", "provider": "openai", "model": "m", "token": SECRET}])
+check("...nor a failover profile's", out.get("ok") and SECRET not in json.dumps(out), out)
+out = mcp("root", "set_cloud_account", provider="aws", access_key_id="SYNTHETICKEYID",
+          secret_key=SECRET, region="us-east-2", max_instances=3)
+check("a cloud account is stored, not returned", out.get("ok")
+      and SECRET not in json.dumps(out) and "SYNTHETICKEYID" not in json.dumps(out), out)
+out = mcp("root", "set_cloud_account", provider="aws", rotate_minutes=20)
+kept = db(lambda s: s.scalar(select(m.CloudAccount).where(
+    m.CloudAccount.project_id == A, m.CloudAccount.provider == "aws")))
+check("...and changing one field keeps the rest", (kept.region, kept.max_instances,
+      kept.rotate_minutes, kept.access_key_id) == ("us-east-2", 3, 20, "SYNTHETICKEYID"), out)
+out = mcp("root", "delete_project", code="TOOLB")
+check("only this project can be deleted from here", "no such project" in str(out.get("error")), out)
+out = mcp("root", "delete_project", code="TOOLA")
+check("deleting it says what goes", "targets" in str(out["would_delete"]["deleted_with_it"]), out)
+on("root", False)
+check("no secret in an approval or the audit", not db(leaked), db(leaked))
 
 # ----------------------------------------------------------------- the agent
 print("\n== the built-in agent ==")

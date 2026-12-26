@@ -22,6 +22,8 @@ from app import tooldefs  # noqa: E402
 
 #: "METHOD route" -> the tools for it, as the catalog names them.
 COVERED = {
+    # Without the password: a model that set one could sign in as a person.
+    "POST /api/users": "invite_user",
     "POST /api/projects": "create_project",
     "POST /api/projects/{project}/scope": "add_scope",
     "POST /api/projects/{project}/target-colors/apply": "set_target_flags",
@@ -117,7 +119,9 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "PATCH /api/auth/me", "POST /api/auth/magic-link",
         "POST /api/projects/{project}/slack/me", "POST /api/projects/{project}/slack/me/adopt",
         "POST /api/projects/{project}/slack/me/decline"),
-    "Answers with a new secret": ("POST /api/auth/keys", "POST /api/ghosts/{agent_id}/reenroll"),
+    "Answers with a new secret": (
+        "POST /api/auth/keys", "POST /api/ghosts/{agent_id}/reenroll",
+        "PUT /api/projects/{project}/decepticon"),
     "A person's sign-off on text or a result a model may have written": (
         "POST /api/pocs/{poc_id}/approve", "POST /api/pocs/{poc_id}/confirm",
         "POST /api/reports/{report_id}/review",
@@ -171,27 +175,6 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "PUT /api/ghosts/traffic/policy",),
 }
 
-#: What a site or project admin sets up, arriving in the next change.
-NEXT = dict.fromkeys((
-    "POST /api/users", "POST /api/users/invite", "PATCH /api/users/{username}",
-    "DELETE /api/users/{username}", "POST /api/groups", "DELETE /api/groups/{name}",
-    "POST /api/groups/{name}/members/{username}",
-    "DELETE /api/groups/{name}/members/{username}",
-    "POST /api/projects/{project}/acl", "DELETE /api/projects/{project}/acl/{acl_id}",
-    "DELETE /api/auth/keys/{key_id}", "POST /api/auth/invite/{username}",
-    "PATCH /api/projects/{project}", "DELETE /api/projects/{project}",
-    "DELETE /api/projects/{project}/engagement-window",
-    "DELETE /api/projects/{project}/slack-token",
-    "PUT /api/projects/{project}/target-colors", "PATCH /api/projects/{project}/agent",
-    "DELETE /api/projects/{project}/agent/{which}",
-    "PUT /api/projects/{project}/agent/profiles", "PUT /api/projects/{project}/slack",
-    "PUT /api/projects/{project}/decepticon", "PATCH /api/settings",
-    "DELETE /api/settings/{key}", "POST /api/settings/test/{provider}",
-    "PUT /api/ghosts/cloud", "DELETE /api/ghosts/cloud", "POST /api/ghosts/cloud/test",
-    "PUT /api/site/cloud", "DELETE /api/site/cloud", "POST /api/site/cloud/test",
-), "users, groups, access, projects and site settings: the next change")
-
-
 def _shape(path: str) -> str:
     return "/".join("{}" if p.startswith("{") else p for p in path.split("/"))
 
@@ -206,7 +189,7 @@ def check(spec: dict, tools: set[str]) -> list[str]:
     real = {(verb.upper(), _shape(path)): f"{verb.upper()} {path}"
             for path, verbs in spec["paths"].items() for verb in verbs if verb != "get"}
     out = [route for group in EXCLUDED.values() for route in group]
-    known = [*COVERED, *NEXT, *out]
+    known = [*COVERED, *out]
     named = {(op.method, _shape(op.path)) for op in tooldefs.OPS if op.method != "GET"}
     listed = {_key(r) for r in known}
     bad = [f"{route}: no tool, and no reason why not"
@@ -222,7 +205,25 @@ def check(spec: dict, tools: set[str]) -> list[str]:
 #: entity -> tools to list, read, create, change, delete, as the catalog has
 #: them.
 MATRIX = (
-    ("Projects", "list_projects", "project_overview", "create_project", "", ""),
+    ("Projects", "list_projects", "get_project project_overview", "create_project",
+     "edit_project set_engagement_rules clear_engagement_dates set_standing_orders "
+     "set_ghost_startup_script set_target_color_legend", "delete_project"),
+    ("Project LLM and Slack", "list_project_llm_profiles",
+     "get_project_llm get_project_slack", "",
+     "edit_project_llm set_project_llm_profiles clear_project_llm_token "
+     "edit_project_slack clear_project_slack_token", ""),
+    ("Project access", "list_project_access", "", "grant_project_access",
+     "grant_project_access", "revoke_project_access"),
+    ("Users", "list_users", "", "invite_user", "edit_user resend_invite", "delete_users"),
+    ("Groups", "list_groups", "", "create_group", "add_group_member remove_group_member",
+     "delete_groups"),
+    ("API keys (your own)", "list_api_keys", "", "", "", "revoke_api_keys"),
+    ("Site settings", "", "get_site_settings", "", "edit_site_settings test_site_settings",
+     "reset_site_settings"),
+    ("Cloud accounts", "", "get_cloud_account get_site_cloud_account",
+     "set_cloud_account set_site_cloud_account",
+     "set_cloud_account set_site_cloud_account test_cloud_account test_site_cloud_account",
+     "delete_cloud_account delete_site_cloud_account"),
     ("Scope", "list_scope", "", "add_scope", "edit_scope_entry", "delete_scope_entries"),
     ("Targets", "list_targets", "get_host", "add_target",
      "edit_target set_target_flags merge_targets", "delete_targets"),
@@ -295,11 +296,8 @@ def render(catalog: list[dict]) -> str:
              "|---|---|---|---|---|---|"]
     lines += [f"| {row[0]} | " + " | ".join(cell(c) for c in row[1:]) + " |" for row in MATRIX]
     lines += ["", "No model has a tool for these routes:", "", "| Why | Routes |", "|---|---|"]
-    groups = dict(EXCLUDED)
-    for route, why in NEXT.items():
-        groups[why[0].upper() + why[1:]] = (*groups.get(why[0].upper() + why[1:], ()), route)
     lines += [f"| {why} | " + ", ".join(f"`{r}`" for r in routes) + " |"
-              for why, routes in groups.items()]
+              for why, routes in EXCLUDED.items()]
     return "\n".join([*lines, "", END])
 
 

@@ -27,22 +27,27 @@ from urllib.parse import quote
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from . import audit, redact, targetshare, tooldefs
 from .models import (
     ROLE_ORDER,
     Agent,
+    ApiKey,
     Base,
     BrowserSession,
     Category,
+    CloudAccount,
     Credential,
     Event,
     Fact,
+    Group,
     IntelFile,
     KnownSoftware,
     LogbookEntry,
     Poc,
     Project,
+    ProjectACL,
     ProjectContact,
     ProjectScope,
     ProjectTemplate,
@@ -51,11 +56,13 @@ from .models import (
     ReportPack,
     ReportRevision,
     Service,
+    Setting,
     ShellListener,
     ShellSession,
     SkillEntry,
     Takeover,
     Target,
+    TargetShare,
     TargetWafObservation,
     TestAccount,
     ToolConfirmation,
@@ -63,8 +70,16 @@ from .models import (
     Vuln,
     WebAddress,
 )
-from .security import create_access_token, effective_role, is_site_admin_member
+from .security import (
+    SITE_ADMIN_GROUP,
+    create_access_token,
+    effective_role,
+    is_site_admin_member,
+)
+from .settings_spec import PERSON_ONLY, SPEC
 from .tooldefs import MAX_IDS, TOKEN, Op
+
+SETTING_LABEL = {s["key"]: s["label"] for s in SPEC}
 
 #: A preview is read and acted on, not kept.
 TOKEN_TTL = timedelta(minutes=10)
@@ -181,6 +196,24 @@ ENTITIES: dict[str, Entity] = {
     "ghost": Entity(Agent, _own(Agent), lambda a: f"{a.name} ({a.status})",
                     stamp=("name", "platform", "created_at")),
     "skill": Entity(SkillEntry, None, lambda e: e.slug, key="slug"),
+    "project": Entity(Project, lambda pid: Project.id == pid,
+                      lambda p: _s(p.name), stamp=("code", "created_at"), key="code"),
+    "access grant": Entity(ProjectACL, _own(ProjectACL), lambda a: (
+        f"{a.role} for {a.user.username if a.user else 'group ' + a.group.name}")),
+    # Signing in changes the row, so not everything on it counts.
+    "user": Entity(User, None, lambda u: _s(u.email) or "no email",
+                   stamp=("id", "username", "is_active"), key="username"),
+    "group": Entity(Group, None, lambda g: f"{len(g.users)} member(s)",
+                    stamp=("id", "name"), key="name"),
+    "API key": Entity(ApiKey, None, lambda k: f"{_s(k.name)} ({k.prefix}…)",
+                      stamp=("id", "name", "revoked")),
+    # The value is not said: it may be a secret.
+    "site setting": Entity(Setting, None, lambda s: SETTING_LABEL.get(s.key, s.key),
+                           key="key"),
+    "cloud account": Entity(CloudAccount, _own(CloudAccount), lambda a: a.region,
+                            stamp=("id", "region"), key="provider"),
+    "site cloud account": Entity(CloudAccount, None, lambda a: a.region,
+                                 stamp=("id", "region"), key="provider"),
 }
 
 #: What a reader calls the tables a delete can reach.
@@ -189,27 +222,37 @@ _TABLES = {
     "web_addresses": "web rows", "events": "timeline entries",
     "logbook_entries": "log book entries", "intel_files": "intel files",
     "finding_secrets": "finding secrets", "report_revisions": "report revisions",
-    "report_files": "report files", "report_events": "report events",
+    "tool_confirmations": "delete previews", "report_files": "report files",
+    "report_events": "report events",
     "agent_tasks": "Ghost tasks", "test_account_secrets": "stored values",
     "test_account_sessions": "sessions", "project_categories": "projects using it",
 }
 
 
-async def _rows(session: AsyncSession, op: Op, args: dict, pid: int | None) -> list:
+async def _rows(session: AsyncSession, op: Op, args: dict, caller: Caller) -> list:
     """The rows a call names, or `Refused`. A row of another project gets the
     answer a missing one gets."""
+    pid = caller.project.id if caller.project else None
     ent = ENTITIES[op.entity]
     named = args.get(op.key)
     named = named if isinstance(named, list) else [named]
     by_id = op.key == "target_id" or ent.key == "id"
     if op.entity == "target" and not by_id:
         named = [str(h).strip().rstrip(".").lower() for h in named]
+    elif op.entity == "user":
+        named = [str(n).strip().lower() for n in named]
     col = getattr(ent.model, "id" if by_id else ent.key)
     q = select(ent.model).where(col.in_(named))
     if ent.within is not None:
         if pid is None:
             raise Refused("this needs a project")
         q = q.where(ent.within(pid))
+    if op.entity == "access grant":
+        q = q.options(selectinload(ProjectACL.user), selectinload(ProjectACL.group))
+    elif op.entity == "API key":
+        q = q.where(ApiKey.user_id == caller.user.id, ApiKey.revoked.is_(False))
+    elif op.entity == "site cloud account":
+        q = q.where(CloudAccount.project_id.is_(None))
     found = {getattr(r, col.key): r for r in (await session.execute(q)).scalars()}
     missing = [n for n in named if n not in found]
     if missing:
@@ -232,6 +275,14 @@ async def _why_not(session: AsyncSession, op: Op, rows: list, caller: Caller) ->
             return f"report {r.id} is not archived; archive it first"
         elif op.entity == "report type" and r.builtin:
             return "the built-in report types cannot be deleted"
+        elif op.entity == "user":
+            if r.id == caller.user.id:
+                return "you cannot delete the account you are signed in as"
+            from .routers.auth import last_admin
+            if await last_admin(session, r.id):
+                return f"{r.username} is the last active site admin"
+        elif op.entity == "group" and r.name == SITE_ADMIN_GROUP:
+            return f"{r.name} cannot be deleted"
         elif op.entity == "skill" and not r.files:
             return f"{r.slug} is a built-in skill; hide it instead"
     return None
@@ -326,19 +377,44 @@ async def _preview(session: AsyncSession, op: Op, rows: list,
             notes.append(f"{len(sent)} were shared with somebody; the record "
                          "of that goes too")
     counts: dict[str, int] = {}
-    keeps = op.entity in ("browser session", "report file")
+    if op.entity == "project":
+        held = (await session.execute(select(func.count()).select_from(Agent).where(
+            Agent.project_id == rows[0].id, Agent.retired_at.is_(None)))).scalar_one()
+        if held:
+            notes.append(f"{held} Ghosts belong to it; any still running keep "
+                         "running and can no longer connect")
+        shared = (await session.execute(select(func.count()).select_from(Target).where(
+            targetshare.in_project(rows[0].id),
+            Target.id.in_(select(TargetShare.target_id))))).scalar_one()
+        if shared:
+            notes.append(f"{shared} targets shared with another engagement stay "
+                         "there, though the counts include them")
+    elif op.entity.endswith("cloud account"):
+        running = (await session.execute(select(func.count()).select_from(Agent).where(
+            Agent.cloud_account_id == rows[0].id,
+            Agent.retired_at.is_(None)))).scalar_one()
+        if running:
+            notes.append(f"{running} Ghosts still run on it, and Oddjob could no "
+                         "longer stop them")
+    keeps = op.entity in ("browser session", "report file", "API key")
     if doomed and not keeps:
         pk = next(iter(table.primary_key.columns))
         counts = await cascade(
             session, table, pk.in_([getattr(r, pk.key) for r in doomed]))
     preview = {"tool": op.name, op.entity: [
-        f"{getattr(r, 'id', getattr(r, 'slug', ''))}: {ent.label(r)}" for r in rows]}
+        f"{getattr(r, ent.key)}: {ent.label(r)}" if ent.key != "host"
+        else f"{r.id}: {ent.label(r)}" for r in rows]}
     if counts:
         preview["deleted_with_it"] = counts
     if notes:
         preview["note"] = "; ".join(notes)
     columns = ent.stamp or [c.key for c in table.columns]
     state = [[str(getattr(r, c)) for c in columns] for r in rows]
+    if op.entity == "project":
+        # Tasks, tokens and the approval itself come and go while a person
+        # reads this. What they are losing is these.
+        counts = {k: v for k, v in counts.items()
+                  if k in ("targets", "findings", "credentials", "reports")}
     stamp = hashlib.sha256(json.dumps(
         [state, counts, notes], sort_keys=True).encode()).hexdigest()
     return preview, stamp
@@ -358,7 +434,7 @@ async def _held_preview(op: Op, args: dict, caller: Caller) -> tuple[dict, str]:
 
 
 # ---------------------------------------------------------------- arguments
-_JSON = {"string": str, "integer": int, "boolean": bool, "object": dict}
+_JSON = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "object": dict}
 
 
 def _check(op: Op, raw: dict) -> dict:
@@ -381,7 +457,7 @@ def _check(op: Op, raw: dict) -> dict:
                 v = json.loads(v)
             except ValueError:
                 pass
-        if not isinstance(v, want) or (want is int and isinstance(v, bool)):
+        if not isinstance(v, want) or (want is not bool and isinstance(v, bool)):
             raise Refused(f"{p.name} must be {p.type.strip('[]')}")
         if want is int and abs(v) > 2_147_483_647:
             raise Refused(f"{p.name} is out of range")
@@ -394,7 +470,9 @@ def _check(op: Op, raw: dict) -> dict:
         p = known[name]
         if p.type.startswith("["):
             v = v if isinstance(v, list) else [v]
-            v = list(dict.fromkeys(one(p, p.type[1:-1], x) for x in v))
+            v = [one(p, p.type[1:-1], x) for x in v]
+            if p.type != "[object]":
+                v = list(dict.fromkeys(v))
         else:
             v = one(p, p.type, v)
         if p.enum and v not in p.enum:
@@ -490,8 +568,7 @@ async def prepare(op: Op, raw: dict, caller: Caller) -> Ready:
             if op.entity == "held import":
                 view, stamp = await _held_preview(op, args, caller)
             elif op.key:
-                pid = caller.project.id if caller.project else None
-                ready.rows = await _rows(s, op, args, pid)
+                ready.rows = await _rows(s, op, args, caller)
                 ready.target_ids = tuple({
                     r.id if isinstance(r, Target) else r.target_id
                     for r in ready.rows
@@ -597,7 +674,7 @@ def _error(status: int, answer: Any) -> dict:
 
 
 #: Never handed to a model, whatever a route answers with.
-_WITHHELD = ("secret", "password", "token", "api_key")
+_WITHHELD = ("secret", "password", "token", "api_key", "access_key_id")
 
 
 def _clean(answer: Any) -> Any:
@@ -625,12 +702,32 @@ def _path(op: Op, caller: Caller, args: dict, row: Any,
             query["expected"] = f"{row.id}:{row.revision}"
         elif op.entity == "software":
             query["revision"] = row.revision
+        elif op.entity == "project":
+            query["confirm"] = row.code
+        elif op.entity.endswith("cloud account"):
+            query["provider"] = row.provider
     path = op.path
     for name, value in values.items():
         path = path.replace("{" + name + "}", quote(str(value), safe=""))
     if "{" in path:
         raise Refused(f"{op.name} needs a project")
     return path, query
+
+
+def _settings(answer: dict) -> dict:
+    """Site Config without the form's own help text, which is most of it."""
+    out = {}
+    for spec in answer["spec"]:
+        key = spec["key"]
+        row = {"label": spec["label"]}
+        if key in answer["secrets_set"]:
+            row["secret_set"] = answer["secrets_set"][key]
+        else:
+            row["value"] = answer["values"].get(key)
+        if spec.get("options"):
+            row["options"] = spec["options"]
+        out[key] = row
+    return {"settings": out, "a_person_sets": sorted(PERSON_ONLY)}
 
 
 async def _report_of(row: ReportFile) -> tuple[int, int]:
@@ -661,11 +758,25 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
                     query[k[1:]] = v
                 else:
                     body[k] = v
+            if op.merge:
+                status, now = await request(caller, "GET", path, query)
+                if status >= 400:
+                    return _error(status, now)
+                body = {p.name: now[p.name] for p in op.params if p.where == "body"
+                        and (now or {}).get(p.name) is not None} | body
             sends = op.method in ("POST", "PUT", "PATCH")
             status, answer = await request(caller, op.method, path, query,
                                            body if sends else None)
             if status >= 400:
                 out = _error(status, answer)
+            elif op.name == "test_site_settings":
+                # Proof of a pass, not a credential.
+                out = {"ok": answer["ok"], "detail": answer["detail"],
+                       "test_token": answer.get("token")}
+                if not answer["ok"]:
+                    out["error"] = answer["detail"]
+            elif op.name == "get_site_settings":
+                out = _settings(answer)
             elif op.writes:
                 out = {"ok": True, "result": _clean(redact.for_model(answer))}
             else:
