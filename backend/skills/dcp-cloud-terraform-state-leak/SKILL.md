@@ -1,6 +1,8 @@
 ---
-name: "Terraform State Leak Exploitation"
-description: "Exploit exposed Terraform state files — secrets, cloud creds, RDS passwords, IAM keys, and infrastructure topology in plain JSON."
+name: Exposed Terraform state files
+description: Finds readable Terraform state and extracts secrets, keys and infrastructure layout from it. Use when a bucket, repository or host exposes .tfstate files.
+category: Cloud and containers
+keywords: [tfstate, IAM, RDS]
 triggers:
   - "fingerprint:tfstate"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Terraform State Leak Exploitation
+# Exposed Terraform state files
 
 Terraform's `terraform.tfstate` file is a **plaintext JSON map of every
 resource Terraform manages**, including:

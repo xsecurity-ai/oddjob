@@ -191,6 +191,19 @@ browser is what Dalfox (MIT, https://github.com/hahwul/dalfox) does. No code or
 word list was copied from either. Arjun (AGPL-3.0), x8 (GPL-3.0) and jwt_tool
 (GPL-3.0) do similar work; they are not used, bundled or derived from.
 
+## backend/skills/stx-*
+
+The `stx-*` built-in skills are adapted from **Strix**
+(https://github.com/usestrix/strix), commit
+`1435efc26a73d0fcf7f8f2e572c610980716d71d`, Apache License 2.0 (`LICENSE`
+at that repo's root; copyright 2025 OmniSecure Inc.). Every one is a
+**modified** work: each `SKILL.md` carries a visible attribution line, and
+the text was shortened and rewritten for Oddjob's schema, tools and rules of
+engagement. Default-credential and brute-force steps, alert suppression,
+destructive steps and references to Strix's own tools were left out. No
+NOTICE file accompanied the upstream commit. The full license text is this
+repository's own `LICENSE` file.
+
 Natural Earth
 -------------
 `frontend/src/assets/geo/states.json` and `cities.json` are simplified from the

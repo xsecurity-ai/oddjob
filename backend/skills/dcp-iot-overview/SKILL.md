@@ -1,13 +1,15 @@
 ---
-name: "IoT / Embedded Operator Skill Catalog"
-description: "Use when the engagement target is IoT, embedded Linux, RTOS, or any device reachable via UART/JTAG/SWD or by extracting its firmware. Covers firmware acquisition, binwalk extraction, filesystem mounting, default-credential hunting, bootloader attacks, wireless protocol sidebands (BLE, Zigbee, Z-Wave, LoRaWAN, sub-GHz)."
+name: IoT and embedded skill index
+description: Gives a hardware-to-runtime workflow for embedded devices and points to the firmware and radio skills. Use first on any IoT target.
+category: IoT and hardware
+keywords: [embedded Linux, RTOS, UART, JTAG, SWD, BLE, Zigbee, Z-Wave, LoRaWAN, sub-GHz]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# IoT / Embedded Operator Skill Catalog
+# IoT and embedded skill index
 
 This catalog covers the surface area between hardware reconnaissance and
 runtime exploitation of IoT and embedded targets. Wireless sidebands

@@ -186,7 +186,7 @@ func browserPath(args map[string]any) (string, string) {
 // give back. Handing it back is a livelock -- the task returns to the
 // pool, the same ghost takes it again, and the queue spins on it.
 //
-// Only the browser, today. The other tools are either linked into
+// Only what needs a browser, today. The other tools are either linked into
 // this binary or installable, and `tools.Known` already answers for
 // those; a browser is neither. It is several hundred megabytes and
 // putting one on a host inside a client's estate is a decision for
@@ -194,6 +194,13 @@ func browserPath(args map[string]any) (string, string) {
 func Unsupported() []string {
 	if exe, _ := browserPath(nil); exe == "" {
 		return []string{"screenshot", "xss"}
+	}
+	// See directOnly. A host with a proxy for only some names is left out
+	// too: the server has no other way to know which.
+	for _, scheme := range []string{"http", "https"} {
+		if directOnly(&neturl.URL{Scheme: scheme, Host: "host.invalid"}) != nil {
+			return []string{"xss"}
+		}
 	}
 	return nil
 }

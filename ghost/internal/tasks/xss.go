@@ -24,6 +24,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -69,8 +70,24 @@ func runXSS(ctx context.Context, args map[string]any, _ string) Result {
 	defer b.close()
 	return runWebCheck(ctx, args, "xss", xssBudget, xssTimeout,
 		func(ctx context.Context, p *prober, u *neturl.URL) checkResult {
+			if err := directOnly(u); err != nil {
+				return untested("", "%v", err)
+			}
 			return checkXSS(ctx, p, u, b)
 		})
+}
+
+// directOnly is an error when this host's web traffic to u goes through a
+// proxy. The browser here is confined by a proxy of its own that dials the
+// target directly, so it would reach the target from another address than
+// the one the engagement expects.
+func directOnly(u *neturl.URL) error {
+	via, err := egressProxy(&http.Request{URL: u})
+	if err != nil || via != nil {
+		return errors.New("this Ghost goes out through a proxy (HTTP_PROXY or HTTPS_PROXY), which the " +
+			"browser for this check does not use, so nothing was sent")
+	}
+	return nil
 }
 
 // xssBrowser is one Chromium per origin, started on first use: most
@@ -78,9 +95,11 @@ func runXSS(ctx context.Context, args map[string]any, _ string) Result {
 type xssBrowser struct {
 	exe    string
 	origin string
-	args   map[string]any
-	ctx    context.Context
-	cancel func()
+	// unchecked: the host's certificate is known not to be valid.
+	unchecked bool
+	args      map[string]any
+	ctx       context.Context
+	cancel    func()
 }
 
 func (b *xssBrowser) close() {
@@ -90,13 +109,13 @@ func (b *xssBrowser) close() {
 	b.ctx, b.cancel = nil, nil
 }
 
-func (b *xssBrowser) start(ctx context.Context, page string) error {
+func (b *xssBrowser) start(ctx context.Context, page string, unchecked bool) error {
 	origin := livedriver.OriginKey(page)
-	if b.ctx != nil && b.origin == origin {
+	if b.ctx != nil && b.origin == origin && b.unchecked == unchecked {
 		return nil
 	}
 	b.close()
-	b.origin = origin
+	b.origin, b.unchecked = origin, unchecked
 	// Not canceled with the task: a tab is closed in order (see closeTab),
 	// and then the browser is.
 	ctx = context.WithoutCancel(ctx)
@@ -108,7 +127,7 @@ func (b *xssBrowser) start(ctx context.Context, page string) error {
 	// The reasons for each of these are in screenshot.go.
 	opts = append(opts, chromedp.ExecPath(b.exe), chromedp.UserAgent(userAgent(b.args)),
 		chromedp.NoSandbox, chromedp.Flag("disable-dev-shm-usage", true), chromedp.DisableGPU,
-		chromedp.IgnoreCertErrors, chromedp.WSURLReadTimeout(90*time.Second),
+		chromedp.Flag("ignore-certificate-errors", unchecked), chromedp.WSURLReadTimeout(90*time.Second),
 		// The same confinement as livedriver's, for the same reasons.
 		chromedp.ProxyServer(proxy), chromedp.Flag("proxy-bypass-list", "<-loopback>"),
 		chromedp.Flag("disable-quic", true), chromedp.Flag("disable-http2", true),
@@ -130,7 +149,7 @@ func (b *xssBrowser) start(ctx context.Context, page string) error {
 
 // runs opens `page` and reports whether `fn` was called with `nonce`.
 func (b *xssBrowser) runs(ctx context.Context, p *prober, page, fn, nonce string) (bool, error) {
-	if err := b.start(ctx, page); err != nil {
+	if err := b.start(ctx, page, p.badCert != ""); err != nil {
 		return false, err
 	}
 	if *p.left <= 0 {
@@ -200,7 +219,7 @@ func (b *xssBrowser) runs(ctx context.Context, p *prober, page, fn, nonce string
 			return err
 		}),
 	}
-	if h := extraHeaders(b.args); len(h) > 0 {
+	if h := extraHeaders(b.args); len(h) > 0 && p.badCert == "" {
 		acts = append(acts, network.SetExtraHTTPHeaders(h))
 	}
 	if err := chromedp.Run(tctx, acts...); err != nil {
@@ -428,6 +447,12 @@ func checkXSS(ctx context.Context, p *prober, u *neturl.URL, b *xssBrowser) chec
 	}
 	defer report()
 
+	if total == 0 {
+		// The browser has to be told whether the certificate is valid.
+		if _, err := p.get(ctx, u.String()); err != nil {
+			return fail(err)
+		}
+	}
 	for _, name := range names {
 		// A number to recognize the call by, not a secret.
 		fn, nonce := "ojm"+marker()[2:], fmt.Sprint(100000+rand.IntN(900000)) // #nosec G404 -- see above

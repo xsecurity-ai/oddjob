@@ -1,6 +1,8 @@
 ---
-name: "Kubernetes Pivot"
-description: "Kubernetes attack playbook — service-account token theft, RBAC abuse, pod escape, hostPath mount abuse, kube-api-server pivoting."
+name: Kubernetes access from a pod
+description: Inventories a pod's permissions, then covers secrets, RBAC escalation and hostPath escape. Use as a first pass after code execution in a pod.
+category: Cloud and containers
+keywords: [service account token, API server]
 triggers:
   - "port:10250"
   - "fingerprint:kubernetes"
@@ -10,7 +12,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Kubernetes Pivot
+# Kubernetes access from a pod
 
 ## 1. Identify the cluster you're in
 Inside a compromised pod:

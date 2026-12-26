@@ -1,13 +1,15 @@
 ---
-name: "APT33 (Elfin, Peach Sandstorm, HOLMIUM) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for APT33 (Elfin, Peach Sandstorm, HOLMIUM), a suspected Iranian state-sponsored espionage group, mapped to MITRE ATT&CK G0064 with the operator emulation guidance."
+name: APT33 (Elfin) profile
+description: "ATT&CK techniques, tools and detections for a suspected Iranian group that targets aviation and energy. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [Peach Sandstorm, HOLMIUM, G0064, Iran, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# APT33 (Elfin, Peach Sandstorm, HOLMIUM) — Adversary Emulation Profile
+# APT33 (Elfin) profile
 
 APT33 (MITRE ATT&CK **G0064**; aliases Elfin, Peach Sandstorm, HOLMIUM) is a suspected Iranian state-sponsored threat group that has conducted cyber-espionage operations since at least 2013. The group is best known for spearphishing-driven intrusions against the aviation, energy, and petrochemical sectors in the United States, Saudi Arabia, and South Korea, and for an enduring evolution from `.hta`-based phishing toward large-scale cloud-identity attacks. Its operations blend publicly available offensive tooling with custom backdoors, and the group has been linked — with varying confidence — to destructive wiper malware. This profile maps APT33's documented TTPs to ATT&CK and provides emulation guidance for the operator under authorized engagement scope.
 

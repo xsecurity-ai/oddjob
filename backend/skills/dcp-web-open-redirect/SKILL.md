@@ -1,13 +1,15 @@
 ---
-name: "Open Redirect Playbook"
-description: "Open redirect + tabnabbing — URL filter bypass, OAuth chain extension, phishing infrastructure-free, SSRF chain."
+name: Open redirects
+description: Tests redirect parameters and URL filters, and whether a redirect extends OAuth or SSRF flaws. Use when a request parameter holds a destination URL.
+category: Web
+keywords: [tabnabbing]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Open Redirect Playbook
+# Open redirects
 
 Standalone open redirect = Low/Informational by itself.
 **Chained**: critical (OAuth ATO, SSRF, phishing trust transfer).

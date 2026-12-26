@@ -1,13 +1,15 @@
 ---
-name: "Cloud Infrastructure Reconnaissance Knowledge Base"
-description: "Cloud infrastructure enumeration — AWS S3 buckets, Azure blob storage, GCP buckets, cloud metadata endpoints, IAM misconfigurations, CDN origin detection."
+name: Cloud asset discovery
+description: Finds public AWS, Azure and GCP storage, services and CDN origins from outside. Use when mapping an organization's external cloud footprint.
+category: Reconnaissance
+keywords: [S3, blob storage, IAM, reconnaissance]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Cloud Infrastructure Reconnaissance Knowledge Base
+# Cloud asset discovery
 
 Cloud reconnaissance identifies cloud-hosted assets, misconfigured storage, exposed services, and cloud-specific attack surfaces. Modern organizations run hybrid infrastructure — cloud recon is essential for complete attack surface mapping.
 

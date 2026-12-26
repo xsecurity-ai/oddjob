@@ -1,13 +1,15 @@
 ---
-name: "Cross-Site Scripting (XSS) Exploitation"
-description: "Cross-Site Scripting (XSS) — reflected, stored, DOM-based XSS exploitation. Use for any challenge involving client-side JavaScript injection, Cross payloads, cookie theft, or browser-based exploitation."
+name: Cross-site scripting
+description: Tests reflected, stored and DOM script injection and filter bypasses, with browser proof (XSS). Use when input appears in a page.
+category: Web
+keywords: [JavaScript, cookie theft]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Cross-Site Scripting (XSS) Exploitation
+# Cross-site scripting
 
 Exploits insufficient input/output sanitization to execute JavaScript in a victim's browser context.
 

@@ -1,13 +1,15 @@
 ---
-name: "Kubernetes Pod Escape to Node"
-description: "Kubernetes pod escape to node — privileged container abuse, hostPath mount escape, hostPID/hostIPC, capability misuse (SYS_ADMIN, SYS_PTRACE), runC CVE chains. Pivots from RCE-in-pod to full node compromise."
+name: Kubernetes pod escape to node
+description: Breaks out of a pod through privileged mode, host mounts, shared namespaces, capabilities or runC flaws. Use when you need node access from a pod.
+category: Cloud and containers
+keywords: [hostPID, hostIPC, hostPath, "SYS_ADMIN", "SYS_PTRACE", container escape]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Kubernetes Pod Escape to Node
+# Kubernetes pod escape to node
 
 You have RCE inside a pod. Goal: break out of the container to the underlying node, then pivot to the cluster.
 

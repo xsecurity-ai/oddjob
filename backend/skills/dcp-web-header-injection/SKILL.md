@@ -1,13 +1,15 @@
 ---
-name: "HTTP Header Injection"
-description: "HTTP header injection — CRLF/response splitting, Host-header cache poisoning, X-Forwarded-* abuse, Content-Disposition/Set-Cookie injection, and password-reset link poisoning via unvalidated header values."
+name: HTTP header injection
+description: Tests CRLF injection, Host header trust, forwarded headers and poisoned password reset links. Use when input or headers shape a response.
+category: Web
+keywords: [response splitting, X-Forwarded-Host, Content-Disposition, Set-Cookie]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# HTTP Header Injection
+# HTTP header injection
 
 Header injection turns user-controlled input into HTTP protocol control. When server code copies a request value into a response header without CR/LF stripping, an attacker can terminate the current header and inject new headers or an entire second HTTP response. At the cache layer, headers that influence the response body but are excluded from the cache key enable persistent cache poisoning. The same family of bugs drives Host-header password-reset link hijacking, `X-Forwarded-For` rate-limit bypass, and `Content-Disposition` filename injection.
 
@@ -120,6 +122,7 @@ curl -s "https://<TARGET>/" | grep "attacker.com"
 Applications that rate-limit or IP-allowlist based on `X-Forwarded-For` or `X-Real-IP` without validating the source (i.e., trusting the client-supplied header rather than the proxy-appended one):
 
 ```bash
+# PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 # Bypass IP-based rate limit or allowlist
 for i in $(seq 1 20); do
   curl -s "${TARGET}/api/login" \

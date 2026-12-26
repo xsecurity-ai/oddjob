@@ -189,8 +189,14 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // prober is the client. It is bound to one host by newProber and refuses
 // every other one, so a check cannot follow a page out of scope.
 type prober struct {
-	host    string // host:port, as the URL has it
-	client  *http.Client
+	host   string // host:port, as the URL has it
+	client *http.Client
+	// badCert is why the host's certificate is not valid, once it has been
+	// seen not to be. From then on nothing of the project's is sent.
+	badCert string
+	// secret: this check sends a captured token, so a host that cannot
+	// prove its name ends it.
+	secret  bool
 	ua      string
 	headers http.Header
 	pace    *pacer
@@ -218,20 +224,49 @@ func (a *answer) html() bool {
 		(ct == "" && strings.Contains(strings.ToLower(trunc(a.Body, 2048)), "<html"))
 }
 
+// egressProxy is the proxy this host's web traffic goes out through, if it
+// has one (HTTP_PROXY, HTTPS_PROXY, NO_PROXY). A variable for the tests.
+var egressProxy = http.ProxyFromEnvironment
+
+// errCert ends a check that may not go on without a valid certificate.
+var errCert = errors.New("the host's certificate is not valid, so the token was not sent")
+
+// verifyFirst checks the host's certificate, and goes on without only when
+// that fails, saying so on the prober.
+type verifyFirst struct{ checked, unchecked *http.Transport }
+
+func newVerifyFirst() *verifyFirst {
+	v := &verifyFirst{&http.Transport{}, unverifiedTransport()}
+	for _, t := range []*http.Transport{v.checked, v.unchecked} {
+		t.Proxy = egressProxy
+		t.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+		t.TLSHandshakeTimeout = 10 * time.Second
+		t.MaxIdleConns = 4
+		t.IdleConnTimeout = 30 * time.Second
+	}
+	return v
+}
+
+func (v *verifyFirst) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Context().Value(uncheckedKey{}) != nil {
+		return v.unchecked.RoundTrip(r)
+	}
+	return v.checked.RoundTrip(r)
+}
+
+func (v *verifyFirst) CloseIdleConnections() {
+	v.checked.CloseIdleConnections()
+	v.unchecked.CloseIdleConnections()
+}
+
+// uncheckedKey marks a request that may go to a host whose certificate is
+// not valid. Only prober.once sets it, after dropping what is not for them.
+type uncheckedKey struct{}
+
 // checkClient is shared by the targets of one task.
 func checkClient() *http.Client {
 	return &http.Client{
-		Timeout: checkReqTimeout,
-		Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-			TLSHandshakeTimeout: 10 * time.Second,
-			MaxIdleConns:        4,
-			IdleConnTimeout:     30 * time.Second,
-			// As everywhere in this agent: a client's internal hosts
-			// carry certificates nobody can validate.
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // G402: see above
-		},
+		Timeout: checkReqTimeout, Transport: newVerifyFirst(),
 		// The redirect is the answer. Following it could reach another
 		// host, or a logout.
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -293,6 +328,12 @@ func (p *prober) do(ctx context.Context, method, rawURL, body string,
 
 func (p *prober) once(ctx context.Context, method, rawURL, body string,
 	hdr map[string]string) (*answer, error) {
+	if p.badCert != "" {
+		if p.secret {
+			return nil, errCert
+		}
+		ctx = context.WithValue(ctx, uncheckedKey{}, true)
+	}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, strings.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -303,7 +344,7 @@ func (p *prober) once(ctx context.Context, method, rawURL, body string,
 	if *p.left <= 0 {
 		return nil, errBudget
 	}
-	for k, vs := range p.headers {
+	for k, vs := range p.sendable() {
 		req.Header[k] = append([]string(nil), vs...)
 	}
 	req.Header.Set("User-Agent", p.ua)
@@ -317,12 +358,27 @@ func (p *prober) once(ctx context.Context, method, rawURL, body string,
 	*p.sent++
 	resp, err := p.client.Do(req)
 	if err != nil {
+		// The handshake failed, so nothing of the request was sent.
+		var bad *tls.CertificateVerificationError
+		if p.badCert == "" && errors.As(err, &bad) {
+			p.badCert = trunc(bad.Err.Error(), 200)
+			return p.once(ctx, method, rawURL, body, hdr)
+		}
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, checkBodyLimit))
 	return &answer{Status: resp.StatusCode, Header: resp.Header,
 		Body: string(b), Location: resp.Header.Get("Location")}, nil
+}
+
+// sendable is the project's own headers for this host. They can hold its
+// sign-in, so a host that cannot prove its name gets none of them.
+func (p *prober) sendable() http.Header {
+	if p.badCert != "" {
+		return nil
+	}
+	return p.headers
 }
 
 func (p *prober) get(ctx context.Context, u string) (*answer, error) {
@@ -404,7 +460,17 @@ func runWebCheck(ctx context.Context, args map[string]any, kind string,
 		}
 		// Per target, so one large page cannot spend its neighbors'.
 		left := intOr(args, "max_requests", budget)
-		r := one(ctx, newProber(cl, args, u, pace, &left, &doc.Requests), u)
+		p := newProber(cl, args, u, pace, &left, &doc.Requests)
+		r := one(ctx, p, u)
+		if p.badCert != "" {
+			if r.Info == nil {
+				r.Info = map[string]any{}
+			}
+			r.Info["certificate"] = "not valid: " + p.badCert
+			if len(p.headers) > 0 && !p.secret {
+				r.Info["not_sent"] = "the project's sign-in and headers, because of the certificate"
+			}
+		}
 		r.Target, r.Host, r.Port = t, u.Hostname(), urlPort(u)
 		if r.URL == "" {
 			r.URL = u.String()

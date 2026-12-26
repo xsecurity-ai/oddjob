@@ -1,13 +1,15 @@
 ---
-name: "CI/CD Secrets & OIDC Exfiltration"
-description: "Extracting CI secrets / OIDC tokens once you have code execution in a build job — echo/printenv exfil, log-masking bypass (base64, char-split, reversal), OIDC token abuse to assume cloud roles, GITHUB_TOKEN / CI_JOB_TOKEN scope abuse, cache / artifact secret leakage, provenance pivot."
+name: CI/CD secrets and OIDC theft
+description: Shows how build job access exposes masked secrets, OIDC tokens and cloud roles. Use when you already have code execution in a CI job.
+category: CI/CD
+keywords: ["GITHUB_TOKEN", "CI_JOB_TOKEN", log masking, exfiltration, provenance]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# CI/CD Secrets & OIDC Exfiltration
+# CI/CD secrets and OIDC theft
 
 Pre-requisite: you already have code execution in a CI job (see `poisoned-pipeline-execution/` or `github-actions-injection/`). Goal: convert that ephemeral execution into durable cloud / registry access without tripping log masking.
 

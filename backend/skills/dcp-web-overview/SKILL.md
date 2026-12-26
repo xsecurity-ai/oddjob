@@ -1,19 +1,24 @@
 ---
-name: "Web Application Exploitation — Category Overview"
-description: "Web application exploitation — the primary category skill for all web-based attacks. This is a routing skill: read this first to identify the attack type, then load the appropriate specialized sub-skill for detailed procedures. Covers 11 technique areas across injection, file access, authentication, and API exploitation."
+name: Web attack skill index
+description: Matches what a web target does to the right attack skill and sets payload pacing. Use first when you have a web input but no clear flaw class.
+category: Web
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Web Application Exploitation — Category Overview
+# Web attack skill index
 
 This is a **routing skill**. It helps you identify the correct attack technique, then directs you to the specialized sub-skill with full exploitation procedures.
 
 ## Attack Technique Routing
 
 Match the target's characteristics to the right sub-skill:
+
+For what a row marks (person only):
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 
 | Sub-Skill | Covers | When to Load | Path |
 |-----------|--------|-------------|------|
@@ -37,7 +42,7 @@ Match the target's characteristics to the right sub-skill:
 | **jwt** | JSON Web Token attacks — alg=none, RS256↔HS256 confusion, kid header injection, JWKS spoofing, weak HMAC cracking, signature stripping | `Authorization: Bearer eyJ...`, `id_token=` / `access_token=`, `.well-known/jwks.json`, `.well-known/openid-configuration` | get_skill("dcp-web-jwt") |
 | **oauth** | OAuth 2.0 / OIDC abuse — redirect_uri smuggling, state CSRF, code/token leak via referer, PKCE downgrade, scope escalation | `/oauth/authorize`, `/oauth/callback`, `response_type=code\|token`, `client_id=` parameters | get_skill("dcp-web-oauth") |
 | **saml** | SAML SSO abuse — XSW (signature wrapping), XML signature stripping, ACS URL substitution, IdP confusion, comment-in-NameID truncation | `SAMLRequest=` / `SAMLResponse=` POST bodies, `/Shibboleth.sso/`, `/saml/acs`, ADFS endpoints | get_skill("dcp-web-saml") |
-| **ato-methodology** | Account Takeover end-to-end — credential stuffing, password reset poisoning, email/phone change race, MFA fatigue, session fixation | `/login`, `/reset-password`, `/account/email`, `/account/2fa` endpoints, MFA enrollment flows | get_skill("dcp-web-ato-methodology") |
+| **ato-methodology** | Account Takeover end-to-end — credential stuffing (person only), password reset poisoning, email/phone change race, MFA fatigue, session fixation | `/login`, `/reset-password`, `/account/email`, `/account/2fa` endpoints, MFA enrollment flows | get_skill("dcp-web-ato-methodology") |
 | **nosqli** | NoSQL injection — MongoDB `$ne`/`$gt`/`$where`, Redis CRLF, Cassandra CQL, Couch view injection, DynamoDB filter abuse | MongoDB/Redis/Cassandra/Couch/Dynamo backends, JSON request bodies with operator-like keys | get_skill("dcp-web-nosqli") |
 | **ldapi** | LDAP injection — anonymous bind, wildcard filters, attribute exfil, blind boolean LDAP via attribute presence | LDAP-backed login, `cn=`/`uid=`-shaped queries, AD-joined web apps with form auth | get_skill("dcp-web-ldapi") |
 | **xpath-xslt** | XPath / XSLT injection — auth bypass, blind boolean extraction, XSLT RCE via `document()` / `php:function`, XEE | XML-backed search/login, XSLT-transformed responses, `?xsl=` parameters | get_skill("dcp-web-xpath-xslt") |

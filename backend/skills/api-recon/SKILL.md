@@ -1,6 +1,7 @@
 ---
-name: "API discovery"
-description: "Find the endpoints, methods, parameters and authentication of an HTTP API."
+name: API endpoint discovery
+description: Finds the routes, methods, parameters and authentication of an HTTP API. Use when a host serves JSON or a front end calls a backend.
+category: API
 triggers:
   - fingerprint:swagger
   - fingerprint:openapi
@@ -13,7 +14,7 @@ ghost_tasks:
 version: "1.0.0"
 ---
 
-# API discovery
+# API endpoint discovery
 
 ## When to use
 A host serves JSON, has an API path, or a front end calls a backend.

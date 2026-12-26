@@ -2,14 +2,19 @@ package tasks
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -477,4 +482,103 @@ func TestSharesUntestedWhenNothingAnswers(t *testing.T) {
 func FuzzParseShareEnum(f *testing.F) {
 	f.Add([]byte{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0})
 	f.Fuzz(func(_ *testing.T, b []byte) { _, _ = parseShareEnum(b) })
+}
+
+// ------------------------------------------------------- certificates
+
+// A host with a certificate nobody can check is still tested, but gets
+// neither a captured token nor the project's own sign-in.
+func TestCheckBadCertificate(t *testing.T) {
+	quick(t)
+	var hits, signedIn atomic.Int64
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+			signedIn.Add(1)
+		}
+		html(w, "<p>%s</p>", "hello")
+	}))
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	defer srv.Close()
+
+	r := readDoc(t, runParams(context.Background(), map[string]any{"targets": []any{srv.URL + "/a"},
+		"headers": []any{"Authorization: Bearer stored"}, "cookies": "s=1"}, "")).Results[0]
+	if r.State != stateNotFound || hits.Load() == 0 {
+		t.Errorf("params: %s (%s), %d requests", r.State, r.Reason, hits.Load())
+	}
+	if c, _ := r.Info["certificate"].(string); !strings.HasPrefix(c, "not valid: ") || r.Info["not_sent"] == nil {
+		t.Errorf("the result does not say so: %v", r.Info)
+	}
+
+	hits.Store(0)
+	r = readDoc(t, runJWTActive(context.Background(), map[string]any{"targets": []any{srv.URL + "/a"},
+		"token": makeJWT(`{"alg":"HS256"}`, `{"sub":"1"}`, "c2ln")}, "")).Results[0]
+	if r.State != stateUntested || !strings.Contains(r.Reason, "certificate is not valid") {
+		t.Errorf("jwt_active: %s (%s)", r.State, r.Reason)
+	}
+	if hits.Load() != 0 || signedIn.Load() != 0 {
+		t.Errorf("%d requests from jwt_active and %d with a sign-in reached a host with no valid certificate",
+			hits.Load(), signedIn.Load())
+	}
+}
+
+// With a certificate that checks out, the token and the sign-in are sent.
+func TestCheckGoodCertificate(t *testing.T) {
+	quick(t)
+	var got string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Key")
+		html(w, "%s", "ok")
+	}))
+	defer srv.Close()
+	u, _ := neturl.Parse(srv.URL)
+	rt := newVerifyFirst()
+	rt.checked.TLSClientConfig = &tls.Config{RootCAs: x509.NewCertPool()}
+	rt.checked.TLSClientConfig.RootCAs.AddCert(srv.Certificate())
+	cl := &http.Client{Transport: rt}
+	left, sent := 5, 0
+	p := newProber(cl, map[string]any{"headers": []any{"X-Key: k"}}, u, newPacer(nil), &left, &sent)
+	if _, err := p.get(context.Background(), srv.URL); err != nil || got != "k" || p.badCert != "" {
+		t.Errorf("err %v, header %q, badCert %q", err, got, p.badCert)
+	}
+}
+
+func TestXSSBrowserBadCertificate(t *testing.T) {
+	needBrowser(t)
+	quick(t)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "" {
+			t.Error("the stored sign-in was sent")
+		}
+		html(w, "<p>%s</p><script>document.write(decodeURIComponent(location.hash.slice(1)))</script>", r.URL.Query().Get("q"))
+	}))
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	defer srv.Close()
+	d := readDoc(t, runXSS(context.Background(), map[string]any{
+		"targets": []any{srv.URL + "/a?q=1", srv.URL + "/b"}, "cookies": "s=1"}, ""))
+	for i, want := range []int{2, 1} {
+		if r := d.Results[i]; len(r.Findings) != want || r.Info["certificate"] == nil {
+			t.Errorf("%s: %d findings, want %d: %s (%s) %v", r.Target, len(r.Findings), want, r.State, r.Reason, r.Info)
+		}
+	}
+}
+
+// The browser cannot use the Ghost's proxy, so nothing may go out past it.
+func TestXSSRefusesBehindProxy(t *testing.T) {
+	needBrowser(t)
+	quick(t)
+	via, _ := neturl.Parse("http://proxy.acme.example:3128")
+	was := egressProxy
+	egressProxy = func(*http.Request) (*neturl.URL, error) { return via, nil }
+	defer func() { egressProxy = was }()
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	r := readDoc(t, runXSS(context.Background(), map[string]any{"targets": []any{srv.URL + "/?q=1"}}, "")).Results[0]
+	if r.State != stateUntested || !strings.Contains(r.Reason, "HTTPS_PROXY") || hits.Load() != 0 {
+		t.Errorf("%s (%s), %d requests", r.State, r.Reason, hits.Load())
+	}
+	if got := Unsupported(); !slices.Contains(got, "xss") || slices.Contains(got, "screenshot") {
+		t.Errorf("Unsupported() = %v", got)
+	}
 }

@@ -1,13 +1,15 @@
 ---
-name: "ROP Chain Construction Playbook"
-description: "ROP/JOP gadget hunting and exploit-chain construction — for NX/DEP bypass on x86/x64/ARM binaries."
+name: ROP chain construction
+description: Finds gadgets and builds return or jump chains around NX, PIE and canaries. Use when a memory bug is confirmed and shellcode cannot run.
+category: Reverse engineering
+keywords: [JOP, DEP, x86, x64, ARM]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# ROP Chain Construction Playbook
+# ROP chain construction
 
 ROP (Return-Oriented Programming) and JOP (Jump-Oriented) repurpose
 existing code fragments ("gadgets") ending in `ret` / `jmp <reg>` to

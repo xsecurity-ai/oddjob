@@ -1,13 +1,15 @@
 ---
-name: "Privilege Escalation Knowledge Base"
-description: "Host privilege escalation — Windows token impersonation, UAC bypass, service abuse, DLL hijacking, Linux SUID/sudo/kernel exploits, automated enumeration."
+name: Windows and Linux privilege escalation
+description: Covers Windows tokens, UAC and services, and Linux SUID, sudo and kernel paths. Use when you hold a low-privilege shell on either system.
+category: Post-exploitation
+keywords: [privesc, DLL hijacking, token impersonation]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Privilege Escalation Knowledge Base
+# Windows and Linux privilege escalation
 
 Privilege escalation raises access from a low-privilege foothold to SYSTEM/root or administrative context. Windows and Linux have fundamentally different escalation paths. Always enumerate before exploiting — automated tools identify the fastest route.
 

@@ -228,6 +228,7 @@ func runJWTActive(ctx context.Context, args map[string]any, _ string) Result {
 	}
 	return withoutToken(runWebCheck(ctx, args, "jwt_active", jwtBudget, jwtTimeout,
 		func(ctx context.Context, p *prober, u *neturl.URL) checkResult {
+			p.secret = true
 			return testJWT(ctx, p, u, tok, c)
 		}), tok)
 }

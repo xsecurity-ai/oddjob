@@ -1,13 +1,15 @@
 ---
-name: "O365 / Entra Credential & Token Harvest"
-description: "Harvest and replay O365 / Entra ID access via the OAuth device-code flow and captured tokens (TokenTactics-style), skipping the password + MFA prompts."
+name: Microsoft 365 token capture
+description: Captures and replays Microsoft 365 tokens through the device code flow. Use only when phishing is authorized and deconflicted.
+category: Social engineering
+keywords: [O365, Entra, OAuth, TokenTactics, MFA]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# O365 / Entra Credential & Token Harvest
+# Microsoft 365 token capture
 
 Two Microsoft-identity initial-access paths that avoid a fake password
 page: the **device-code** flow and **token replay**. Both are favored

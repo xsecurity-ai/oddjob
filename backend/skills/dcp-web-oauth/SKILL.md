@@ -1,13 +1,15 @@
 ---
-name: "OAuth / OIDC Attack Playbook"
-description: "OAuth 2.0 / OIDC attacks — redirect_uri bypass, state CSRF, code leak via Referer, response_type confusion, PKCE downgrade, scope creep, ATO chains."
+name: OAuth and OIDC testing
+description: Tests redirect URI, state, PKCE, scope, code reuse and account linking. Use when an application signs users in or grants access with OAuth.
+category: Web
+keywords: ["redirect_uri", "response_type", OpenID Connect, ATO, Referer]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# OAuth / OIDC Attack Playbook
+# OAuth and OIDC testing
 
 OAuth bugs are **the single highest-paying ATO vector** in modern bug
 bounty. Every B2B SaaS has an OAuth surface; many implement it wrong.

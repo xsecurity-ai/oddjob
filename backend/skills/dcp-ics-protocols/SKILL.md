@@ -1,13 +1,15 @@
 ---
-name: "Industrial Control Systems / OT Category"
-description: "ICS / OT attack category — Modbus, BACnet, S7Comm, DNP3. Routing skill: fingerprint the industrial protocol by port + Wireshark dissector, then load the matching sub-skill. SAFETY-CRITICAL: always confirm written scope before any write/control class action."
+name: Industrial protocol skill index
+description: Identifies Modbus, BACnet, S7comm or DNP3 by port and points to the matching skill. Use first when an industrial protocol is found.
+category: Industrial control systems
+keywords: [ICS, SCADA, OT, Wireshark]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Industrial Control Systems / OT Category
+# Industrial protocol skill index
 
 This is a routing skill for industrial protocol engagements. Identify the protocol by port + wire format, then load the matching sub-skill.
 

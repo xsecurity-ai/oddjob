@@ -1,13 +1,15 @@
 ---
-name: "Active Reconnaissance Knowledge Base"
-description: "Active target probing — port scanning, service detection, vulnerability scanning, banner grabbing, web directory fuzzing, SSL/TLS analysis."
+name: Active network and service scanning
+description: Scans ports, services, web content, TLS and known flaws with Nmap, ffuf and Nuclei. Use once scope is confirmed and active probing is allowed.
+category: Reconnaissance
+keywords: [port scan, reconnaissance, SSL, banner grabbing, gobuster, nikto]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Active Reconnaissance Knowledge Base
+# Active network and service scanning
 
 Active reconnaissance **directly interacts with target systems**. Every packet sent may be logged, detected, or trigger alerts. Use active techniques only after passive reconnaissance has identified specific targets that warrant further investigation.
 

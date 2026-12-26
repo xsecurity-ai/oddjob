@@ -1,6 +1,8 @@
 ---
-name: "Vetting public exploit code"
-description: "Read a public proof of concept before running it, for hidden payloads and unsafe behaviour."
+name: Public exploit code review
+description: Reads outside exploit code for hidden payloads and unsafe behavior before anyone runs it. Use before running a tool from outside the team.
+category: Source code review
+keywords: [proof of concept, vetting]
 triggers:
   - fingerprint:poc
   - fingerprint:version
@@ -8,7 +10,7 @@ roe_tier: recon
 version: "1.0.0"
 ---
 
-# Vetting public exploit code
+# Public exploit code review
 
 ## When to use
 Before running any exploit or tool that came from outside the team.
