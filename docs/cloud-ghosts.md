@@ -75,6 +75,10 @@ Until you save a policy, each account keeps its own autoscale settings, so an
 upgrade changes no fleet. A cloud account added later shows as "available, not
 enabled" and launches nothing until you enable it.
 
+With or without a policy, a launch that fails, or a Ghost that never connects, is
+not counted as a Ghost. The next try waits 5 minutes, doubling up to an hour, so
+a broken account cannot launch in a loop.
+
 ## What Oddjob creates
 
 | | AWS | Google Cloud | Azure | DigitalOcean |

@@ -500,6 +500,14 @@ async def view(session: AsyncSession, project: Project | None,
     if state is not None:
         await session.refresh(state)
     seen = loads(state.clouds if state else None, {})
+    if source == "accounts" and pid is not None:
+        # The per-account autoscaler reads its waits from the launches' rows.
+        from .autoscale import launch_hold
+        seen = {}
+        for c in clouds:
+            if c.enabled and c.account is not None and (
+                    hold := await launch_hold(session, c.account.id, pid)):
+                seen[c.provider] = {"retry_at": hold[0].isoformat(), "error": hold[1]}
     fleet: list[Agent] = []
     pending: dict[str, datetime] = {}
     if pid is not None:

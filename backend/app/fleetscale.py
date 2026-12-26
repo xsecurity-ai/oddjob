@@ -68,10 +68,6 @@ LAUNCH_PATIENCE = timedelta(minutes=4)
 LAUNCH_WAIT = 45.0
 QUOTA_WAIT = 25.0
 TERMINATE_WAIT = 25.0
-#: A cloud whose launch failed is left alone for this long, doubling with each
-#: failure in a row, and then tried again.
-BACKOFF = timedelta(minutes=5)
-BACKOFF_MAX = timedelta(minutes=60)
 #: Recorded decisions kept per project.
 KEEP_DECISIONS = 20
 
@@ -130,17 +126,13 @@ async def note(project_id: int, now: datetime, action: str, reason: str,
     await _edit_state(project_id, edit)
 
 
-def backoff(failures: int) -> timedelta:
-    return min(BACKOFF * 2 ** max(failures - 1, 0), BACKOFF_MAX)
-
-
 async def _failed(project_id: int, provider: str, now: datetime,
                   error: str) -> None:
     def edit(clouds, _):
         c = clouds.setdefault(provider, {})
         c["failures"] = int(c.get("failures") or 0) + 1
         c["failed_at"] = now.isoformat()
-        c["retry_at"] = (now + backoff(c["failures"])).isoformat()
+        c["retry_at"] = (now + autoscale.backoff(c["failures"])).isoformat()
         c["error"] = error[:200]
     await _edit_state(project_id, edit)
 
@@ -457,12 +449,13 @@ async def _tick(session: AsyncSession, project_id: int, now: datetime,
         if a.cloud_state == "provisioning" and provider_of(a) in launches:
             continue                    # still being launched, slowly
         mins = int(autoscale.ENROLL_DEADLINE.total_seconds() // 60)
-        reason = f"never enrolled within {mins} minutes of launch"
+        reason = f"{autoscale.NEVER_ENROLLED}{mins} minutes of launch"
         await _failed(pr.id, provider_of(a), now, f"a Ghost {reason}")
         end(a, reason)
     for a in [a for a in fleet if a.last_seen is None
               and a.cloud_state in ("error", "terminated")]:
-        end(a, f"launch failed: {a.cloud_note or 'no reason given'}"[:200])
+        end(a, (autoscale.LAUNCH_FAILED + (a.cloud_note or "no reason given")
+                .removeprefix(autoscale.LAUNCH_FAILED))[:200])
 
     active = [a for a in fleet if a.drain_requested_at is None
               and a.cloud_state != "provisioning"]

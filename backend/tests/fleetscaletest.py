@@ -107,7 +107,7 @@ check("every recommended instance type has a listed price, and an unknown one no
           for p in fleets.PROVIDERS.values() for t in p.instance_types)
       and prices.usd_per_hour("aws", "x9.mega") is None)
 check("the backoff doubles and is capped",
-      [fleetscale.backoff(n).seconds // 60 for n in (1, 2, 3, 4, 9)]
+      [autoscale.backoff(n).seconds // 60 for n in (1, 2, 3, 4, 9)]
       == [5, 10, 20, 40, 60])
 
 
@@ -386,6 +386,117 @@ async def second_cloud_on_site():
         await off(s, pr)
         await s.execute(text("DELETE FROM cloud_accounts WHERE project_id IS NULL"))
         await s.commit()
+
+
+async def failed_launches():
+    print("\n== failed launches, on an account's own settings ==")
+    async with SessionLocal() as s:
+        pr, ac = await project(s, "FS-LEGACY", ["aws"], autoscale_enabled=True,
+                               autoscale_max=4)
+        aid = ac["aws"].id
+        # As an older version left it: a failed launch standing in for a Ghost.
+        s.add(Agent(project_id=pr.id, name="g-old-failure", cloud_account_id=aid,
+                    cloud_provider="aws", cloud_region="us-east-1", autoscaled=True,
+                    cloud_state="error", cloud_note="launch failed: synthetic",
+                    created_at=NOW - timedelta(days=2), **cloudaws._mint_token()[1]))
+        await s.commit()
+
+        async def mine():
+            return list((await s.execute(select(Agent).where(
+                Agent.cloud_account_id == aid).order_by(Agent.id)
+                .execution_options(populate_existing=True))).scalars())
+
+        async def pass_time(minutes):
+            await s.execute(text(
+                "UPDATE agents SET created_at = created_at - make_interval(mins => :m), "
+                "retired_at = retired_at - make_interval(mins => :m) "
+                "WHERE cloud_account_id = :a"), {"m": minutes, "a": aid})
+            await s.commit()
+
+        await sweep(2)
+        old = (await mine())[0]
+        check("a failed launch is retired with its reason, not counted as a Ghost",
+              old.retired_at and old.retired_reason == "launch failed: synthetic",
+              str(old.retired_reason))
+        check("...and is not replaced at once", not W.launched)
+        await pass_time(6)
+        await sweep(1)
+        check("...but after the wait, so the fleet gets back to its minimum",
+              await split_now(s, pr) == {"aws": 1})
+        await sweep(3)
+        check("...and then stops", len(W.launched) == 1)
+
+        # The cloud stops launching, with nothing running and work queued.
+        await s.execute(text("UPDATE agents SET retired_at = now(), "
+                             "cloud_state = 'terminated' WHERE cloud_account_id = :a "
+                             "AND retired_at IS NULL"), {"a": aid})
+        await s.commit()
+        await queue(s, pr)
+        W.fail["aws"] = "InsufficientInstanceCapacity"
+        base, tries = len(await mine()), []
+        r = {"up": 0}
+        for minute in range(6 * 60):
+            n = len(await mine())
+            r = await sweep(1)
+            if len(await mine()) > n:
+                tries.append(minute)
+            await pass_time(1)
+        gaps = [b - a for a, b in itertools.pairwise(tries)]
+        check("six hours of failures, swept every minute: a handful of tries, spaced "
+              "5, 10, 20, 40 and then 60 minutes", 7 <= len(tries) <= 10
+              and all(abs(g - w) <= 1 for g, w in zip(
+                  gaps, [5, 10, 20, 40, 60, 60, 60, 60, 60], strict=False)), str(gaps))
+        check("...none of them reported as a launch", r["up"] == 0
+              and len(await mine()) == base + len(tries))
+        c = cloud(await view(pr), "aws")
+        check("...and the panel says it is backing off, and why",
+              "InsufficientInstanceCapacity" in (c["blocked"] or "") and c["retry_at"],
+              str(c["blocked"]))
+        W.fail.clear()
+        await pass_time(61)
+        await sweep(1)
+        check("it recovers by itself", await split_now(s, pr) == {"aws": 1})
+        await sweep(1)
+        check("...and a Ghost that enrolled ends the waiting", await split_now(s, pr)
+              == {"aws": 2} and await autoscale.launch_hold(s, aid, pr.id) is None)
+        await off(s, pr)
+
+        # The dearer loop: the instance starts and bills, the Ghost never calls.
+        pr, ac = await project(s, "FS-SILENT", ["aws"], autoscale_enabled=True)
+        aid = ac["aws"].id
+        live = 0
+        for _ in range(6 * 60):
+            async with SessionLocal() as s2:
+                await autoscale.autoscale_sweep(s2)
+            await cloudaws.drain_followups()
+            live = max(live, await cloudaws._running_count(s, aid))
+            await pass_time(1)
+        check("six hours of Ghosts that never enroll: under ten instances, one at a "
+              "time, each terminated", 4 <= len(W.launched) < 10 and live == 1
+              and len(W.terminated) >= len(W.launched) - 1,
+              f"{len(W.launched)} {len(W.terminated)} {live}")
+        await off(s, pr)
+
+        # Failed, and its instance will not go: it may still bill.
+        pr, ac = await project(s, "FS-LEAK", ["aws"], autoscale_enabled=True,
+                               autoscale_max=2)
+        aid = ac["aws"].id
+        real = FakeFleet.terminate
+
+        def refuse(self, iid, alloc):
+            raise RuntimeError("synthetic: terminate refused")
+        FakeFleet.terminate = refuse
+        for _ in range(8 * 60):
+            async with SessionLocal() as s2:
+                await autoscale.autoscale_sweep(s2)
+            await pass_time(1)
+        check("instances that cannot be terminated count against the maximum",
+              len(W.launched) == 2, str(W.launched))
+        FakeFleet.terminate = real
+        await sweep(1)
+        check("...and are terminated once the cloud allows it", len(W.terminated) == 2
+              and all(a.retired_at for a in await mine()), str(W.terminated))
+        await off(s, pr)
 
 
 async def automatic():
@@ -863,7 +974,8 @@ async def slack():
 
 
 async def main():
-    for part in (upgrade, second_cloud_on_site, automatic, failover, caps, drains, accounts, overlap, geo,
+    for part in (upgrade, second_cloud_on_site, failed_launches,
+                 automatic, failover, caps, drains, accounts, overlap, geo,
                  slack):
         await part()
 
