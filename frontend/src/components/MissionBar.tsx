@@ -1,17 +1,12 @@
 import { useState } from 'react'
 import {
-  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
-  Stack, TextField, Tooltip, Typography, alpha,
+  Alert, Box, Button, Chip, Stack, Tooltip, Typography, alpha,
 } from '@mui/material'
 import RocketIcon from '@mui/icons-material/RocketLaunch'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type Mission } from '../lib/api'
+import { api } from '../lib/api'
+import { MISSION_COLOR, NewMissionDialog } from './NewMissionDialog'
 import { neon } from '../theme'
-
-const COLOR: Record<Mission['status'], string> = {
-  running: neon.cyan, waiting: neon.purple, paused: neon.pink, done: neon.cyan,
-  stopped: neon.muted, exhausted: neon.muted, failed: neon.pink,
-}
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -25,10 +20,6 @@ export function MissionBar({ project, thread, configured, onOpen }: {
 }) {
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
-  const [goal, setGoal] = useState('')
-  const [turns, setTurns] = useState('10')
-  const [minutes, setMinutes] = useState('120')
-  const [tokens, setTokens] = useState('500000')
 
   const missions = useQuery({
     queryKey: ['agent-missions', project],
@@ -39,18 +30,6 @@ export function MissionBar({ project, thread, configured, onOpen }: {
     void qc.invalidateQueries({ queryKey: ['agent-missions', project] })
     void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
   }
-  const start = useMutation({
-    mutationFn: () => api.startMission(project, {
-      goal, max_turns: Number(turns), max_minutes: Number(minutes),
-      max_tokens: Number(tokens),
-    }),
-    onSuccess: (m) => {
-      setOpen(false)
-      setGoal('')
-      refresh()
-      onOpen(m.thread)
-    },
-  })
   const stop = useMutation({
     mutationFn: (id: number) => api.stopMission(project, id),
     onSettled: refresh,
@@ -66,7 +45,7 @@ export function MissionBar({ project, thread, configured, onOpen }: {
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
         {shown && <>
           <Chip size="small" variant="outlined" label={`Mission: ${shown.status}`}
-            sx={{ color: COLOR[shown.status], borderColor: COLOR[shown.status] }} />
+            sx={{ color: MISSION_COLOR[shown.status], borderColor: MISSION_COLOR[shown.status] }} />
           <Tooltip title={shown.goal}>
             <Typography noWrap sx={{ fontSize: 12, maxWidth: 260 }}>{shown.goal}</Typography>
           </Tooltip>
@@ -90,7 +69,7 @@ export function MissionBar({ project, thread, configured, onOpen }: {
           <span>
             <Button size="small" startIcon={<RocketIcon />}
               disabled={!configured || !!live || missions.isLoading}
-              onClick={() => { start.reset(); setOpen(true) }}>
+              onClick={() => setOpen(true)}>
               New mission
             </Button>
           </span>
@@ -104,38 +83,8 @@ export function MissionBar({ project, thread, configured, onOpen }: {
       )}
       {failed && <Alert severity="error" variant="outlined">{message(failed)}</Alert>}
 
-      <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="sm">
-        <DialogTitle>New mission</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ pt: 1 }}>
-            <Typography sx={{ fontSize: 12.5, color: neon.muted }}>
-              The agent works at this goal on its own, with your rights, until it
-              reports done, a budget runs out or someone stops it. Scope, the rules
-              of engagement and approval rules apply. It can queue discovery scans
-              only, and writes nothing unless agent writes are enabled.
-            </Typography>
-            <TextField label="Goal" multiline minRows={3} autoFocus value={goal}
-              onChange={(e) => setGoal(e.target.value)}
-              slotProps={{ htmlInput: { maxLength: 4000 } }} />
-            <Stack direction="row" spacing={1}>
-              <TextField label="Turns (1-50)" type="number" size="small" value={turns}
-                onChange={(e) => setTurns(e.target.value)} />
-              <TextField label="Minutes (1-1440)" type="number" size="small" value={minutes}
-                onChange={(e) => setMinutes(e.target.value)} />
-              <TextField label="Tokens" type="number" size="small" value={tokens}
-                onChange={(e) => setTokens(e.target.value)} />
-            </Stack>
-            {start.error && <Alert severity="error">{message(start.error)}</Alert>}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setOpen(false)}>Cancel</Button>
-          <Button variant="contained" disabled={!goal.trim() || start.isPending}
-            onClick={() => start.mutate()}>
-            Start
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {open && <NewMissionDialog project={project} onClose={() => setOpen(false)}
+        onStarted={(m) => { setOpen(false); onOpen(m.thread) }} />}
     </Box>
   )
 }

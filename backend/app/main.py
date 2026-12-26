@@ -1021,7 +1021,7 @@ if _DIST.is_dir():
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
                   "settings", "health", "agent", "c2", "timeline", "software", "intel",
-                  "skills", "overview", "tools")
+                  "skills", "overview", "tools", "aitasks")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

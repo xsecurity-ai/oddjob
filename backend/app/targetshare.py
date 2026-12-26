@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from sqlalchemy import ColumnElement, and_, delete, or_, select, union_all
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Target, TargetShare
@@ -42,6 +42,16 @@ def in_projects(ids: Iterable[int]) -> ColumnElement[bool]:
     return or_(Target.project_id.in_(ids),
                Target.id.in_(select(TargetShare.target_id)
                              .where(TargetShare.project_id.in_(ids))))
+
+
+async def shared_count(session: AsyncSession, pid: int) -> int:
+    """How many of the project's targets another project also has, whether
+    this one holds them or has them shared in."""
+    return (await session.execute(
+        select(func.count(func.distinct(TargetShare.target_id)))
+        .join(Target, Target.id == TargetShare.target_id)
+        .where(or_(TargetShare.project_id == pid,
+                   Target.project_id == pid)))).scalar_one()
 
 
 def membership():
