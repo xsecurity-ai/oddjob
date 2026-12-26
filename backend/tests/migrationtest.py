@@ -21,8 +21,11 @@ import sys as _sys
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 import contextlib
 import os
+import socket
 import subprocess
 import sys
+import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -154,6 +157,107 @@ with scratch("fromscratch") as (url, env):
           (r.stderr or r.stdout)[-300:] if r.returncode else "")
 
     engine.dispose()
+
+
+# ================================ the app's own path, from nothing
+# Everything above lets the alembic CLI build the schema and only then asks
+# the app. A first start does not: the app migrates the empty database
+# itself, on a connection it hands to Alembic. That connection was already
+# in a transaction, so the first CONCURRENTLY index stopped every fresh
+# install, with every suite green. So: the documented command, on nothing.
+def start_app(env):
+    """Run uvicorn until it serves or exits -> (served, exit code, output)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    with tempfile.TemporaryFile("w+") as log:
+        p = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.main:app",
+             "--host", "127.0.0.1", "--port", str(port)],
+            cwd=BACKEND, stdout=log, stderr=subprocess.STDOUT, text=True,
+            env={k: v for k, v in env.items() if k != "ODDJOB_QUIET_ALEMBIC"})
+        served = False
+        deadline = time.monotonic() + 240
+        try:
+            while p.poll() is None and time.monotonic() < deadline:
+                # The socket opens only once the lifespan startup is done.
+                with contextlib.suppress(OSError):
+                    socket.create_connection(("127.0.0.1", port), 1).close()
+                    served = True
+                    break
+                time.sleep(0.25)
+        finally:
+            p.terminate()
+            try:
+                p.wait(30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        log.seek(0)
+        return served, p.returncode, log.read()
+
+
+def snapshot(url):
+    """Revision, and every index with its identity and validity."""
+    with connect(url) as c:
+        return (c.execute("SELECT version_num FROM alembic_version").fetchall(),
+                c.execute("SELECT c.relname, c.oid, i.indisvalid FROM pg_index i "
+                          "JOIN pg_class c ON c.oid = i.indexrelid "
+                          "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                          "WHERE n.nspname = 'public' ORDER BY 1").fetchall())
+
+
+with scratch("firststart") as (url, env):
+    print("\n== first start on an empty database, through the app ==")
+    head = ScriptDirectory.from_config(
+        Config(str(BACKEND / "alembic.ini"))).get_current_head()
+    served, rc, out = start_app(env)
+    check("uvicorn comes up on a database with nothing in it", served,
+          f"exit {rc}: {out[-600:]}" if not served else "")
+    if served:
+        first = snapshot(url)
+        check("it is at head", first[0] == [(head,)], str(first[0]))
+        check("no index was left invalid", all(v for *_, v in first[1]),
+              str([n for n, _, v in first[1] if not v]))
+        check("the app's logging survives the migrations",
+              "Application startup complete" in out, out[-300:])
+        r = subprocess.run([sys.executable, "-m", "alembic", "check"],
+                           cwd=BACKEND, env=env,
+                           capture_output=True, text=True, timeout=300)
+        check("and the schema is the one the models describe",
+              r.returncode == 0, ((r.stdout or "") + (r.stderr or ""))[-400:]
+              if r.returncode else "")
+
+        print("\n== starting again on a migrated database ==")
+        served, rc, out = start_app(env)
+        check("it comes up", served, out[-400:] if not served else "")
+        check("without running a migration", "Running upgrade" not in out)
+        check("and nothing was rebuilt", snapshot(url) == first)
+
+with scratch("upgradestart") as (url, env):
+    print("\n== an older database, upgraded by the app ==")
+    OLD = "77d33509be64"          # the last one before a CONCURRENTLY index
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", OLD],
+                   cwd=BACKEND, env=env, capture_output=True, text=True,
+                   timeout=300)
+    with connect(url) as con:
+        con.execute("INSERT INTO projects (code,name,status,slack_delivery,"
+                    "created_at,updated_at) VALUES ('ACME','Acme','active',"
+                    "'site','2026-01-01','2026-01-01')")
+    init = [sys.executable, "-c",
+            "import asyncio; from app.db import init_db; asyncio.run(init_db())"]
+    r = subprocess.run(init, cwd=BACKEND, capture_output=True, text=True,
+                       timeout=300, env={**env, "ODDJOB_AUTO_MIGRATE": "0"})
+    check("ODDJOB_AUTO_MIGRATE=0 still refuses, and changes nothing",
+          r.returncode != 0 and "ODDJOB_AUTO_MIGRATE=1" in r.stderr
+          and snapshot(url)[0] == [(OLD,)], r.stderr[-300:])
+    r = subprocess.run(init, cwd=BACKEND, env=env, capture_output=True,
+                       text=True, timeout=300)
+    check("the upgrade succeeds", r.returncode == 0, r.stderr[-400:])
+    with connect(url) as con:
+        rows = con.execute("SELECT code FROM projects").fetchall()
+    check("it reaches head and keeps its rows",
+          snapshot(url)[0] == [(head,)] and rows == [("ACME",)], str(rows))
 
 
 # ====================================== data carried across, with data

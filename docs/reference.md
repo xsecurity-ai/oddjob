@@ -679,7 +679,13 @@ uv run alembic downgrade -1        # undo the last one
 uv run alembic current / history   # where am I
 ```
 
-Three behaviours worth knowing:
+Four behaviours worth knowing:
+
+**Alembic owns the transaction, at startup too.** A migration that builds an
+index `CONCURRENTLY` steps outside its transaction with `autocommit_block()`,
+which only works when Alembic opened it. `init_db` therefore hands Alembic a
+connection with no transaction open. Such a block commits what ran before it,
+so an upgrade that fails later resumes from that point on the next start.
 
 **A database that predates Alembic is adopted, not rebuilt.** On startup,
 a schema with no `alembic_version` table but with the app's tables already
@@ -707,10 +713,10 @@ startup upgrade and makes a pending migration a refusal to start instead.
 
 ### Migrations are tested against the models
 
-`migrationtest.py` builds a database from nothing but the migrations and
-compares it to `Base.metadata` — every table, every column, and whether
-NOT NULL matches. It runs first in the suite, needs no server, and makes
-its own scratch databases on the test Postgres.
+`migrationtest.py` starts the app on an empty database, as a first start does.
+It also builds one from nothing but the migrations and compares it to
+`Base.metadata` — every table, every column, and whether NOT NULL matches.
+It runs first in the suite, needs no server of its own, and makes its own scratch databases on the test Postgres.
 
 It exists because of a real failure. `alembic revision --autogenerate`
 diffs against *whatever database it is pointed at*, so a column that had
