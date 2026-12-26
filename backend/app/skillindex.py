@@ -17,6 +17,13 @@ from __future__ import annotations
 
 from .skills import Skill
 
+#: A browse with no `query` and no `host` is "list the whole catalogue".
+#: With 300+ built-in skills that is tens of KB of index rows straight
+#: into the model's context; callers that offer an unbounded browse
+#: (agent.tools.list_skills, the MCP list_skills tool) slice to this
+#: and say so, rather than ever returning every row at once.
+BROWSE_LIMIT = 40
+
 
 def index_row(s: Skill) -> dict:
     return {"slug": s.slug, "name": s.name, "description": s.description,

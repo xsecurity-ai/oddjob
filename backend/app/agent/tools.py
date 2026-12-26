@@ -710,8 +710,13 @@ def build(session: AsyncSession, project: Project | None, user: User,
             rows = [r for r in rows if term in r["slug"].lower()
                     or term in r["name"].lower() or term in r["description"].lower()
                     or any(term in tr.lower() for tr in r["triggers"])]
-        return {"items": rows, "total": len(rows),
-                "note": "get_skill(slug) pulls one body; pass host= to rank for a target"}
+        total = len(rows)
+        out = {"items": rows[:skillindex.BROWSE_LIMIT], "total": total,
+               "note": "get_skill(slug) pulls one body; pass host= to rank for a target"}
+        if total > skillindex.BROWSE_LIMIT:
+            out["truncated"] = (f"showing {skillindex.BROWSE_LIMIT} of {total}; narrow "
+                                "with `query` or pass `host` to rank by fingerprint")
+        return out
 
     async def get_skill(slug: str, file: str = "") -> dict:
         """One skill's full methodology body, by slug."""

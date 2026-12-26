@@ -1728,9 +1728,16 @@ async def list_skills(query: str = "", host: str | None = None,
                      params={"q": query or None, "via": "mcp"})
     if _failed(cat):
         return cat
-    if not host:
-        return cat
     from app import skillindex
+    if not host:
+        items = cat.get("items", [])
+        total = len(items)
+        out = {"items": items[:skillindex.BROWSE_LIMIT], "total": total}
+        if total > skillindex.BROWSE_LIMIT:
+            out["truncated"] = (f"showing {skillindex.BROWSE_LIMIT} of {total}; "
+                                "narrow with `query` or pass `host` to rank by "
+                                "fingerprint")
+        return out
     svc = await _req("GET", "/api/services",
                      params={"host": host, "project": project, "limit": 20000})
     if _failed(svc):
