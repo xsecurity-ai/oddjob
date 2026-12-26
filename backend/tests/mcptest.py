@@ -46,6 +46,8 @@ import urllib.error
 import urllib.request
 from types import SimpleNamespace
 
+from _pg import connect
+
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ROOT = _pathlib.Path(__file__).resolve().parents[2]
 ok = fail = 0
@@ -298,6 +300,27 @@ check("ghost host identity is surfaced",
       all(k in src for k in ("host_platform", "container", "outbound_ip_source")))
 check("site_health is not field-filtered, so a new version key survives",
       "_req(\"GET\", \"/api/health/site\")" in src)
+
+print("\n--- missions, overview and cloud Ghosts are reachable over MCP ---")
+_OUTSIDE = ("list_missions", "get_mission", "stop_mission",
+            "overview", "usage_series", "cloud_regions", "deploy_cloud_ghosts",
+            "cycle_ghost_ip", "set_cloud_autoscale")
+for n in _OUTSIDE:
+    check(f"{n} is present and a recorded MCP-only decision",
+          n in MANIFEST and n in MCP_ONLY and MANIFEST[n].agent_equivalent is None)
+check("launching, autoscaling and stopping are marked destructive",
+      all(MANIFEST[n].destructive for n in
+          ("deploy_cloud_ghosts", "set_cloud_autoscale", "stop_mission")))
+_params = {p for n in MANIFEST for p in MANIFEST[n].params}
+check("no tool takes a cloud credential",
+      not _params & {"secret_key", "access_key_id", "client_secret", "api_token",
+                     "tenant_id", "subscription_id"}, sorted(_params))
+check("no tool starts a mission", "start_mission" not in MANIFEST)
+_mcp_source = (_pathlib.Path(__file__).parent.parent / "oddjob_mcp.py").read_text()
+check("no tool can decide an approval",
+      "/decide" not in _mcp_source and "/api/approvals" not in _mcp_source
+      and [n for n in MANIFEST if "approv" in n] == ["list_waiting_approvals"]
+      and not MANIFEST["list_waiting_approvals"].writes)
 
 print("\n--- the ghost's own protocol routes are not offered ---")
 # These authenticate with an agent credential, not a user API key. A tool
@@ -841,7 +864,35 @@ check("MCP sets and reads the effective launch memory limit",
       and run(M.cloud_status("MCPT")).get("ghost_memory_limit_mib") == 1024, limit)
 limit = run(M.set_cloud_ghost_memory_limit("MCPT", None))
 check("MCP null restores automatic sizing", limit.get("ghost_memory_limit_mib", "missing") is None, limit)
+# Nothing here reaches a cloud: the account has no credential, and the
+# test server's own http:// address is refused before any provider call.
+dep = run(M.deploy_cloud_ghosts("MCPT", 1))
+check("deploy_cloud_ghosts passes on the server's refusal",
+      dep.get("error") == "HTTP 409", dep)
+check("cloud_regions without a credential says so",
+      run(M.cloud_regions("MCPT")).get("error") == "HTTP 409")
+over = run(M.set_cloud_autoscale("MCPT", True, max_ghosts=50))
+check("set_cloud_autoscale will not raise the instance cap",
+      "instance cap" in over.get("error", ""), over)
+check("...and changed nothing",
+      run(M.cloud_status("MCPT")).get("max_instances") == 10
+      and run(M.cloud_status("MCPT")).get("autoscale_enabled") is False)
+on = run(M.set_cloud_autoscale("MCPT", False, min_ghosts=2, max_ghosts=5,
+                               regions=["us-east-1"]))
+check("set_cloud_autoscale sets the bounds",
+      (on.get("autoscale_min"), on.get("autoscale_max"),
+       on.get("autoscale_regions")) == (2, 5, ["us-east-1"]), on)
+kept = run(M.set_cloud_autoscale("MCPT", False))
+check("...and keeps what a later call leaves out",
+      (kept.get("autoscale_min"), kept.get("autoscale_max"),
+       kept.get("autoscale_regions")) == (2, 5, ["us-east-1"]), kept)
+cleared = run(M.set_cloud_autoscale("MCPT", False, max_ghosts=0, regions=[]))
+check("...and 0 and [] clear the ceiling and the region list",
+      cleared.get("autoscale_max") is None
+      and cleared.get("autoscale_regions") == [], cleared)
 call(cloud_account, "DELETE", token=admin)
+check("set_cloud_autoscale with no account says so",
+      "error" in run(M.set_cloud_autoscale("MCPT", True)))
 check("...and no per-kind limits until one is set", rt.get("kind_limits") == {}, rt)
 
 # The throttle for a kind whose memory a slot does not describe.
@@ -893,6 +944,22 @@ check("...and whether it is staying up: restarts, unclean exits, "
 check("...with no last_exit until there is one to report",
       "last_exit" not in a, a)
 
+check("cycle_ghost_ip refuses a Ghost Oddjob did not launch",
+      run(M.cycle_ghost_ip("MCPT", aid)).get("error") == "HTTP 409")
+check("...and an id that is not on the project",
+      "no ghost" in run(M.cycle_ghost_ip("MCPT", 999999)).get("error", ""))
+check("a hand-deployed Ghost carries no cloud state", "cloud_state" not in a, a)
+with connect() as _c:
+    _c.execute("UPDATE agents SET cloud_state = 'cycling', "
+               "cloud_region = 'us-east-1' WHERE id = %s", (aid,))
+_cg = run(M.list_ghosts("MCPT"))["agents"][0]
+check("list_ghosts says where a cloud Ghost is in its life",
+      (_cg.get("cloud_state"), _cg.get("cloud_region"))
+      == ("cycling", "us-east-1"), _cg)
+with connect() as _c:
+    _c.execute("UPDATE agents SET cloud_state = NULL, cloud_region = NULL "
+               "WHERE id = %s", (aid,))
+
 # The two throttles an operator reaches for when a fleet is falling
 # over: the engagement's ceiling, and one ghost's own number.
 sr = run(M.set_ghost_routing("MCPT", max_parallel=4))
@@ -911,6 +978,37 @@ sp0 = run(M.set_ghost_parallel("MCPT", aid, 0))
 check("...and 0 hands the decision back to the ghost",
       sp0.get("parallel_override") is None, sp0)
 run(M.set_ghost_routing("MCPT", max_parallel=0))
+
+print("\n--- overview and AI Tasks ---")
+ov = run(M.overview("MCPT"))
+check("overview carries findings by severity and the worst hosts",
+      {"standing", "confirmed", "confirmed_hosts", "top", "ghosts"} <= set(ov)
+      and sum(ov["standing"].values()) > 0, ov)
+check("...each Ghost saying whether it is busy, and no map",
+      all("busy" in g for g in ov["ghosts"]) and "map" not in ov, ov["ghosts"])
+us = run(M.usage_series("hour", "MCPT"))
+check("usage_series returns every step", isinstance(us, list) and len(us) >= 48
+      and {"prompt", "completion", "cache_read", "calls"} <= set(us[0]), str(us)[:120])
+check("...and refuses a bucket it does not have",
+      run(M.usage_series("year")).get("error") == "HTTP 422")
+# Port 9 answers nothing: the mission exists, and no model is ever reached.
+call("/api/settings", "PATCH", {"values": {
+    "agent.provider": "local", "agent.local_model": "fake",
+    "agent.local_base_url": "http://127.0.0.1:9/v1"}}, token=admin)
+# Started as a person would: no MCP tool does it.
+ms = call("/api/agent/missions?project=MCPT", "POST",
+          {"goal": "map the web hosts", "max_turns": 1, "max_minutes": 5},
+          token=admin)[1]
+check("a mission to read", ms.get("id"), ms)
+ml = run(M.list_missions("MCPT"))
+check("list_missions lists it, with the warnings",
+      ml["missions"][0]["id"] == ms["id"] and "automation" in ml["warnings"], ml)
+check("get_mission reads it",
+      "tasks" in run(M.get_mission("MCPT", ms["id"])))
+st_ = run(M.stop_mission("MCPT", ms["id"]))
+check("stop_mission ends it", st_.get("active") is False, st_)
+call("/api/settings", "PATCH", {"values": {
+    "agent.local_model": "", "agent.local_base_url": ""}}, token=admin)
 
 print("\n--- tasking ---")
 t = run(M.task_ghost("MCPT", "nmap", "web.acme.example", agent_id=aid))
@@ -1578,12 +1676,11 @@ print("\n--- which of the API's surfaces the server can reach ---")
 # it has to be written down rather than left to whoever reads the
 # route table next.
 NEVER_EXPOSED = {
-    "/agent/missions": "starting an unattended agent run is a person's decision; "
-                       "a client with its own model is already that agent",
+    "/agent/missions": "STARTING an unattended agent run is a person's decision; "
+                       "a client with its own model is already that agent. "
+                       "Reading and stopping one are exposed",
     "/tools": "the catalogue of these tools, for the web page; an MCP client "
               "already has the list from the protocol",
-    "/overview": "the dashboard's own aggregate; a client reads the same facts "
-                 "through `stats`, `list_vulns` and `list_ghost_tasks`",
     "/settings": "site configuration, including the Slack bot token and "
                  "SMTP credentials",
     "/users": "account administration",
@@ -1593,11 +1690,17 @@ NEVER_EXPOSED = {
     "/groups": "group membership, which is authorisation",
     "/secrets": "the secret VALUES themselves -- see get_finding_secret",
     "/agent": "the in-product assistant; an MCP client calling it would "
-              "be a model driving a model",
+              "be a model driving a model. Includes the text of each model call "
+              "under usage: a whole prompt, untrusted target data and all",
     "/approvals": "the interception/approval gate -- deciding a held action "
-                  "and switching turbo on are an operator's control OVER the "
-                  "agent, so a model reaching them would be approving its own "
-                  "actions, which is the one thing the gate exists to stop",
+                  "(one or in bulk) and switching turbo on are an operator's "
+                  "control OVER the agent, so a model reaching them would be "
+                  "approving its own actions, which is the one thing the gate "
+                  "exists to stop. What is waiting can be read with "
+                  "`list_waiting_approvals`, which goes through "
+                  "/agentic-sessions and has no decide route. Switching a "
+                  "project's agentic auto-approval on is withheld for the same "
+                  "reason: `set_agentic_testing` can only switch it off",
     "/approval-rules": "the rules that gate the agent; writing them is a "
                        "project admin's decision about what the model may do, "
                        "not the model's",
@@ -1652,6 +1755,11 @@ NEVER_EXPOSED = {
                          "to reach yet",
 }
 
+_mcp_text = (_pathlib.Path(__file__).resolve().parents[1] / "oddjob_mcp.py").read_text()
+check("no MCP tool can switch agentic auto-approval on",
+      re.findall(r'"agentic_auto_approve":\s*(\w+)', _mcp_text) == ["False"],
+      re.findall(r'"agentic_auto_approve":\s*(\w+)', _mcp_text))
+
 from app.main import app as _app  # noqa: E402
 
 _spec = _app.openapi()
@@ -1685,7 +1793,10 @@ check("every API surface is either reachable from MCP or deliberately not",
 # is what add_secret_finding exists to do and so is exposed), while the
 # GETs under the same prefix hand back the VALUES (withheld). So this
 # check compares paths, not prefixes, with that one write allowed.
-_EXPOSED_UNDER_WITHHELD = {"/api/secrets/finding"}
+# Missions likewise: list, read and stop are under `/agent`; start is not a tool.
+_EXPOSED_UNDER_WITHHELD = {"/api/secrets/finding", "/api/agent/missions",
+                           "/api/agent/missions/warnings",
+                           "/api/agent/missions/{int"}
 _called_paths = set(re.findall(r'/api/[a-z0-9\-_{}/]+', _src))
 _leaked = sorted(p for p in _called_paths
                  if "/" + p.split("/")[2] in NEVER_EXPOSED
@@ -1696,6 +1807,9 @@ check("...and nothing withheld has crept back in",
           f"{p} ({NEVER_EXPOSED['/' + p.split('/')[2]]})" for p in _leaked)
       if _leaked
       else "none of the withheld prefixes are called")
+
+check("...and the one route that starts a mission is never posted to",
+      not re.search(r'"POST",\s*"/api/agent/missions"', _src))
 
 # The prefix check above cannot see this one: the reveal route lives under
 # /vulns, which IS exposed (get_vuln, triage_vulns). So the secret routes

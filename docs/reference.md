@@ -1135,6 +1135,77 @@ a third-party API. And `agent.max_steps` hard-stops the tool loop, because
 a confused model can otherwise spend an afternoon and a lot of money going
 in circles.
 
+### What each model call said
+
+Agent, Usage lists one row per model call. Clicking a row shows its input
+(system prompt, messages, tool calls and results of earlier turns) and its
+output (what the model said and did in this one).
+
+- **API**: `GET /api/agent/usage/{id}?project=CODE`. The list, its filters
+  and the summary carry counts only; the text is in a separate table.
+- **Who**: `user` or higher on the project. `readonly` sees the list, not
+  the text. A call is reachable only through its own project, and a call of
+  the all-engagements chat keeps no text.
+- **Masked before storage**: the project's stored credentials, finding
+  secrets and test-account secrets; every configured provider and service
+  token; values tools passed under names such as `password` or `token`;
+  what app/redact.py recognises (credential headers, logins in URLs); and
+  private keys, JWTs and common API key shapes. A secret nobody recorded,
+  in none of those forms, is kept as written.
+- **Withheld whole**: the results of `get_finding_secret` and
+  `get_test_recording`, what a round said after reading a recording, raw
+  target intel, both sides of a sign-in recording review, and everything
+  for a call if a stored credential cannot be decrypted.
+- **Size**: at most 20,000 characters a part, 40,000 of system prompt,
+  120,000 of input (oldest dropped first) and 80,000 of output, marked
+  when cut.
+- **Retention**: 30 days (Site Config, *Model prompt and reply
+  retention*), swept at startup and daily. 0 records none. The usage row
+  and its counts stay.
+
+Calls made before this was added, or whose provider request failed (which
+writes no usage row), have no text.
+
+**Not served over MCP.** A prompt is a whole transcript of untrusted target
+data; handing it to an outside model's context gains nothing the engagement
+tools do not already give it.
+
+## Agentic testing sessions
+
+The agent testing one host further once its scans are over. See the README for
+what a session may do; the rules are in `backend/app/agent/sessions.py`.
+
+**Standing orders**, on `PATCH /api/projects/{code}` (project admin), both off
+by default and neither set by `kitchen_sink`:
+
+| Field | Meaning |
+|---|---|
+| `agentic_testing` | Open a session for each host whose deterministic testing has finished. Off stops the open sessions. |
+| `agentic_auto_approve` | Approve what those sessions would wait for, recorded as `auto` under whoever switched it on. Never passes a deny rule, scope, rules of engagement or a budget, and never covers a host shared with another project. |
+
+**REST**
+
+| Route | Role | |
+|---|---|---|
+| `GET /api/agentic-sessions?project=` | readonly | Sessions on one project, or all you can see. |
+| `GET /api/agentic-sessions/{id}?project=` | readonly | One session with every approval and who decided it. |
+| `POST /api/agentic-sessions?project=` `{"host": ...}` | user | Ask for a session on a host whose scans have finished. It waits for approval like any other. |
+| `POST /api/agentic-sessions/{id}/stop?project=` | user | Stop it and cancel its queued tasks. |
+| `GET /api/agentic-sessions/waiting?project=` | readonly | Everything waiting for a person, to read. |
+| `GET /api/approvals/waiting`, `/waiting/count` | readonly | The same, for the UI and its badge. |
+| `POST /api/approvals/{id}/decide?project=` | user | Approve or deny one. |
+| `POST /api/approvals/bulk` `{"ids": [...], "decision": "approve" or "deny"}` | user, per item | Each row is checked against its own project; the answer says which were decided. |
+
+**MCP:** `list_agentic_sessions`, `get_agentic_session`,
+`list_waiting_approvals`, `start_agentic_session`, `stop_agentic_session` and
+`set_agentic_testing`. There is deliberately **no MCP tool to approve or deny,
+or to switch auto-approval on**: an MCP client is a model, and a model must not
+approve what a model does. `set_agentic_testing` switches auto-approval off
+whenever it is used.
+
+**Ghost slots.** A Ghost allowed two or more tasks always keeps one that
+scans may not fill, for AI work. A one-slot Ghost reserves nothing.
+
 ## Importing from Faraday
 
 ```bash
@@ -1231,10 +1302,22 @@ Mint a key in the API (`POST /api/auth/keys?name=mcp`). The MCP server is a
 thin client over the HTTP API, **not** a second path into the database, so it
 gets exactly the same per-project ACL as the browser. Over HTTP the key comes
 from each request's `Authorization` header (so one endpoint serves many keys);
-over stdio it is the `ODDJOB_API_KEY` in the environment. Eleven tools:
-`list_projects`, `create_project`, `list_targets`, `get_target`,
-`set_target_flags`, `list_ports`, `list_services`, `list_vulns`,
-`bulk_import`, `stats`, `whoami`.
+over stdio it is the `ODDJOB_API_KEY` in the environment. The tool list is in
+the [README](../README.md#driving-it-from-outside-the-mcp-server), and
+`GET /api/tools` returns it with each tool's arguments.
+
+The HTTP routes behind some of them, all with the same bearer key:
+
+| | |
+|---|---|
+| AI Tasks | `GET`/`POST /api/agent/missions?project=`, `GET .../warnings`, `GET .../{id}`, `POST .../{id}/stop` |
+| Target record | `GET /api/targets/{project}/{host}/dossier` |
+| Overview | `GET /api/overview`, `GET /api/overview/usage?bucket=day\|hour\|minute` |
+| CVSS | `cvss_vector` on `POST /api/vulns` and `PATCH /api/vulns/{id}`, `GET /api/vulns/cvss/score?vector=` |
+| Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |
+| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` |
+
+Cloud credentials are write-only over HTTP and absent from MCP.
 
 ## Tests
 

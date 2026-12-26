@@ -1,0 +1,644 @@
+"""Agentic sessions: the agent testing one host once the scanners are done with it.
+
+A session is a mission (app/agent/missions.py runs its turns) with a
+different beginning and a narrower reach:
+
+* It is started by a standing order (`Project.agentic_testing`) when a
+  target's deterministic testing has finished, and waits for a person's
+  approval unless `Project.agentic_auto_approve` is on.
+* It is about that one target, and everything it sends goes through a
+  Ghost: its tools are a named list, the only ones that reach a host queue
+  a Ghost task, and app/agent/missionctx.py checks each task against the
+  session where tasks are created. With no Ghost online it waits and says so.
+* Requests that push on the target are held by the approval gate.
+
+**What "deterministic testing has finished" means** (`ready`): at least one
+port scan of the target has finished (done, or failed for good); if it
+serves HTTP, so have a web scan and a nuclei run; no task a person or a
+standing order queued for it is queued, claimed, running or waiting to be
+imported; no standing order still owes it one; and the last one finished
+`SETTLE` ago, so that follow-ups queued off a result have had time to
+appear. Cancelled tasks count for nothing either way.
+
+**Scan generation**: the id of the newest finished port scan. One session per
+target per generation, ever, so a session's own findings cannot start the
+next one; a deliberate re-scan can.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import roe, targetshare
+from ..cooperate import Slicer
+from ..events import broker
+from ..models import (
+    ROLE_ORDER,
+    AgentMission,
+    AgentSession,
+    AgentTask,
+    Approval,
+    ApprovalRule,
+    Project,
+    Service,
+    Target,
+    TargetAddress,
+    TargetShare,
+    User,
+    WebAddress,
+    target_address_links,
+)
+from ..scopegate import index_for
+from ..security import effective_role
+from ..webtargets import web_service_clause
+from . import gate, missionctx
+
+log = logging.getLogger("oddjob.sessions")
+
+START_TOOL = "start_agentic_session"
+#: Not finished: waiting to start, or going.
+OPEN = ("proposed", "queued", *missionctx.ACTIVE)
+#: Holding one of a project's slots. A session waiting on a person does not:
+#: one unanswered approval must not stop the others.
+OCCUPYING = ("running", "waiting")
+
+#: Pacing, per project.
+MAX_RUNNING = 2
+MAX_OPEN = 50
+MAX_TURNS = 20
+MAX_MINUTES = 240
+MAX_TOKENS = 500_000
+SETTLE = timedelta(minutes=2)
+
+PORT_KINDS = frozenset({"nmap", "masscan", "portscan"})
+WEB_SCAN_KINDS = frozenset({"httpx", "katana", "gobuster"})
+NUCLEI_KINDS = frozenset({"nuclei", "nuclei_tech", "nuclei_confirm", "nuclei_dast"})
+#: Every queued check that must be over before a session may start.
+CHECK_KINDS = PORT_KINDS | WEB_SCAN_KINDS | NUCLEI_KINDS | frozenset({
+    "vhost", "testssl", "screenshot", "dnsx", "nslookup", "reverse_ip", "poc",
+})
+_IN_FLIGHT = ("queued", "claimed", "running")
+
+#: The tools a session has beyond (or short of) a mission's. `web_research`
+#: sends the host's details to a third party from the server, and nothing a
+#: session does may leave that way.
+NOT_READ = frozenset({"web_research"})
+EXTRA_READ = frozenset({"get_web_packet"})
+EXTRA_WRITE = frozenset({"replay_request"})
+
+SESSION_ON = """
+
+## You are running an agentic testing session
+
+Nobody is reading along. You are testing ONE host, {host}, and nothing else;
+its port scan, web scan and template scans have already finished. Everything
+you send goes through a Ghost on the engagement: queue it with the tools and
+end your turn while you wait. Some requests are held until a person approves
+them; a held call is run for you once approved, so do not repeat it, and if it
+is denied do not attempt it another way. Never guess, spray or try default
+passwords, never try to deny service, and change or delete nothing. Record
+findings with the least intrusive evidence that shows them, and what you tried.
+When the goal is met or nothing more can be done, call `mission_complete`."""
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def goal_for(host: str) -> str:
+    return (f"Agentic testing of {host}. Its deterministic testing has "
+            "finished. Start from the host's record, look for what those scans "
+            "could not find (access-control and authentication flaws, "
+            "injection, exposed functions, misconfiguration), prove each "
+            "finding with the least intrusive request that shows it, and "
+            "record the findings and what you tried.")
+
+
+def start_subject(host: str, generation: int | None) -> str:
+    """How starting a session reads to an approval rule and in the queue."""
+    return f"{START_TOOL} " + json.dumps(
+        {"target": host, "scan_generation": generation}, sort_keys=True)
+
+
+def holds(tool_name: str, args: dict) -> str | None:
+    """The built-in rule of a session: what a person approves before it goes."""
+    if tool_name == "replay_request":
+        return "the agentic session rule for hand-written requests"
+    if (tool_name == "task_ghost"
+            and str(args.get("kind") or "").strip().lower() in missionctx.SESSION_HELD):
+        return "the agentic session rule for template and fuzzing scans"
+    return None
+
+
+# ------------------------------------------------------------- readiness
+def _names(host: str, hostnames: str | None) -> set[str]:
+    out = {host.lower()}
+    try:
+        out.update(str(h).lower() for h in json.loads(hostnames or "[]") if h)
+    except (ValueError, TypeError):
+        pass
+    return out
+
+
+async def _web_targets(session: AsyncSession, pid: int) -> set[int]:
+    served = set((await session.execute(
+        select(Service.target_id).join(Target, Target.id == Service.target_id)
+        .where(targetshare.in_project(pid), Service.state == "open",
+               web_service_clause()).distinct())).scalars())
+    served |= set((await session.execute(
+        select(WebAddress.target_id).join(Target, Target.id == WebAddress.target_id)
+        .where(targetshare.in_project(pid)).distinct())).scalars())
+    return served
+
+
+class _Seen:
+    __slots__ = ("busy", "gen", "last", "nuclei", "web")
+
+    def __init__(self) -> None:
+        self.busy = self.web = self.nuclei = False
+        self.gen = 0
+        self.last: datetime | None = None
+
+    def add(self, task_id: int, kind: str, status: str, importing: bool,
+            finished: datetime | None) -> None:
+        if status in _IN_FLIGHT or importing:
+            self.busy = True
+            return
+        if status not in ("done", "failed"):
+            return                       # cancelled: neither run nor pending
+        if kind in PORT_KINDS:
+            self.gen = max(self.gen, task_id)
+        self.web = self.web or kind in WEB_SCAN_KINDS
+        self.nuclei = self.nuclei or kind in NUCLEI_KINDS
+        if finished and (self.last is None or finished > self.last):
+            self.last = finished
+
+
+async def ready(session: AsyncSession, pr: Project,
+                snapshot=None, limit: int = MAX_OPEN,
+                only: int | None = None) -> list[tuple[int, str, int]]:
+    """Targets whose deterministic testing has finished and that have no
+    session for this generation: [(target_id, host, generation)]. With
+    `only`, that one target, whether or not it has had one already."""
+    seen: dict[str, _Seen] = {}
+    ranged: list[tuple] = []           # tasks that name a network
+    slicer = Slicer()
+    rows = await session.execute(
+        select(AgentTask.id, AgentTask.kind, AgentTask.status,
+               AgentTask.import_state, AgentTask.finished_at, AgentTask.args)
+        .where(AgentTask.project_id == pr.id, AgentTask.mission_id.is_(None),
+               AgentTask.kind.in_(tuple(CHECK_KINDS))))
+    for tid, kind, status, importing, finished, args in rows.all():
+        await slicer.tick()
+        facts = (tid, kind, status, importing == "pending", finished)
+        names, nets = missionctx._networks([args])
+        for name in names:
+            seen.setdefault(name, _Seen()).add(*facts)
+        if nets:
+            ranged.append((facts, nets))
+    if not seen and not ranged:
+        return []
+
+    targets = (await session.execute(
+        select(Target.id, Target.host, Target.hostnames)
+        .where(targetshare.in_project(pr.id), Target.kind == "host")
+        .order_by(Target.id))).all()
+    addresses: dict[int, set[str]] = {}
+    if ranged:
+        for tid, address in (await session.execute(
+                select(target_address_links.c.target_id, TargetAddress.address)
+                .join(TargetAddress,
+                      TargetAddress.id == target_address_links.c.address_id)
+                .where(TargetAddress.project_id == pr.id))).all():
+            addresses.setdefault(tid, set()).add(address)
+    web = await _web_targets(session, pr.id)
+    done = set((await session.execute(
+        select(AgentMission.target_id, AgentMission.scan_gen)
+        .where(AgentMission.project_id == pr.id,
+               AgentMission.kind == "session"))).all())
+    going = set((await session.execute(
+        select(AgentMission.target_id).where(
+            AgentMission.project_id == pr.id, AgentMission.kind == "session",
+            AgentMission.status.in_(OPEN)))).scalars())
+    idx = await index_for(session, pr.id)
+    held = await missionctx.hold(session, pr.id)
+    settled = _now() - SETTLE
+
+    out: list[tuple[int, str, int]] = []
+    names_of: dict[str, int] = {}
+    for tid, host, hostnames in targets:
+        await slicer.tick()
+        if tid in going or host.lower() in held.found or only not in (None, tid):
+            continue
+        names = _names(host, hostnames)
+        state = _Seen()
+        matched = [seen[n] for n in names if n in seen]
+        for s in matched:
+            state.busy |= s.busy
+            state.web |= s.web
+            state.nuclei |= s.nuclei
+            state.gen = max(state.gen, s.gen)
+            if s.last and (state.last is None or s.last > state.last):
+                state.last = s.last
+        for facts, nets in ranged:
+            if any(missionctx._inside(n, set(), nets)
+                   for n in names | addresses.get(tid, set())):
+                state.add(*facts)
+        if (state.busy or not state.gen
+                or (only is None and (tid, state.gen) in done)
+                or (tid in web and not (state.web and state.nuclei))
+                or (state.last and state.last > settled)
+                or (idx.defined and not idx.check(host).allowed)):
+            continue
+        out.append((tid, host, state.gen))
+        names_of.update(dict.fromkeys(names, tid))
+    if not out:
+        return []
+
+    # Nothing the standing orders still mean to run against it. Asked last
+    # and only when there is somebody to ask about: a snapshot is not free.
+    from .. import automation
+    snap = snapshot or await automation.snapshot(session, pr)
+    owed: set[int] = set()
+    for c in await asyncio.to_thread(automation.plan, snap):
+        if c.kind == "amass":
+            continue
+        for aimed in c.args.get("targets") or [c.subject]:
+            host = (missionctx.as_host(str(aimed)) or str(aimed)).lower()
+            if (host in names_of and not held.blocks(c.kind, str(aimed))
+                    and automation.cleared(snap.scope, c.kind, str(aimed))):
+                owed.add(names_of[host])
+    return [row for row in out if row[0] not in owed][:limit]
+
+
+# ------------------------------------------------------- start and finish
+async def is_shared(session: AsyncSession, target_id: int) -> bool:
+    return (await session.execute(
+        select(TargetShare.id).where(TargetShare.target_id == target_id)
+        .limit(1))).first() is not None
+
+
+async def auto_approver(session: AsyncSession, project_id: int,
+                        target_id: int | None) -> int | None:
+    """The user an automatic approval is recorded against, or None when a
+    person must decide: the switch is off, whoever set it has lost the role
+    that may approve, or another engagement also has this host."""
+    row = (await session.execute(
+        select(Project.agentic_testing, Project.agentic_auto_approve,
+               Project.agentic_auto_by_id)
+        .where(Project.id == project_id))).first()
+    if (row is None or not row.agentic_testing or not row.agentic_auto_approve
+            or row.agentic_auto_by_id is None):
+        return None
+    if target_id is None or await is_shared(session, target_id):
+        return None
+    user = await session.get(User, row.agentic_auto_by_id)
+    if user is None or not user.is_active:
+        return None
+    role = await effective_role(session, user, project_id)
+    return user.id if ROLE_ORDER.get(role or "", -1) >= ROLE_ORDER["user"] else None
+
+
+async def _start_denied(session: AsyncSession, pid: int, subject: str) -> ApprovalRule | None:
+    rules = (await session.execute(
+        select(ApprovalRule).where(
+            ApprovalRule.enabled.is_(True), ApprovalRule.effect == "deny",
+            or_(ApprovalRule.project_id.is_(None), ApprovalRule.project_id == pid))
+        .order_by(ApprovalRule.id))).scalars().all()
+    return next((r for r in rules if gate.rule_matches(
+        r.pattern_type, r.pattern, subject, [])), None)
+
+
+async def _owner_refusal(session: AsyncSession, pr: Project) -> str | None:
+    user = (await session.get(User, pr.agentic_by_id)
+            if pr.agentic_by_id else None)
+    role = (await effective_role(session, user, pr.id)
+            if user is not None and user.is_active else None)
+    if ROLE_ORDER.get(role or "", -1) < ROLE_ORDER["user"]:
+        return ("whoever switched agentic testing on no longer has the user "
+                "role; an admin must switch it off and on again")
+    return None
+
+
+async def propose(session: AsyncSession, pr: Project, snapshot=None) -> int:
+    """Open a session for each newly finished target. Commits."""
+    pid = pr.id
+    if (not pr.agentic_testing or pr.status != "active"
+            or roe.window_refusal(pr.engagement_starts_at, pr.engagement_ends_at)
+            or await _owner_refusal(session, pr)):
+        return 0
+    open_now = (await session.execute(
+        select(func.count(AgentMission.id)).where(
+            AgentMission.project_id == pid, AgentMission.kind == "session",
+            AgentMission.status.in_(OPEN)))).scalar_one()
+    if open_now >= MAX_OPEN:
+        return 0
+    todo = await ready(session, pr, snapshot, MAX_OPEN - open_now)
+    owner, code = pr.agentic_by_id, pr.code
+    made = 0
+    for target_id, host, generation in todo:
+        made += bool(await _open(session, pid, target_id, host, generation, owner))
+    if made:
+        await broker.publish("approvals", action="create", project=code)
+    return made
+
+
+async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
+                generation: int | None, owner: int) -> int | None:
+    """One session and the approval for its start. Commits. None when
+    another pass got there first."""
+    now = _now()
+    subject = start_subject(host, generation)
+    deny = await _start_denied(session, pid, subject)
+    approver = None if deny else await auto_approver(session, pid, target_id)
+    shared = await is_shared(session, target_id)
+    thread = AgentSession(project_id=pid, opened_by_id=owner, last_at=now,
+                          title=f"Session: {host}"[:200])
+    session.add(thread)
+    try:
+        await session.flush()
+        status = "denied" if deny else "queued" if approver else "proposed"
+        m = AgentMission(
+            project_id=pid, session_id=thread.id, owner_id=owner,
+            kind="session", target_id=target_id, scan_gen=generation,
+            goal=goal_for(host), status=status, max_turns=MAX_TURNS,
+            max_tokens=MAX_TOKENS, deadline=now + timedelta(minutes=MAX_MINUTES),
+            next_run_at=now,
+            reason=(f"denied by approval rule '{deny.name}'" if deny else
+                    "waiting for a free session slot" if approver else
+                    "another engagement also has this host, so a person "
+                    "must approve it" if shared else "waiting for approval"),
+            finished_at=now if deny else None)
+        session.add(m)
+        session.add(Approval(
+            project_id=pid, session_id=thread.id, tool_name=START_TOOL,
+            subject=subject, rule_id=deny.id if deny else None,
+            subject_key=gate.subject_key(thread.id, START_TOOL, subject),
+            status="denied" if deny else "approved" if approver else "pending",
+            decided_by="rule" if deny else "auto" if approver else None,
+            decided_by_user_id=approver,
+            decided_at=now if deny or approver else None,
+            ran_at=now if approver else None))
+        await session.commit()
+        return m.id
+    except IntegrityError:
+        await session.rollback()
+        return None
+
+
+async def start_by_hand(session: AsyncSession, pr: Project, target: Target,
+                        user: User) -> int:
+    """Open a session somebody asked for, on one host. Everything the standing
+    order checks still applies, including that the host's scans are over; a
+    host that has had one may have another. It waits for approval exactly as
+    an automatic one does. -> its id. Raises ValueError with why not."""
+    pid, code, target_id, host = pr.id, pr.code, target.id, target.host
+    if not pr.agentic_testing:
+        raise ValueError("agentic testing is off for this project; an admin "
+                         "turns it on under standing orders")
+    if pr.status != "active":
+        raise ValueError("the engagement is not active")
+    if why := roe.window_refusal(pr.engagement_starts_at, pr.engagement_ends_at):
+        raise ValueError(why)
+    open_now = (await session.execute(
+        select(func.count(AgentMission.id)).where(
+            AgentMission.project_id == pid, AgentMission.kind == "session",
+            AgentMission.status.in_(OPEN)))).scalar_one()
+    if open_now >= MAX_OPEN:
+        raise ValueError(f"{MAX_OPEN} sessions are already open on this project")
+    found = await ready(session, pr, only=target_id)
+    if not found:
+        raise ValueError(
+            f"{host} is not ready: it has a session open, is out of scope or "
+            "held, or its deterministic testing has not finished")
+    generation: int | None = found[0][2]
+    used = (await session.execute(
+        select(AgentMission.id).where(
+            AgentMission.project_id == pid, AgentMission.kind == "session",
+            AgentMission.target_id == target_id,
+            AgentMission.scan_gen == generation).limit(1))).first()
+    made = await _open(session, pid, target_id, host,
+                       None if used else generation, user.id)
+    if made is None:
+        raise ValueError(f"{host} already has a session open")
+    await broker.publish("approvals", action="create", project=code)
+    return made
+
+
+async def end(session: AsyncSession, m: AgentMission, status: str, reason: str) -> None:
+    """Close a session and everything waiting on it. Caller commits."""
+    from . import missions, writeback
+
+    missions.finish(m, status, reason)
+    m.blocked_since = None
+    await missions.cancel_queued(session, m.id)
+    await close_approvals(session, m)
+    await writeback.mission_ended(session, m)
+
+
+async def close_approvals(session: AsyncSession, m: AgentMission) -> None:
+    """Nothing is left to approve on a session that is over."""
+    await session.execute(
+        update(Approval)
+        .where(Approval.session_id == m.session_id, Approval.status == "pending")
+        .values(status="denied", decided_by="system", decided_at=_now(),
+                note="the session ended before anyone decided")
+        .execution_options(synchronize_session=False))
+
+
+async def stop_project(session: AsyncSession, project_id: int, reason: str) -> int:
+    """Stop every open session of a project. Caller commits."""
+    rows = (await session.execute(
+        select(AgentMission).where(
+            AgentMission.project_id == project_id, AgentMission.kind == "session",
+            AgentMission.status.in_(OPEN)).with_for_update())).scalars().all()
+    for m in rows:
+        await end(session, m, "stopped", reason)
+    return len(rows)
+
+
+async def stop_reason(session: AsyncSession, m: AgentMission,
+                      pr: Project) -> tuple[str, str] | None:
+    """Why this session is over, whether or not it has started."""
+    if pr.status != "active":
+        return "stopped", "the engagement is not active"
+    if not pr.agentic_testing:
+        return "stopped", "agentic testing was switched off"
+    ends = pr.engagement_ends_at
+    if ends is not None and roe.window_refusal(None, ends):
+        return "stopped", "the engagement's authorisation has ended"
+    target = await session.get(Target, m.target_id) if m.target_id else None
+    if target is None or not await targetshare.is_member(session, target, pr.id):
+        return "stopped", "its target is no longer in this project"
+    idx = await index_for(session, pr.id)
+    if idx.defined and not idx.check(target.host).allowed:
+        return "stopped", f"{target.host} is no longer in scope"
+    user = await session.get(User, m.owner_id) if m.owner_id else None
+    role = (await effective_role(session, user, pr.id)
+            if user is not None and user.is_active else None)
+    if ROLE_ORDER.get(role or "", -1) < ROLE_ORDER["user"]:
+        return "stopped", "whoever it acts for no longer has the user role"
+    return None
+
+
+async def occupying(session: AsyncSession, project_id: int,
+                    but: int | None = None) -> int:
+    q = select(func.count(AgentMission.id)).where(
+        AgentMission.project_id == project_id, AgentMission.kind == "session",
+        AgentMission.status.in_(OCCUPYING))
+    if but is not None:
+        q = q.where(AgentMission.id != but)
+    return (await session.execute(q)).scalar_one()
+
+
+async def sweep(session: AsyncSession) -> None:
+    """Move sessions that have not started: settle their approval and give
+    approved ones a slot. Commits."""
+    ids = (await session.execute(
+        select(AgentMission.id).where(
+            AgentMission.kind == "session",
+            AgentMission.status.in_(("proposed", "queued")))
+        .order_by(AgentMission.id))).scalars().all()
+    changed: set[str] = set()
+    for mission_id in ids:
+        m = (await session.execute(
+            select(AgentMission).where(AgentMission.id == mission_id)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True))).scalars().first()
+        if m is None or m.status not in ("proposed", "queued"):
+            continue
+        pr = await session.get(Project, m.project_id, populate_existing=True)
+        before = m.status
+        if over := await stop_reason(session, m, pr):
+            await end(session, m, *over)
+        elif m.status == "proposed":
+            a = (await session.execute(
+                select(Approval).where(Approval.session_id == m.session_id,
+                                       Approval.tool_name == START_TOOL)
+                .order_by(Approval.id.desc()).limit(1))).scalars().first()
+            if a is None:
+                await end(session, m, "stopped", "its approval record is gone")
+            elif a.status == "denied":
+                await end(session, m, "denied", "starting it was denied")
+            elif a.status == "approved":
+                m.status, m.reason = "queued", "waiting for a free session slot"
+            elif approver := await auto_approver(session, pr.id, m.target_id):
+                a.status, a.decided_by = "approved", "auto"
+                a.decided_by_user_id = approver
+                a.decided_at = a.ran_at = _now()
+                m.status, m.reason = "queued", "waiting for a free session slot"
+        if m.status == "queued" and (target := await session.get(Target, m.target_id)) \
+                and (deny := await _start_denied(
+                    session, pr.id, start_subject(target.host, m.scan_gen))):
+            await end(session, m, "denied", f"denied by approval rule '{deny.name}'")
+        if m.status == "queued" and await occupying(session, pr.id) < MAX_RUNNING:
+            now = _now()
+            m.status, m.reason = "running", None
+            m.deadline = now + timedelta(minutes=MAX_MINUTES)
+            m.next_run_at = now
+        if m.status != before:
+            changed.add(pr.code)
+        await session.commit()
+    for code in changed:
+        await broker.publish("approvals", action="update", project=code)
+
+
+# ----------------------------------------------------- before every turn
+async def ghost_refusal(session: AsyncSession, project_id: int) -> str | None:
+    """Why no Ghost can do this session's work right now."""
+    from ..routers.agents import _can_take, _eligible_agents
+
+    online = await _eligible_agents(session, project_id)
+    able = [a for a in online
+            if a.paused_at is None and a.drain_requested_at is None
+            and a.retired_at is None]
+    if not able:
+        return ("waiting for a Ghost: none on this project is online and "
+                "accepting work" if not online else
+                "waiting for a Ghost: every online one is paused or draining")
+    if not any(_can_take(a, "httpx") or _can_take(a, "replay") for a in able):
+        return "waiting for a Ghost that can run web checks"
+    return None
+
+
+def _block(m: AgentMission, status: str, reason: str, again: timedelta) -> None:
+    now = _now()
+    m.status, m.reason = status, reason
+    m.blocked_since = m.blocked_since or now
+    m.next_run_at = now + again
+
+
+async def before_turn(session: AsyncSession, m: AgentMission, pr: Project,
+                      cfg: dict) -> bool:
+    """Whether a started session may take a turn now. When not, its row says
+    why. Caller commits."""
+    if over := await stop_reason(session, m, pr):
+        await end(session, m, *over)
+        return False
+    if approver := await auto_approver(session, pr.id, m.target_id):
+        await session.execute(
+            update(Approval)
+            .where(Approval.session_id == m.session_id, Approval.status == "pending")
+            .values(status="approved", decided_by="auto",
+                    decided_by_user_id=approver, decided_at=_now())
+            .execution_options(synchronize_session=False))
+    if held := await missionctx.held(session, m.session_id):
+        # Deciding it wakes the session at once (routers/approvals.py).
+        _block(m, "paused", held, timedelta(minutes=1))
+        return False
+    if why := roe.window_refusal(pr.engagement_starts_at, pr.engagement_ends_at):
+        _block(m, "waiting", why, timedelta(minutes=1))
+        return False
+    if not cfg.get("agent.allow_writes", False):
+        _block(m, "waiting", "the agent may not act: writes are off in Site "
+                             "Config", timedelta(minutes=1))
+        return False
+    if why := await ghost_refusal(session, pr.id):
+        _block(m, "waiting", why, timedelta(seconds=30))
+        return False
+    if m.status == "paused" and await occupying(session, pr.id, m.id) >= MAX_RUNNING:
+        _block(m, "paused", "waiting for a free session slot", timedelta(seconds=30))
+        return False
+    if m.blocked_since is not None:
+        m.deadline += _now() - m.blocked_since
+        m.blocked_since = None
+    return True
+
+
+def call_of(a: Approval) -> dict | None:
+    """The arguments of a held call, read back from its record."""
+    head = f"{a.tool_name} "
+    if not a.subject.startswith(head):
+        return None
+    try:
+        args = json.loads(a.subject[len(head):])
+    except ValueError:
+        return None
+    return args if isinstance(args, dict) else None
+
+
+async def take_approved(session: AsyncSession, thread: int) -> list[tuple[int, str, dict]]:
+    """The calls a person (or auto-approval) released that have not run,
+    marked as run before they are. -> [(approval id, tool, args)]. Commits.
+
+    Marked first: a restart in between loses the call, which the agent can
+    ask for again, rather than sending it to the target twice.
+    """
+    rows = (await session.execute(
+        select(Approval).where(
+            Approval.session_id == thread, Approval.status == "approved",
+            Approval.ran_at.is_(None), Approval.tool_name != START_TOOL)
+        .order_by(Approval.id).with_for_update())).scalars().all()
+    out = []
+    for a in rows:
+        a.ran_at = _now()
+        if (args := call_of(a)) is not None:
+            out.append((a.id, a.tool_name, args))
+    await session.commit()
+    return out

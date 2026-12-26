@@ -84,15 +84,15 @@ def llm_call_from_reply(reply, *, provider: str, model: str,
                         label: str | None = None) -> LlmCall:
     """Build the usage row for one `anthropic_chat`/`openai_chat` reply.
 
-    The caller adds it to its session and commits -- see the module
-    docstring. `reply` is a `providers.Reply`; only its `usage`, `turns`
+    The caller adds it with `llmcontent.add_call` and commits -- see the
+    module docstring. `reply` is a `providers.Reply`; only its `usage`, `turns`
     and `stop_reason` are read, so a test can hand in a stub.
     """
     tokens = usage_breakdown(getattr(reply, "usage", None))
     duration_ms = None
     if started_at is not None and finished_at is not None:
         duration_ms = max(0, int((finished_at - started_at).total_seconds() * 1000))
-    return LlmCall(
+    call = LlmCall(
         project_id=project_id,
         session_id=session_id,
         user_id=user_id,
@@ -106,6 +106,9 @@ def llm_call_from_reply(reply, *, provider: str, model: str,
         duration_ms=duration_ms,
         **tokens,
     )
+    # Not a column. `llmcontent.add_call` masks and stores it.
+    call.__dict__["_reply"] = reply
+    return call
 
 
 async def usage_totals(session: AsyncSession, *, project_id: int,

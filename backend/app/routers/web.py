@@ -40,6 +40,7 @@ from .. import (
     trafficcrypto,
     webheaders,
 )
+from ..agent import missionctx
 from ..db import get_session
 from ..events import broker
 from ..filtering import apply_filters
@@ -994,6 +995,11 @@ async def _queue_replay(session: AsyncSession, user: User, body: ReplayIn, *,
         raise HTTPException(ROE_STATUS,
                             f"a replay on {code} was refused: {why}")
 
+    # An unattended run reaches here only as an agentic session, and only
+    # for the host it is about. A person's replay is not asked.
+    if why := await missionctx.replay_refusal(session, known.host):
+        raise HTTPException(403, why)
+
     ghost, where = await pick_ghost(session, target.project_id,
                                     only=body.agent_id)
     if ghost is None and body.agent_id is not None:
@@ -1072,6 +1078,7 @@ async def _queue_replay(session: AsyncSession, user: User, body: ReplayIn, *,
             args["callback_wait_s"] = int(body.callback_wait_s)
     t = AgentTask(agent_id=ghost.id, project_id=target.project_id,
                   requested_by=user.id, kind="replay",
+                  mission_id=missionctx.current(),
                   args=json.dumps(args),
                   priority=PRIORITY_INTERACTIVE,
                   # No scan file comes back, so no importer reads this.

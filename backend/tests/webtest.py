@@ -804,12 +804,14 @@ if _was_busy is not None:
 # full slots -- two twenty-minute amass runs on a `--parallel 2` ghost --
 # until somebody called /launch. Now it rides over the slot count.
 print("-- a replay does not wait for a slot, or for /launch --")
-for _i in range(2):
+# Three slots, two of them scans: the third is held for AI work, so two is as
+# full as a ghost with only scans to do can be.
+for _i in range(3):
     call(f"/api/ghosts/{GID}/tasks?project={_X}", "POST",
          {"kind": "nslookup", "args": {"targets": [f"full{_i}.acme.example"]}},
          token=admin)
 call("/api/ghosts/heartbeat", "POST",
-     {"ready": True, "slots_free": 2, "capacity": 2, "running_tasks": []},
+     {"ready": True, "slots_free": 3, "capacity": 3, "running_tasks": []},
      key=GKEY)
 # Everything it holds, including anything an earlier beat in this suite
 # handed it and nobody finished: "full" is running as many as capacity.

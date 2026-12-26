@@ -32,7 +32,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import AgentDebugLog, Event, TaskResourceSample
+from .agent import llmcontent
+from .models import AgentDebugLog, Event, LlmCallContent, TaskResourceSample
 
 log = logging.getLogger(__name__)
 
@@ -107,4 +108,17 @@ async def sweep(session: AsyncSession) -> dict[str, int]:
         except Exception:                        # noqa: BLE001
             log.exception("retention sweep failed for %s", key)
             await session.rollback()
+    # Model prompts and replies. Unlike the above, bounded by default, and 0
+    # means "record none", so it also removes what is already there.
+    try:
+        days = await llmcontent.retain_days(session)
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+        res = await session.execute(delete(LlmCallContent).where(
+            LlmCallContent.created_at < cutoff))
+        await session.commit()
+        if res.rowcount:
+            removed[llmcontent.RETAIN_KEY] = int(res.rowcount)
+    except Exception:                            # noqa: BLE001
+        log.exception("retention sweep failed for %s", llmcontent.RETAIN_KEY)
+        await session.rollback()
     return removed

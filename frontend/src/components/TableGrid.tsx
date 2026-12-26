@@ -114,7 +114,7 @@ function templateFor(
 export function TableGrid({
   rows, columns, columnVisibility, sort, onSort, density, getRowId,
   selectable, rowSelection, onRowSelectionChange, empty,
-  widths = {}, onWidth, renderDetail, expanded, onExpand,
+  widths = {}, onMove, onWidth, renderDetail, expanded, onExpand,
   filterableFields, filterModel, onFilterChange,
   onRowClick, activeRowId, onRowContextMenu,
 }: {
@@ -138,6 +138,8 @@ export function TableGrid({
   /** Commit one. `null` restores the column's own default. Called on
    *  release, not during the drag -- the drag is tracked imperatively so a
    *  pointermove does not write to storage sixty times a second. */
+  /** Supplied when columns can be dragged into another order. */
+  onMove?: (moved: string, target: string, after: boolean) => void
   onWidth?: (field: string, px: number | null) => void
   /** Master-detail. Supplying this adds a chevron gutter and renders
    *  the result UNDER the row, spanning every column.
@@ -306,6 +308,46 @@ export function TableGrid({
     onWidth?.(d.field, w)
   }, [onWidth])
 
+  // The column being dragged to a new place, and where it would land.
+  const moving = useRef<string | null>(null)
+  const [dropAt, setDropAt] = useState<{ field: string; after: boolean } | null>(null)
+  const landing = (e: React.DragEvent, field: string) => {
+    const box = e.currentTarget.getBoundingClientRect()
+    return { field, after: e.clientX > box.left + box.width / 2 }
+  }
+  const dragProps = (field: string) => (onMove ? {
+    draggable: dragField === null,
+    onDragStart: (e: React.DragEvent) => {
+      // The resize strip is inside the header, and its drag is its own.
+      if (drag.current) { e.preventDefault(); return }
+      moving.current = field
+      e.dataTransfer.effectAllowed = 'move'
+      // Firefox starts no drag without data.
+      e.dataTransfer.setData('text/plain', field)
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (!moving.current) return
+      e.preventDefault()
+      const next = landing(e, field)
+      setDropAt((was) => (was?.field === next.field && was.after === next.after ? was : next))
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault()
+      if (moving.current) onMove(moving.current, field, landing(e, field).after)
+      moving.current = null
+      setDropAt(null)
+    },
+    onDragEnd: () => { moving.current = null; setDropAt(null) },
+    // The same without a mouse: Shift and an arrow on a focused heading.
+    tabIndex: 0,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
+      if (!e.shiftKey || !step) return
+      const near = shownColumns[shownColumns.findIndex((c) => c.field === field) + step]
+      if (near) { e.preventDefault(); onMove(field, near.field, step > 0) }
+    },
+  } : {})
+
   const sortIndex = useMemo(() => {
     const m = new Map<string, { dir: 'asc' | 'desc'; place: number }>()
     sort.forEach((s, i) => {
@@ -388,7 +430,7 @@ export function TableGrid({
               const sorted = sortIndex.get(col.field)
               const sortable = col.sortable !== false
               return (
-                <div key={header.id} role="columnheader"
+                <div key={header.id} role="columnheader" {...dragProps(col.field)}
                   className={sortable ? 'sortable' : undefined}
                   onClick={sortable ? (e) => onSort(col.field, e.shiftKey) : undefined}
                   onContextMenu={(e) => {
@@ -399,14 +441,16 @@ export function TableGrid({
                     setMenuAt({ field: col.field, el: e.currentTarget })
                   }}
                   title={sortable
-                    ? 'Click to sort. Right-click to filter this column. '
+                    ? 'Click to sort. Drag to move. Right-click to filter this column. '
                       + 'Shift-click to sort by this as well as the '
                       + 'column already sorted.'
                     : filterableFields?.has(col.field)
                       ? 'Right-click to filter this column.'
                       : undefined}
                   style={{ position: 'relative',
-                           justifyContent: JUSTIFY[col.headerAlign ?? col.align ?? 'left'] }}>
+                           justifyContent: JUSTIFY[col.headerAlign ?? col.align ?? 'left'],
+                           boxShadow: dropAt?.field === col.field
+                             ? `inset ${dropAt.after ? -3 : 3}px 0 0 ${neon.pink}` : undefined }}>
                   <span className="head-label">
                     {header.isPlaceholder ? null
                       : flexRender(header.column.columnDef.header, header.getContext())}

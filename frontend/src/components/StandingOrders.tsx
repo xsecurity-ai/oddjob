@@ -212,9 +212,13 @@ function useStandingOrders(project: string) {
   // Counted outside the sink branch: the sink does not turn proving
   // on, so a project with the sink open AND a floor set has one more
   // order in force than the sink accounts for.
+  // Neither is the sink's: agentic testing is its own decision, and
+  // auto-approval another.
   const inForce = live + (poc !== 'off' ? 1 : 0) + (versionConfirm ? 1 : 0)
+    + (on('agentic_testing') ? 1 : 0) + (on('agentic_auto_approve') ? 1 : 0)
 
   return {
+    agentic: on('agentic_testing'), autoApprove: on('agentic_auto_approve'),
     admin: roleOn(project) === 'admin',
     // Loading only. A save in flight does NOT disable anything: the
     // point is that the control has already moved, and a second click
@@ -307,9 +311,10 @@ function Row({ label, help, children }: {
  *  be read without the chrome around it. */
 export function StandingOrdersControls({ project }: { project: string }) {
   const { admin, busy, pending, save, on, nmap, aggressive, web, nuclei, poc,
-          sink, versionConfirm } = useStandingOrders(project)
+          sink, versionConfirm, agentic, autoApprove } = useStandingOrders(project)
   const anyPending = ['kitchen_sink', 'auto_nmap', 'nmap_aggressive',
     'auto_web', 'auto_nuclei', 'auto_poc', 'auto_version_confirm',
+    'agentic_testing', 'agentic_auto_approve',
     ...SWITCHES.map((s) => s.field)]
     .some(pending)
 
@@ -474,6 +479,44 @@ export function StandingOrdersControls({ project }: { project: string }) {
           + 'written for the occasion rather than a scanner’s own '
           + 'traffic, which is why the kitchen sink leaves it alone.'}>
         {pick('auto_poc', 'prove findings', poc, POC)}
+      </Row>
+
+      {/* Not part of the kitchen sink, either of them. */}
+      <Row label="Agentic testing"
+        help={'When a target’s port scan, web scans and nuclei have finished, '
+          + 'opens a session in which Oddjob’s agent tests that one host '
+          + 'further, only through a Ghost. Each session waits for approval '
+          + 'under AI, Waiting Approvals, and so does every hand-written '
+          + 'request, template scan or fuzzing run inside it. Turning this '
+          + 'off stops the sessions that are running.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={agentic} disabled={!admin || busy}
+              slotProps={{ input: { 'data-order': 'agentic_testing' } as object }}
+              onChange={(e) => void save('agentic_testing', e.target.checked,
+                `turn agentic testing ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
+      </Row>
+      <Row label="Auto-approve agentic testing"
+        help={'Approves, with nobody looking, what agentic testing would wait '
+          + 'for: starting a session on each finished target, and inside it '
+          + 'hand-written requests, nuclei runs and fuzzing against that '
+          + 'target. Recorded as approved automatically, under your name. It '
+          + 'allows nothing more: scope, rules of engagement, deny rules, the '
+          + 'Ghost-only rule and budgets still apply, and a host shared with '
+          + 'another project still asks a person.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={autoApprove}
+              disabled={!admin || busy || (!agentic && !autoApprove)}
+              slotProps={{ input: { 'data-order': 'agentic_auto_approve' } as object }}
+              onChange={(e) => void save('agentic_auto_approve', e.target.checked,
+                `turn agentic auto-approval ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
       </Row>
 
       <Stack direction="row" spacing={1}

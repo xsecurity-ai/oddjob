@@ -1227,7 +1227,8 @@ async def delete_contact(project: str, contact_id: int,
 #: ON when true; a mode column is ON when it is anything but "off".
 _STANDING_ORDER_FIELDS = (
     "auto_amass", "auto_resolve_ips", "auto_reverse_dns", "auto_vhost",
-    "auto_httpx", "kitchen_sink", "auto_nmap", "auto_web", "auto_nuclei")
+    "auto_httpx", "kitchen_sink", "auto_nmap", "auto_web", "auto_nuclei",
+    "agentic_testing", "agentic_auto_approve")
 
 
 def _order_on(field: str, value: object) -> bool:
@@ -1296,9 +1297,30 @@ async def update_project(project: str, body: ProjectUpdate,
         # A null is "not sent", not "forbid": the column is NOT NULL
         # and an authorisation is changed by saying which way.
         if k in ("validate_secrets", "nmap_aggressive",
-                 "autonomy_fire_probes", "auto_version_confirm") and v is None:
+                 "autonomy_fire_probes", "auto_version_confirm",
+                 "agentic_testing", "agentic_auto_approve") and v is None:
             continue
         setattr(pr, k, v)
+    # Who switched each agentic standing order on: sessions act with those
+    # rights, and automatic approvals are recorded against that person.
+    for field, by, label in (
+            ("agentic_testing", "agentic_by_id", "agentic testing"),
+            ("agentic_auto_approve", "agentic_auto_by_id",
+             "agentic auto-approval")):
+        if field in data and data[field] is not None:
+            on = bool(data[field])
+            if on != orders_before[field]:
+                setattr(pr, by, user.id if on else None)
+                await audit.record(
+                    session, "ui", f"project.{field}", user=user,
+                    project_code=pr.code,
+                    detail=f"{label} switched {'on' if on else 'off'}")
+            elif on:
+                setattr(pr, by, user.id)   # re-affirmed by somebody current
+    if data.get("agentic_testing") is False:
+        from ..agent import sessions
+        await sessions.stop_project(
+            session, pr.id, f"agentic testing was switched off by {user.username}")
     # A change to what the tool is PERMITTED to do, recorded
     # separately from the row itself. "Who widened the ceiling, and
     # when" is asked after the fact, and a project whose settings

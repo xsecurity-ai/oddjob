@@ -63,6 +63,10 @@ export interface Project {
    *  not, so neither covers the other. */
   auto_web: string
   auto_nuclei: string
+  /** Standing order: agentic sessions once a target's scans are done. */
+  agentic_testing: boolean
+  /** Standing order: approve what those sessions would wait for. */
+  agentic_auto_approve: boolean
   /** "off", or the lowest severity worth proving — the value is a
    *  floor, so "medium" covers medium, high and critical. */
   auto_poc: string
@@ -1303,6 +1307,45 @@ export interface AgentSessionBrief {
 }
 
 /** A pending or settled decision the interception/approval gate made. */
+export interface WaitingApproval extends ApprovalRow {
+  project_code: string
+  /** An agentic session, a task (mission) or a chat thread. */
+  source: 'session' | 'mission' | 'chat'
+  source_id: number | null
+  title: string | null
+  can_decide: boolean
+}
+
+export interface AgenticSession {
+  id: number
+  project_code: string
+  thread: number
+  target: string | null
+  status: string
+  reason: string | null
+  report: string | null
+  open: boolean
+  start_decided_by: string | null
+  start_decided_by_user: string | null
+  approvals_waiting: number
+  findings: number
+  ghost_tasks: number
+  turns_used: number
+  max_turns: number
+  tokens_used: number
+  max_tokens: number
+  created_at: string
+  finished_at: string | null
+}
+
+export interface AgenticSessionDetail extends AgenticSession {
+  decisions: {
+    id: number; tool_name: string; subject: string; status: string
+    decided_by: string | null; decided_by_user: string | null
+    decided_at: string | null
+  }[]
+}
+
 export interface ApprovalRow {
   id: number
   session_id: number | null
@@ -1350,6 +1393,24 @@ export interface LlmCall {
 }
 
 /** A project's spend, totalled the way a budget reads it. */
+export interface LlmUsagePart {
+  role: string
+  /** text | thinking | tool_call | tool_result | note */
+  type: string
+  name: string | null
+  text: string
+}
+
+export interface LlmUsageContent {
+  id: number
+  recorded: boolean
+  withheld: string | null
+  truncated: boolean
+  system: string
+  input: LlmUsagePart[]
+  output: LlmUsagePart[]
+}
+
 export interface LlmUsageSummary {
   total: {
     calls: number; turns: number
@@ -3486,6 +3547,20 @@ export const api = {
   approvals: (project: string, status: 'pending' | 'approved' | 'denied'
               | 'all' = 'pending') =>
     req<ApprovalRow[]>('/api/approvals' + qs({ project, status })),
+  /** Everything waiting for a person, on every project you can see. */
+  waitingApprovals: () => req<WaitingApproval[]>('/api/approvals/waiting'),
+  waitingApprovalCount: () => req<{ count: number }>('/api/approvals/waiting/count'),
+  /** Each id is checked against its own project; see `results`. */
+  decideApprovals: (ids: number[], decision: 'approve' | 'deny') =>
+    req<{ decided: number; results: { id: number; ok: boolean; error: string | null }[] }>(
+      '/api/approvals/bulk', { method: 'POST', body: JSON.stringify({ ids, decision }) }),
+  agenticSessions: (project?: string | null) =>
+    req<AgenticSession[]>('/api/agentic-sessions' + qs({ project: project ?? undefined })),
+  agenticSession: (project: string, id: number) =>
+    req<AgenticSessionDetail>(`/api/agentic-sessions/${id}` + qs({ project })),
+  stopAgenticSession: (project: string, id: number) =>
+    req<AgenticSession>(`/api/agentic-sessions/${id}/stop` + qs({ project }),
+      { method: 'POST', body: '{}' }),
   /** Approve or deny a held action. Stamps it decided_by=human. */
   decideApproval: (project: string, id: number,
                    decision: 'approve' | 'deny', note?: string) =>
@@ -3504,6 +3579,9 @@ export const api = {
                                          limit?: number; offset?: number }) =>
     req<LlmCall[]>('/api/agent/usage'
                    + qs({ project, ...opts })),
+  /** What one call was sent and answered. Needs `user` on the project. */
+  agentUsageCall: (project: string, id: number) =>
+    req<LlmUsageContent>(`/api/agent/usage/${id}` + qs({ project })),
   /** This engagement's spend, totalled -- the shape a budget reads.
    *  `days` windows it the way a daily or monthly cap would. */
   agentUsageSummary: (project: string, opts?: { thread?: number; days?: number }) =>

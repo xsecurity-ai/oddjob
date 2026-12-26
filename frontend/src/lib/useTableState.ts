@@ -41,6 +41,9 @@ export interface TableState {
    *  own default may change in a later release and a width nobody
    *  chose should move with it. */
   widths: Record<string, number>
+  /** Field names in the order the user dragged them; empty means the
+   *  order the view defines. */
+  order: string[]
 }
 
 /** Below this a column is a sliver with no readable content; above it
@@ -122,6 +125,9 @@ export function prune(
   }
   if (state.pagination) out.pagination = state.pagination
   if (state.density) out.density = state.density
+  if (Array.isArray(state.order)) {
+    out.order = [...new Set(state.order.filter((f) => fields.has(f)))]
+  }
   if (state.widths) {
     // Dropped for a field this table no longer has, same as the
     // visibility map: a stale width is invisible, survives for ever,
@@ -194,6 +200,8 @@ export interface UseTableState {
   /** Set one column's width, or clear it back to the column's own
    *  default by passing null. */
   setWidth: (field: string, px: number | null) => void
+  order: string[]
+  setOrder: (order: string[]) => void
   /** Is anything restored or changed from the default? */
   dirty: boolean
   /** Is anything actively hiding rows, as opposed to merely reordering
@@ -238,6 +246,7 @@ export function useTableState(
     initial.density ?? 'compact')
   const [widths, setWidths] = useState<Record<string, number>>(
     initial.widths ?? {})
+  const [order, setOrder] = useState<string[]>(initial.order ?? [])
 
   // Column visibility is the one that needs merging rather than replacing.
   // The view hides Project when a single project is selected; that is a
@@ -254,8 +263,8 @@ export function useTableState(
     // Skip the write caused by mounting, so merely visiting a view does
     // not create a storage entry that then looks like saved state.
     if (first.current) { first.current = false; return }
-    save(id, { sort, filter, columns: touched, pagination, density, widths })
-  }, [id, sort, filter, touched, pagination, density, widths])
+    save(id, { sort, filter, columns: touched, pagination, density, widths, order })
+  }, [id, sort, filter, touched, pagination, density, widths, order])
 
   const setColumns = useCallback((m: Record<string, boolean>) => {
     // Store only what differs from what the view asked for.
@@ -277,6 +286,7 @@ export function useTableState(
   const reset = useCallback(() => {
     clear(id)
     setWidths({})
+    setOrder([])
     setSortState(defaults.sort ?? [])
     setFilterState(EMPTY_FILTER)
     setTouched({})
@@ -293,7 +303,8 @@ export function useTableState(
     pagination, setPagination: setPaginationState,
     density, setDensity: setDensityState,
     widths, setWidth,
-    dirty: described.dirty,
+    order, setOrder,
+    dirty: described.dirty || order.length > 0,
     hiding: described.hiding,
     summary: described.summary,
     reset,
