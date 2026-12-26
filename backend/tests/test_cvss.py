@@ -166,7 +166,7 @@ async def test_api_works_out_the_score_and_never_takes_one(setup):
     r = await client.get("/api/vulns", params={"project": "CVSS", "sort": "cvss_score",
                                                "order": "desc"})
     assert r.json()["items"][0]["title"] == "Filed with a vector"
-    r = await client.get("/api/cvss/score", params={"vector": VECTOR})
+    r = await client.get("/api/vulns/cvss/score", params={"vector": VECTOR})
     assert r.json() == {"vector": VECTOR, "score": 9.8}
 
 

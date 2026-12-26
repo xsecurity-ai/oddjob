@@ -30,6 +30,7 @@ from .. import cvss, redact, secretcrypto
 from ..db import SessionLocal
 from ..events import broker
 from ..models import SEVERITIES, FindingSecret, Project, Target, Vuln
+from ..targetshare import in_project, projects_of
 from . import untrusted
 
 log = logging.getLogger("oddjob.cvss")
@@ -57,6 +58,7 @@ _VECTOR = re.compile(r"CVSS:3\.1(?:/[A-Z]{1,2}:[A-Z])+")
 
 
 def _pending():
+    # The holder's model is asked, so each finding is picked up once.
     return (select(Vuln.id, Target.project_id)
             .join(Target, Target.id == Vuln.target_id)
             .where(Vuln.triage == "true_positive",
@@ -103,16 +105,20 @@ async def why_pending(session: AsyncSession, vuln: Vuln,
     return "waiting for the model to suggest one"
 
 
-async def _known_secrets(session: AsyncSession, project_id: int) -> list[str]:
-    """Every form this project's stored credentials and secrets can take."""
+async def _known_secrets(session: AsyncSession, target_id: int) -> list[str]:
+    """Every form the stored credentials and secrets of every project the
+    host belongs to can take: a shared host's evidence may hold either's."""
     from . import missionscrub
 
-    out = set(await missionscrub.stored(session, project_id))
-    rows = (await session.execute(
-        select(FindingSecret)
-        .join(Vuln, Vuln.id == FindingSecret.vuln_id)
-        .join(Target, Target.id == Vuln.target_id)
-        .where(Target.project_id == project_id))).scalars()
+    out: set[str] = set()
+    rows: list[FindingSecret] = []
+    for pid in await projects_of(session, target_id):
+        out |= set(await missionscrub.stored(session, pid))
+        rows += (await session.execute(
+            select(FindingSecret)
+            .join(Vuln, Vuln.id == FindingSecret.vuln_id)
+            .join(Target, Target.id == Vuln.target_id)
+            .where(in_project(pid)))).scalars()
     for row in rows:
         try:
             out |= redact.forms(secretcrypto.reveal(row), kind="other")
@@ -157,14 +163,15 @@ async def _claim() -> str | _Job:
         rank = case({s: i for i, s in enumerate(SEVERITIES)},
                     value=Vuln.severity, else_=99)
         row = (await session.execute(
-            _pending().where(Target.project_id.in_(list(models)))
+            _pending().where(
+                Target.project_id.in_(list(models)))  # holder only
             .order_by(rank, Vuln.cvss_attempts, Vuln.id).limit(1))).first()
         if row is None:
             return "empty"
         vuln = await session.get(Vuln, row.id)
         project, model = models[row.project_id]
 
-        known = await _known_secrets(session, project.id)
+        known = await _known_secrets(session, vuln.target_id)
         has_secret = (await session.execute(
             select(FindingSecret.id)
             .where(FindingSecret.vuln_id == vuln.id))).first() is not None

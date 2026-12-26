@@ -1443,7 +1443,7 @@ class VulnEdit(BaseModel):
     _vec = field_validator("cvss_vector")(norm_cvss)
 
 
-@router.get("/cvss/score")
+@router.get("/vulns/cvss/score")
 async def cvss_score(vector: str = Query(..., max_length=200),
                      _: User = Depends(get_current_user)):
     """What a CVSS 3.1 base vector works out to, before it is saved."""

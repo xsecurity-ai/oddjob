@@ -3848,7 +3848,7 @@ export const api = {
       { method: 'PATCH', body: JSON.stringify({ severity }) }),
 
   cvssScore: (vector: string) =>
-    req<{ vector: string; score: number }>('/api/cvss/score' + qs({ vector })),
+    req<{ vector: string; score: number }>('/api/vulns/cvss/score' + qs({ vector })),
   /** A person's save: the vector stops being a suggestion. */
   saveCvss: (vulnId: number, vector: string) =>
     req<VulnDetail>(`/api/vulns/${vulnId}`,
