@@ -34,17 +34,20 @@ from .. import (
     assetscan,
     assetsearch,
     assetwork,
+    audit,
     redact,
     roe,
     takeover,
+    targetlookup,
     trafficcrypto,
     webheaders,
 )
 from ..agent import missionctx
 from ..db import get_session
+from ..domains import registrable
 from ..events import broker
 from ..filtering import apply_filters
-from ..hosts import InvalidHost, validate_host
+from ..hosts import InvalidHost, normalise_host, validate_host
 
 #: Same caps the importer uses, so a replayed exchange is stored on the
 #: same terms as a captured one.
@@ -83,6 +86,7 @@ from ..security import (
     require_project,
     visible_project_ids,
 )
+from ..software import retract_versions
 from ..targetshare import best_role, in_project, in_projects, visible_to
 from ..timeline import record
 from ..version import VERSION
@@ -258,7 +262,7 @@ async def _scoped(session, user, project, host, q, status_code, status_in,
             return None
         stmt = stmt.where(in_project(pr.id))
     if host:
-        stmt = stmt.where(Target.host == host.strip().lower())
+        stmt = stmt.where(Target.host == normalise_host(host))
     if status_code is not None:
         stmt = stmt.where(WebAddress.status_code == status_code)
     if status_in:
@@ -1486,7 +1490,8 @@ async def assets(project: str = Query(...),
         "items": [{
             "id": a.id, "url": a.url, "host": a.host, "kind": a.kind,
             "third_party": a.third_party, "name": a.name,
-            "version": a.version, "seen_on": a.seen_on,
+            "version": a.version, "version_source": a.version_source,
+            "final_url": a.final_url, "seen_on": a.seen_on,
             "sha256": a.sha256, "bytes": a.bytes,
             "content_type": a.content_type, "status_code": a.status_code,
             "fetched": a.sha256 is not None,
@@ -1758,6 +1763,103 @@ async def assets_scan(limit: int = 200,
     return SweepOut(**sw.__dict__, **rest)
 
 
+@router.post("/assets/recheck-locations", response_model=dict)
+async def assets_recheck_locations(
+        limit: int = Query(200, ge=1, le=2000),
+        pr: Project = Depends(require_project("user")),
+        user: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """Fetch again the files whose findings may name the wrong address (#58).
+
+    For files fetched before 0.17.3, which kept the address asked for and not
+    the one a redirect led to. This only queues them: the asset worker sends
+    one request per file, under the same scope check and pace as any fetch,
+    then reads the file again, and each finding's title, URL, file and line
+    are corrected where they were wrong. A finding somebody has ruled on keeps
+    its ruling."""
+    out = await assetwork.recheck_locations(session, pr.id, limit)
+    if out["queued"]:
+        await audit.record(session, "ui", "asset.recheck", user=user, commit=True,
+                           project_code=pr.code, detail=f"{out['queued']} file(s) queued")
+    return out
+
+
+class LibraryVersionIn(BaseModel):
+    """A version somebody read in the file, or proved another way (#53)."""
+    url: str = Field(max_length=4000)
+    #: "" takes back what a person recorded.
+    version: str = Field(max_length=64)
+    #: What shows it: the header line, a hash, a behavior.
+    evidence: str = Field("", max_length=4000)
+    #: The library's name, when the file's own is not one.
+    name: str | None = Field(None, max_length=128)
+    #: The page that loads it. Needed for a file no crawl has seen.
+    page: str | None = Field(None, max_length=4000)
+
+
+@router.post("/assets/version", response_model=dict)
+async def record_library_version(
+        body: LibraryVersionIn,
+        pr: Project = Depends(require_project("user")),
+        user: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_session)):
+    """Record the version of a script or stylesheet, with the evidence.
+
+    It outranks what the URL or the file's header says, goes to Known
+    Software with the evidence, and is matched against CVEs."""
+    try:
+        u = parse_url(body.url.strip())
+    except BadUrl as e:
+        raise HTTPException(422, f"url: {e}") from e
+    version = scrub(body.version).strip()
+    evidence = scrub(body.evidence).strip()
+    if version and not evidence:
+        raise HTTPException(422, "say what shows this version")
+    a = (await session.execute(select(WebAsset).where(
+        WebAsset.project_id == pr.id, WebAsset.url == u.url)
+        .with_for_update())).scalar_one_or_none()
+    if a is None:
+        if not version or not body.page:
+            raise HTTPException(404, f"no asset {u.url} in {pr.code}; give the page that "
+                                     "loads it to add it")
+        try:
+            page = parse_url(body.page.strip())
+        except BadUrl as e:
+            raise HTTPException(422, f"page: {e}") from e
+        t, why = await targetlookup.lookup(session, in_project(pr.id), page.host)
+        if t is None:
+            raise HTTPException(404, targetlookup.missing(page.host, pr.code, why))
+        a = WebAsset(project_id=pr.id, url=u.url, host=u.host, first_page=page.url,
+                     kind="stylesheet" if u.path.lower().endswith(".css") else "script",
+                     third_party=registrable(u.host) != registrable(page.host), seen_on=1)
+        session.add(a)
+        await session.flush()
+        session.add(WebAssetRef(asset_id=a.id, page_url=page.url,
+                                page_url_hash=url_key(page.url), target_id=t.id))
+    name = scrub(body.name or "").strip() or a.name
+    if version and not name:
+        raise HTTPException(422, "name the library; the file's own name is not one")
+    was = a.version
+    if version:
+        a.name, a.version = name, version
+        a.version_source, a.version_evidence = "person", evidence
+    elif a.version_source == "person":
+        # NULL source: the next pass reads the file's header again.
+        a.version = a.version_source = a.version_evidence = None
+    else:
+        raise HTTPException(409, "nobody recorded a version for this file")
+    if was and was != a.version:
+        await retract_versions(session, pr.id, {a.url: was})
+    await audit.record(session, "ui", "asset.version", user=user, project_code=pr.code,
+                       detail=f"{a.url[:500]}: {name} {was or 'unknown'} -> {version or 'cleared'}")
+    await session.commit()
+    leads = await assetwork.library_leads_for(session, pr.id, a) if version else 0
+    await broker.publish("web", action="asset", project=pr.code)
+    return {"id": a.id, "url": a.url, "name": a.name, "version": a.version,
+            "version_source": a.version_source, "version_evidence": a.version_evidence,
+            "replaced": was if was != a.version else None, "findings": leads}
+
+
 # Registered AFTER `/assets/search`, because Starlette matches in
 # registration order and `{asset_id}` would otherwise swallow it --
 # `/assets/search` would try to parse "search" as an int and 422.
@@ -1797,6 +1899,8 @@ async def asset_detail(asset_id: int,
     return {
         "id": a.id, "url": a.url, "host": a.host, "kind": a.kind,
         "third_party": a.third_party, "name": a.name, "version": a.version,
+        "version_source": a.version_source, "version_evidence": a.version_evidence,
+        "final_url": a.final_url,
         "sha256": a.sha256, "bytes": a.bytes, "seen_on": a.seen_on,
         "content_type": a.content_type, "status_code": a.status_code,
         "first_page": a.first_page,

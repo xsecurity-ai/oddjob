@@ -305,5 +305,105 @@ check("list_collateral returns the project's out-of-scope IPs",
       str(_al)[:200])
 
 
+# ===================================================================
+print("\n-- moving a target here and back (#52) --")
+# ===================================================================
+C = "?project=COLL"
+
+
+def hosts():
+    return {t["host"] for t in call(f"/api/targets{C}&limit=500", token=admin)[1]["items"]}
+
+
+def row(value):
+    items = call(f"/api/collateral{C}&q={value}&limit=1000", token=admin)[1]["items"]
+    return next((r for r in items if r["value"] == value), None)
+
+
+def mv(*names, back=False, token=admin, **kw):
+    return call(f"/api/collateral/{'move-back' if back else 'move'}{C}", "POST",
+                {"hosts": list(names), **kw}, token=token)
+
+
+call(f"/api/targets{C}", "POST", {"host": "old.acme.example"}, token=admin)
+call(f"/api/vulns{C}", "POST", {"host": "old.acme.example", "title": "Old TLS",
+                                "severity": "low"}, token=admin)
+call("/api/targets/COLL/old.acme.example/logbook", "POST",
+     {"action": "looked", "outcome": "info"}, token=admin)
+st, r = mv("old.acme.example", "no such host!")
+check("a target in scope is refused, and so is what is not a name",
+      st == 200 and r["moved"] == [] and "in scope" in r["refused"]["old.acme.example"]
+      and len(r["refused"]) == 2, str(r))
+st, _ = call("/api/projects/COLL/scope", "POST",
+             {"lines": ["old.acme.example"], "included": False}, token=admin)
+st, r = mv("OLD.acme.example.", reason="Belongs to a supplier")
+check("out of scope, it moves", st == 200 and r["moved"] == ["old.acme.example"], str(r))
+r = row("old.acme.example")
+check("it is listed there with who, why and what it holds",
+      r and r["moved_by"] == "root" and r["moved_reason"] == "Belongs to a supplier"
+      and r["target_host"] == "old.acme.example" and r["vulns"] == 1
+      and r["source_label"] == "Added by hand" and r["times_seen"] == 0, str(r))
+check("...and not among the targets, the ranking or the scope violations",
+      "old.acme.example" not in hosts()
+      and "old.acme.example" not in str(call(f"/api/targets/rank{C}", token=admin)[1])
+      and "old.acme.example" not in str(
+          call("/api/projects/COLL/scope/violations", token=admin)[1])
+      and "old.acme.example" not in str(
+          call("/api/projects/COLL/targets", token=admin)[1]))
+check("its finding and log book are where they were",
+      call(f"/api/vulns{C}&host=old.acme.example", token=admin)[1]["total"] == 1
+      and call("/api/targets/COLL/old.acme.example/logbook", token=admin)[1]["total"] == 1)
+check("moving it twice is said", "already" in str(mv("old.acme.example")[1]["refused"]))
+st, r = mv("old.acme.example", back=True)
+check("moving back lists it again", r["moved"] == ["old.acme.example"]
+      and "old.acme.example" in hosts() and row("old.acme.example") is None, str(r))
+tl = str(call("/api/targets/COLL/old.acme.example/timeline", token=admin)[1])
+check("both moves are on the timeline",
+      "Moved to Collateral Damage" in tl and "Moved back from Collateral" in tl)
+
+mv("old.acme.example")
+sc = call("/api/projects/COLL/scope", token=admin)[1]
+eid = next(e["id"] for e in sc if e["value"] == "old.acme.example")
+call(f"/api/projects/COLL/scope/{eid}", "DELETE", token=admin)
+check("a moved target that comes into scope is a target again, not in neither list",
+      "old.acme.example" in hosts() and row("old.acme.example") is None)
+
+st, r = mv("old.acme.example", bar=True)
+sc = call("/api/projects/COLL/scope", token=admin)[1]
+check("bar puts it on the out-of-scope list as well", r["moved"] == ["old.acme.example"]
+      and any(e["value"] == "old.acme.example" and not e["included"] for e in sc), str(r))
+mv("old.acme.example", back=True)
+sc = call("/api/projects/COLL/scope", token=admin)[1]
+check("...and moving back takes that entry off",
+      not any(e["value"] == "old.acme.example" for e in sc)
+      and "old.acme.example" in hosts())
+
+st, r = mv("vendor.evil.example", "203.0.113.77", reason="Named by the client")
+check("a bare name and an address can be put there", len(r["moved"]) == 2
+      and row("vendor.evil.example")["target_host"] is None
+      and row("203.0.113.77")["kind"] == "ip", str(r))
+mv("vendor.evil.example", back=True)
+check("...and taken off", row("vendor.evil.example") is None)
+mv("203.0.113.9")
+mv("203.0.113.9", back=True)
+r = row("203.0.113.9")
+check("a sighting a tool made outlives the move", r and r["moved_at"] is None
+      and r["source"] == "nslookup", str(r))
+check("what was only seen cannot be moved back",
+      "only seen" in str(mv("203.0.113.9", back=True)[1]["refused"]))
+
+call("/api/users", "POST", {"username": "cuser", "password": "cuser-password-1"}, token=admin)
+call("/api/projects/COLL/acl", "POST", {"username": "cuser", "role": "user"}, token=admin)
+low = call("/api/auth/login", "POST",
+           {"username": "cuser", "password": "cuser-password-1"})[1]["access_token"]
+check("without admin nobody edits scope this way",
+      mv("old.acme.example", bar=True, token=low)[0] == 403
+      and "old.acme.example" in hosts())
+mv("old.acme.example", bar=True)
+r = mv("old.acme.example", back=True, token=low)[1]
+check("...nor by moving back", "admin" in str(r["refused"])
+      and row("old.acme.example") is not None, str(r))
+mv("old.acme.example", back=True)
+
 print(f"\n{ok} passed, {fail} failed")
 _sys.exit(1 if fail else 0)

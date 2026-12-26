@@ -9,10 +9,20 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, audit, categorize, clouds, proxypolicy, scopeconflicts, slack
+from .. import (
+    addresses,
+    audit,
+    categorize,
+    clouds,
+    collateral,
+    proxypolicy,
+    scopeconflicts,
+    slack,
+    trash,
+)
 from ..db import get_session
 from ..events import broker
 from ..models import (
@@ -776,6 +786,7 @@ async def add_scope(project: str, body: ScopeAdd,
     # in-scope host. One commit covers scope and targets together.
     await session.flush()
     spawned = await _spawn_scope_targets(session, pr, user, new_in_scope)
+    spawned += await collateral.readmit(session, pr, user=user)
     await session.commit()
     await broker.publish("projects", action="scope", project=pr.code)
     if spawned:
@@ -816,6 +827,7 @@ class ScopeEntryPatch(BaseModel):
 @router.patch("/{project}/scope/{entry_id}", response_model=ScopeEntryOut)
 async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
                       pr: Project = Depends(require_project("admin")),
+                      user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
     if await proxypolicy.lock_project(session, pr.id) is None:
         raise HTTPException(404, "project not found")
@@ -844,14 +856,18 @@ async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
                 raise HTTPException(422, str(err)) from err
     if "notes" in data:
         e.notes = data["notes"]
+    back = await collateral.readmit(session, pr, user=user)
     await session.commit()
     await broker.publish("projects", action="scope", project=pr.code)
+    if back:
+        await broker.publish("targets", action="collateral", project=pr.code)
     return ScopeEntryOut.model_validate(e)
 
 
 @router.delete("/{project}/scope/{entry_id}", status_code=204)
 async def delete_scope(project: str, entry_id: int,
                        pr: Project = Depends(require_project("admin")),
+                       user: User = Depends(get_current_user),
                        session: AsyncSession = Depends(get_session)):
     if await proxypolicy.lock_project(session, pr.id) is None:
         raise HTTPException(404, "project not found")
@@ -859,8 +875,11 @@ async def delete_scope(project: str, entry_id: int,
     if not e or e.project_id != pr.id:
         raise HTTPException(404, f"no scope entry {entry_id} on {pr.code}")
     await session.delete(e)
+    back = await collateral.readmit(session, pr, user=user)
     await session.commit()
     await broker.publish("projects", action="scope", project=pr.code)
+    if back:
+        await broker.publish("targets", action="collateral", project=pr.code)
 
 
 # ------------------------------------------------- enforcing it on what exists
@@ -899,6 +918,8 @@ class ApplyOut(BaseModel):
     #: What this call actually did. "report" changes nothing.
     action: str = "report"
     removed: list[str] = []
+    #: Where the removed ones are, to undo it with.
+    trash_ids: list[int] = []
     detail: str = ""
 
 
@@ -915,7 +936,7 @@ async def _violations(session: AsyncSession, pr: Project) -> list[ViolationOut]:
     if not idx.defined:
         return []
     rows = (await session.execute(
-        select(Target).where(in_project(pr.id))
+        select(Target).where(in_project(pr.id), collateral.listed(pr.id))
         .order_by(Target.host))).scalars().all()
     bad = [(t, idx.check(t.host, t.ip_addresses)) for t in rows]
     bad = [(t, r) for t, r in bad if not r.allowed]
@@ -1098,8 +1119,9 @@ class ApplyIn(BaseModel):
 
 
 @router.post("/{project}/scope/apply", response_model=ApplyOut)
-async def scope_apply(project: str, body: ApplyIn,
+async def scope_apply(project: str, body: ApplyIn, request: Request,
                       pr: Project = Depends(require_project("admin")),
+                      user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
     """Enforce the lists against what the project already holds.
 
@@ -1112,7 +1134,8 @@ async def scope_apply(project: str, body: ApplyIn,
 
     report  the default. Names every host and why.
     remove  deletes the targets named in `hosts`, and with them their
-            services, findings and PoCs. Named explicitly, so a list
+            services, findings and PoCs: into the trash, if this project
+            keeps one. Named explicitly, so a list
             that changed since it was read cannot take something with it.
     ignore  leaves them alone and records NOTHING. They will be reported
             again next time, deliberately: a persisted "ignore" flag is
@@ -1126,6 +1149,7 @@ async def scope_apply(project: str, body: ApplyIn,
     idx = await index_for(session, pr.id)
     rows = await _violations(session, pr)
     removed: list[str] = []
+    in_trash: list[int] = []
 
     if action == "remove":
         wanted = {h.strip().rstrip(".").lower() for h in body.hosts if h.strip()}
@@ -1145,29 +1169,35 @@ async def scope_apply(project: str, body: ApplyIn,
                 409, f"not currently in violation, so not removed: "
                      f"{', '.join(unknown)}. Re-read the violations and try "
                      f"again.")
+        roots = {}
         for t in (await session.execute(
                 select(Target).where(in_project(pr.id),
-                                     Target.host.in_(wanted)))).scalars():
+                                     Target.host.in_(wanted)))).scalars().all():
             removed.append(t.host)
             # Out of THIS engagement's scope is not out of every
             # engagement's: a shared host stays with the others.
             if await leave(session, t, pr.id) == "sole":
-                await session.delete(t)
+                roots[t.id] = pr.id
+        done = await trash.delete(session, "target", roots, user=user,
+                                  via=trash.channel(request), reason="out of scope")
+        in_trash = done[pr.id].items if done else []
         await session.commit()
-        for ch in ("targets", "services", "vulns", "web"):
+        trash.worker.wake()
+        for ch in ("targets", "services", "vulns", "web", "trash"):
             await broker.publish(ch, action="scope-apply", project=pr.code)
         rows = await _violations(session, pr)
 
     detail = {
         "report": f"{len(rows)} host(s) currently violate these lists",
         "remove": (f"removed {len(removed)} host(s) and everything recorded "
-                   f"against them; {len(rows)} still in violation"),
+                   f"against them; each {(await trash.retention(session, pr.id)).says}; "
+                   f"{len(rows)} still in violation"),
         "ignore": (f"{len(rows)} host(s) left in place. Nothing was recorded, "
                    f"so they will be reported again."),
     }[action]
     return ApplyOut(project=pr.code, scope_defined=idx.defined,
                     violations=rows, action=action, removed=removed,
-                    detail=detail)
+                    trash_ids=in_trash, detail=detail)
 
 
 class ProjectConfigOut(BaseModel):
@@ -1294,6 +1324,19 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
     if data.get("agentic_auto_approve") or data.get("agentic_auto_edit"):
         # It releases a model's calls without asking, so no model sets it.
         await require_person(request, user)
+    # Closing a project empties its trash at the next purge.
+    closing = (data.get("status") in ("complete", "archived")
+               and was not in ("complete", "archived"))
+    if closing and (n := await trash.held(session, pr.id)):
+        await require_person(request, user)
+        if not data.get("confirm_trash"):
+            raise HTTPException(
+                428, f"closing {pr.code} removes the {n} item(s) in its trash for good at "
+                     f"the next purge, by {trash.worker.next_purge():%Y-%m-%d %H:%M UTC}. "
+                     "Repeat with confirm_trash=true to go ahead, or restore them first.")
+    data.pop("confirm_trash", None)
+    if data.get("status") and data["status"] != was:
+        await trash.close_out(session, pr.id, data["status"] in ("complete", "archived"))
     orders_before = {f: _order_on(f, getattr(pr, f, None))
                      for f in _STANDING_ORDER_FIELDS}
     # A moved destination has not been seen yet, so nobody is asked about it.
@@ -1327,10 +1370,19 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
         # A null is "not sent", not "forbid": the column is NOT NULL
         # and an authorisation is changed by saying which way.
         if k in ("validate_secrets", "nmap_aggressive",
-                 "autonomy_fire_probes", "auto_version_confirm",
+                 "autonomy_fire_probes", "auto_version_confirm", "auto_triage",
                  "agentic_testing", "agentic_auto_approve", "agentic_auto_edit") and v is None:
             continue
         setattr(pr, k, v)
+    if data.get("auto_triage") is False:
+        # Off means off now, not after what is already queued.
+        await session.execute(
+            update(Vuln).where(
+                Vuln.ai_triage_queued_at.is_not(None),
+                Vuln.target_id.in_(select(Target.id)
+                                   .where(Target.project_id == pr.id)))  # holder only
+            .values(ai_triage_queued_at=None)
+            .execution_options(synchronize_session=False))
     # Who switched each agentic standing order on: sessions act with those
     # rights, and automatic approvals are recorded against that person.
     for field, by, label in (
@@ -1636,6 +1688,7 @@ async def deletion_preview(pr: Project = Depends(require_project("admin")),
         "vulns": await n(Vuln, Vuln.target_id.in_(tids)),
         "pocs": await n(Poc, Poc.target_id.in_(tids)),
         "credentials": await n(Credential, Credential.project_id == pr.id),
+        "trash": await trash.held(session, pr.id),
         "agents": agents,
         #: Said separately because it is the one consequence that
         #: reaches outside this database: those agents are processes

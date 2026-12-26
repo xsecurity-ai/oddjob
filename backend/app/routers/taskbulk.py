@@ -27,6 +27,7 @@ from ..cooperate import Slicer
 from ..db import get_session, release
 from ..models import Agent, AgentTask, Project, User
 from ..security import get_current_user, require_project
+from ..tasking import NOT_TESTED
 from ..taskqueue import level_name
 from .agents import (
     TaskOrder,
@@ -61,7 +62,8 @@ class TaskFull(BaseModel):
     id: int
     kind: str
     subject: str = ""
-    #: awaiting | in progress | cancelling | complete | failed | cancelled.
+    #: awaiting | in progress | cancelling | complete | not tested | failed |
+    #: cancelled.
     state: str
     raw_status: str = ""
     agent_id: int | None = None
@@ -207,7 +209,8 @@ def _build(r: Any, operator: bool, want: frozenset[str], output_bytes: int) -> d
         cancel_acked_at=r.cancel_acked_at, notes=note, error=note,
         requested_by=r.requested_by, detail_available=not pooled,
         note=((WENT_BACK if r.error else IN_POOL) if pooled else
-              GHOST_GONE if r.agent_id is None and r.status in ("done", "failed") else None),
+              GHOST_GONE if r.agent_id is None and r.status in (
+                  "done", "failed", NOT_TESTED) else None),
         args=redact.args(browserkinds.task_args(r.kind, args)),
         summary=(None if pooled else
                  browserkinds.task_note(r.status, r.summary) if replay else r.summary),

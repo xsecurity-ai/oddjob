@@ -20,7 +20,7 @@ from collections import Counter
 from datetime import datetime
 from typing import get_args
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,12 +28,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import (
     addresses,
     audit,
+    collateral,
     dossier,
     intel,
     lifecycle,
     logbook,
     pocwork,
     ranking,
+    targetlookup,
+    trash,
     wafobs,
     webtargets,
 )
@@ -41,7 +44,7 @@ from .. import merge as merge_mod
 from ..db import get_session
 from ..events import broker
 from ..filtering import _clause, apply_filters
-from ..hosts import host_port, normalise_host
+from ..hosts import host_port
 from ..models import (
     ROLE_ORDER,
     Credential,
@@ -73,6 +76,7 @@ from ..portcoverage import gaps as coverage_gaps
 from ..query import apply_search, apply_sort, paginate
 from ..schemas import (
     CredentialOut,
+    DeletedOut,
     EventCreate,
     EventOut,
     ImplantOut,
@@ -106,7 +110,7 @@ from ..targetshare import (
     projects_of,
     share_codes,
 )
-from ..tasking import tasked_subjects
+from ..tasking import NOT_TESTED_KINDS, not_tested, tasked_subjects
 from ..timeline import describe_changes, record
 from ..triagecounts import counts_toward_totals
 from ..webtargets import (
@@ -423,6 +427,8 @@ async def list_targets(
         if vis is not None and pr.id not in vis:
             raise HTTPException(404, f"no project {project!r}")
         stmt = stmt.where(in_project(pr.id))
+    # Moved to Collateral Damage (#52); that view lists them.
+    stmt = stmt.where(collateral.listed(pr.id if project else Target.project_id))
     if hacked is not None:
         stmt = stmt.where(Target.hacked == hacked)
     if alive is not None:
@@ -486,13 +492,14 @@ async def _one(session: AsyncSession, target_id: int) -> TargetOut:
     return out
 
 
-async def _find(session: AsyncSession, project: str, host: str) -> Target:
+async def _find(session: AsyncSession, project: str, host: str, *,
+                follow: bool = True) -> Target:
+    """The target called `host`, or the one holding that address (#46).
+    `follow=False` where the call changes the target row itself."""
     pr = await resolve_project(session, project)
-    t = (await session.execute(
-        select(Target).where(in_project(pr.id),
-                             Target.host == normalise_host(host)))).scalar_one_or_none()
+    t, why = await targetlookup.lookup(session, in_project(pr.id), host, follow=follow)
     if not t:
-        raise HTTPException(404, f"no target {host!r} in project {pr.code}")
+        raise HTTPException(404, targetlookup.missing(host, pr.code, why))
     return t
 
 
@@ -692,7 +699,8 @@ async def rank_targets(kind: str = Query("all", pattern="^(all|web)$"),
     Paged after ranking: `total` is how many targets were ranked, so the
     first page is the real top N and not the top of an arbitrary slice.
     """
-    res = await ranking.rank(session, in_project(pr.id), kind=kind)
+    res = await ranking.rank(
+        session, and_(in_project(pr.id), collateral.listed(pr.id)), kind=kind)
     rows = res["targets"]
     return RankedPage(items=[RankedTarget(**r) for r in rows[offset:offset + limit]],
                       total=res["ranked_of"], limit=limit, offset=offset,
@@ -965,6 +973,7 @@ async def unscanned(technique: str | None = None,
 
     return {"hosts": hosts, "count": len(hosts),
             "out_of_scope": refused, "considered": len(rows),
+            "web_not_tested": await not_tested(session, pr.id),
             "kitchen_sink": bool(kitchen_sink)}
 
 
@@ -1047,6 +1056,11 @@ async def web_pending(mode: str = "both",
             "considered": len(pending), "mode": want,
             "tasks": sum(len(r["owes"]) for r in urls),
             "by_kind": by_kind, "kitchen_sink": bool(kitchen_sink),
+            # Run, so not owed, and not covered: the site answers a name that
+            # does not exist as it does a real one.
+            "not_tested": await not_tested(
+                session, pr.id, tuple(k for k in WEB_KINDS[want]
+                                      if k in NOT_TESTED_KINDS)),
             "repeats": repeats}
 
 
@@ -1619,7 +1633,7 @@ async def update_target(project: str, host: str, body: TargetUpdate,
                         _: Project = Depends(require_project("user")),
                         user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
-    t = await _find(session, project, host)
+    t = await _find(session, project, host, follow=False)
     patch = body.model_dump(exclude_unset=True)
     # Addresses are not a column and `Target.ip_address` is read-only,
     # so they come out of the patch before the setattr loop and go
@@ -1694,9 +1708,11 @@ async def update_target(project: str, host: str, body: TargetUpdate,
     return await _one(session, t.id)
 
 
-@router.delete("/{project}/{host}", status_code=204)
-async def delete_target(project: str, host: str,
+@router.delete("/{project}/{host}", response_model=DeletedOut)
+async def delete_target(project: str, host: str, request: Request,
+                        reason: str | None = Query(None, max_length=1000),
                         _: Project = Depends(require_project("user")),
+                        user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
     """Remove the target from THIS project.
 
@@ -1704,17 +1720,25 @@ async def delete_target(project: str, host: str,
     one -- the link goes, or if this project held it, a remaining
     member takes it over -- because deleting the row would destroy
     another engagement's services and findings from a screen that does
-    not show them. Only a target in this project alone is deleted, and
-    that cascades to everything recorded against it.
+    not show them. Only a target in this project alone is deleted, with
+    everything recorded against it: into the project's trash, or for good
+    where the project keeps none (`app/trash.py`).
     """
-    t = await _find(session, project, host)
+    t = await _find(session, project, host, follow=False)
     h = t.host
     pr = await resolve_project(session, project)
     outcome = await leave(session, t, pr.id)
-    if outcome == "sole":
-        await session.delete(t)      # cascades to services/vulns/pocs
+    if outcome != "sole":
+        await session.commit()
+        await broker.publish("targets", action="delete", host=h, project=project)
+        return DeletedOut(kept_elsewhere=True)
+    done = (await trash.delete(session, "target", {t.id: pr.id}, user=user,
+                               via=trash.channel(request), reason=reason))[pr.id]
     await session.commit()
+    trash.worker.wake()
     await broker.publish("targets", action="delete", host=h, project=project)
+    await broker.publish("trash", action="put", project=pr.code)
+    return done.out()
 
 
 # ------------------------------------------------------------------ sharing
@@ -1857,7 +1881,7 @@ async def share_target(project: str, host: str, body: ShareIn,
     rule this relaxes -- one engagement per row -- exists to keep one
     client's data out of another client's report.
     """
-    t = await _find(session, project, host)
+    t = await _find(session, project, host, follow=False)
     other = await resolve_project(session, body.project)
     if other.id == pr.id:
         raise HTTPException(422, "that is this project")
@@ -1926,7 +1950,7 @@ async def unshare_target(project: str, host: str,
     that still have it. A target in this project alone is not shared,
     and removing it is a delete, which is a different button.
     """
-    t = await _find(session, project, host)
+    t = await _find(session, project, host, follow=False)
     others = [c for c in (await share_codes(session, [t.id])).get(t.id, [])
               if c != pr.code]
     outcome = await leave(session, t, pr.id)

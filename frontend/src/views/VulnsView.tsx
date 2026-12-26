@@ -24,6 +24,7 @@ import {
 } from '../lib/lifecycle'
 import { useAuth } from '../lib/auth'
 import { AutoPocButton } from '../components/AutoPocButton'
+import { ValidationButton } from '../components/ValidationPanel'
 import { SecretsPanel } from '../components/SecretsPanel'
 import { useMarkTriage, useSetSeverity } from '../components/TriageButtons'
 import { useOptimistic } from '../lib/useOptimistic'
@@ -212,6 +213,18 @@ export function VulnsView({ project }: { project: string | null }) {
       },
     },
     {
+      field: 'validation_state', headerName: 'Validation', width: 130,
+      sortable: false, filterable: false,
+      valueGetter: (v) => v ? String(v).replaceAll('_', ' ') : '',
+      renderCell: (p) => (
+        <Box title={p.row.validation_reason ?? ''} sx={{
+          fontSize: 11,
+          color: p.row.validation_state === 'validated' ? neon.green : neon.muted }}>
+          {p.value || '—'}
+        </Box>
+      ),
+    },
+    {
       // Worked out by the server from the vector beside it. `*` marks a
       // model's suggestion that nobody has saved.
       field: 'cvss_score', headerName: 'CVSS', width: 92, type: 'number',
@@ -325,7 +338,7 @@ export function VulnsView({ project }: { project: string | null }) {
           // No proof yet: offer to write and queue one.
           return (
             <Tooltip title={canWrite(project)
-              ? 'Write a nuclei template for this finding and queue it for validation'
+              ? 'Write a proof script for this finding and queue it on a Ghost'
               : 'No proof has been written'}>
               <span onClick={(e) => {
                 e.stopPropagation()
@@ -551,7 +564,9 @@ export function VulnsView({ project }: { project: string | null }) {
         canWrite={canWrite(project)}
         note={canWrite(project) ? undefined : 'read-only'}
         onSelectionChange={setSelected}
-        extraActions={canWrite(project) ? (
+        extraActions={!canWrite(project) ? (
+          <ValidationButton project={project} canWrite={false} />
+        ) : (
           <Stack direction="row" spacing={1} sx={{
             alignItems: "center"
           }}>
@@ -570,10 +585,11 @@ export function VulnsView({ project }: { project: string | null }) {
             {/* Beside the import button: both are "do something to
                 this engagement's findings", and this is the one that
                 sends traffic. */}
+            <ValidationButton project={project} canWrite />
             <AutoPocButton project={project} />
             <ImportReportButton project={project} />
           </Stack>
-        ) : undefined}
+        )}
       />
       <VulnModal id={detail} onClose={() => setDetail(null)}
         onHost={(proj, h) => { setDetail(null); open(proj, h) }} />
