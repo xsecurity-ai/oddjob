@@ -7,8 +7,6 @@ triggers:
   - fingerprint:vue
 roe_tier: active
 ghost_tasks:
-  - browser_record
-  - browser_replay
   - screenshot
 version: "1.0.0"
 ---

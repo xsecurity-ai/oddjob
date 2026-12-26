@@ -5,10 +5,6 @@ triggers:
   - fingerprint:git
   - fingerprint:source
 roe_tier: recon
-ghost_tasks:
-  - semgrep
-  - trufflehog
-  - osv
 version: "1.0.0"
 ---
 

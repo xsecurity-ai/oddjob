@@ -111,9 +111,10 @@ async def overview(project: str | None = None,
     # Hosts with something confirmed, worst first.
     worst = [func.count().filter(Vuln.severity == s) for s in ("critical", "high", "medium")]
     ranked = (await session.execute(on_targets(
+        # By name: two projects may each hold the same host.
         select(Target.host, *worst).join(Vuln, Vuln.target_id == Target.id))
         .where(Vuln.triage == "true_positive")
-        .group_by(Target.id, Target.host)
+        .group_by(Target.host)
         .order_by(*[w.desc() for w in worst], Target.host).limit(5))).all()
     events = (await session.execute(on_targets(
         select(Event.at, Event.kind, Event.summary, Event.actor, Target.host)
@@ -194,7 +195,10 @@ async def overview(project: str | None = None,
                            and a.status != "disabled"),
             "lat": at.latitude if at else None, "lon": at.longitude if at else None,
             "country": at.country if at else None})
-    working = {t.agent_id for t in live if t.status in RUNNING}
+    # Asked apart from the arcs, which stop at a limit.
+    working = set((await session.execute(mine(
+        select(AgentTask.agent_id), AgentTask.project_id)
+        .where(AgentTask.status.in_(RUNNING)).distinct())).scalars())
     for g in ghosts:
         g["busy"] = g["id"] in working
     by_id = {g["id"]: g for g in ghosts}

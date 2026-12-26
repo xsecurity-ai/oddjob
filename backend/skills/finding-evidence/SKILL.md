@@ -1,8 +1,6 @@
 ---
 name: "Finding evidence"
 description: "Record findings only with real captured traffic or output that another person can check."
-triggers:
-  - fingerprint:web-app
 roe_tier: recon
 version: "1.0.0"
 ---

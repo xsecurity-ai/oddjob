@@ -5,9 +5,6 @@ triggers:
   - fingerprint:poc
   - fingerprint:version
 roe_tier: recon
-ghost_tasks:
-  - semgrep
-  - trufflehog
 version: "1.0.0"
 ---
 

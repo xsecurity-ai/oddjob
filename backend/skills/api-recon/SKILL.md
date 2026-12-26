@@ -5,7 +5,7 @@ triggers:
   - fingerprint:swagger
   - fingerprint:openapi
   - fingerprint:graphql
-roe_tier: recon
+roe_tier: active
 ghost_tasks:
   - httpx
   - katana

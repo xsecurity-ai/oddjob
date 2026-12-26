@@ -1,13 +1,9 @@
 ---
 name: "Template scanning"
 description: "Run nuclei templates against an in-scope target and turn matches into verified leads."
-triggers:
-  - fingerprint:web-app
 roe_tier: active
 ghost_tasks:
   - nuclei
-  - nuclei_tech
-  - nuclei_confirm
 version: "1.0.0"
 ---
 

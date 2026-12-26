@@ -6,8 +6,6 @@ triggers:
   - fingerprint:pe
   - fingerprint:macho
 roe_tier: recon
-ghost_tasks:
-  - trufflehog
 version: "1.0.0"
 ---
 

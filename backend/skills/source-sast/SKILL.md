@@ -6,10 +6,6 @@ triggers:
   - fingerprint:sourcemap
   - fingerprint:package.json
 roe_tier: recon
-ghost_tasks:
-  - semgrep
-  - trufflehog
-  - osv
 version: "1.0.0"
 ---
 

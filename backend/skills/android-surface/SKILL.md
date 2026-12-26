@@ -5,9 +5,6 @@ triggers:
   - fingerprint:apk
   - fingerprint:android
 roe_tier: recon
-ghost_tasks:
-  - trufflehog
-  - semgrep
 version: "1.0.0"
 ---
 

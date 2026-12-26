@@ -5,8 +5,6 @@ triggers:
   - fingerprint:electron
   - fingerprint:asar
 roe_tier: recon
-ghost_tasks:
-  - semgrep
 version: "1.0.0"
 ---
 

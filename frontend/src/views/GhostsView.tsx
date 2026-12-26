@@ -105,9 +105,16 @@ const cloudLive = (a: GhostAgent) =>
 
 /** "4m ago" — a heartbeat is only useful relative to now. */
 const isV6 = (ip?: string | null) => !!ip && ip.includes(':')
-/** The first IPv4 address known for a ghost: its own report, then ours. */
-const ipv4Of = (row: { outbound_ip?: string | null; last_ip?: string | null }) =>
-  [row.outbound_ip, row.last_ip].find((ip) => !!ip && !isV6(ip))
+// Loopback, private and carrier-NAT ranges: a proxy or tunnel, not an egress.
+const INNER_V4 = /^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/
+/** What the IPv4 column shows: the ghost's own IPv4; failing that, a public
+ *  IPv4 we saw it connect from; failing that, whatever it reported. */
+const shownIp = (row: { outbound_ip?: string | null; last_ip?: string | null }) => {
+  const own = row.outbound_ip, seen = row.last_ip
+  if (own && !isV6(own)) return own
+  if (seen && !isV6(seen) && !INNER_V4.test(seen)) return seen
+  return own ?? seen ?? ''
+}
 
 function ago(iso: string | null): string {
   if (!iso) return 'never'
@@ -289,7 +296,7 @@ function CloudDetail({ agent, canCycle, canKill, cycling, cycleError,
       </Typography>
       <Typography sx={{ fontSize: 11, color: neon.muted }}>
         Public IP: <Box component="span" sx={{ color: neon.text,
-          fontFamily: 'ui-monospace, monospace' }}>{ipv4Of(agent) ?? agent.outbound_ip ?? '—'}</Box>
+          fontFamily: 'ui-monospace, monospace' }}>{agent.outbound_ip ?? '—'}</Box>
         {agent.cloud_has_eip === false && (
           <Box component="span" sx={{ color: neon.yellow }}> (no Elastic IP)</Box>
         )}
@@ -1986,10 +1993,9 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
       // last hop — 127.0.0.1 through a reverse tunnel — which tells an
       // operator nothing about what the client will see in their logs.
       field: 'outbound_ip', headerName: 'IPv4', width: 150,
-      valueGetter: (_v, row) => ipv4Of(row) ?? row.outbound_ip ?? row.last_ip ?? '',
+      valueGetter: (_v, row) => shownIp(row),
       renderCell: (p) => {
-        // An older agent on a dual-stack host reports IPv6; the column is IPv4.
-        const own = isV6(p.row.outbound_ip) ? ipv4Of(p.row) : p.row.outbound_ip
+        const own = p.row.outbound_ip
         const seen = p.row.last_ip
         if (!own && !seen) {
           return <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
@@ -2023,7 +2029,7 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
                          color: inner ? neon.yellow
                                       : own ? neon.text : alpha(neon.muted, 0.7),
                          overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {own || seen}
+                {shownIp(p.row)}
               </Box>
               {inner && (
                 <Chip size="small" label="container" sx={{
