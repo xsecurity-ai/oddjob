@@ -80,6 +80,8 @@ tick the fields you want to change; the others are left alone. `host` and `port`
 cannot be changed in bulk. If a selection spans projects, the rows you may edit are
 changed and the rest are reported.
 
+Deleted targets, findings and reports can be restored: [Trash](trash.md).
+
 ## Tables remember how you left them
 
 Sort, filters, search, columns, page size and density are kept per table, in your

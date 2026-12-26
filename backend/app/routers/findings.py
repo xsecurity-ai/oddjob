@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -34,6 +34,7 @@ from .. import (
     slack,
     timeline,
     trafficcrypto,
+    trash,
 )
 from ..db import get_session
 from ..events import broker
@@ -60,6 +61,7 @@ from ..models import (
 )
 from ..query import apply_search, apply_sort, paginate
 from ..schemas import (
+    DeletedOut,
     Page,
     PocCreate,
     PocOut,
@@ -2607,16 +2609,23 @@ async def create_secret_finding(body: SecretFindingCreate,
             detector=secretdetector.canonical_detector(sec.detector)))
 
 
-@router.delete("/vulns/{vuln_id}", status_code=204)
-async def delete_vuln(vuln_id: int, user: User = Depends(get_current_user),
+@router.delete("/vulns/{vuln_id}", response_model=DeletedOut)
+async def delete_vuln(vuln_id: int, request: Request,
+                      reason: str | None = Query(None, max_length=1000),
+                      user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
+    """Delete a finding: into the project's trash, if it keeps one."""
     v = await session.get(Vuln, vuln_id)
     if not v:
         raise HTTPException(404, f"no vuln {vuln_id}")
     code = await assert_role_for_target(session, user, v.target_id, "user")
-    await session.delete(v)
+    pr = await resolve_project(session, code)
+    done = (await trash.delete(session, "finding", {v.id: pr.id}, user=user,
+                               via=trash.channel(request), reason=reason))[pr.id]
     await session.commit()
     await broker.publish("vulns", action="delete", project=code)
+    await broker.publish("trash", action="put", project=code)
+    return done.out()
 
 
 @router.get("/pocs", response_model=Page[PocOut])

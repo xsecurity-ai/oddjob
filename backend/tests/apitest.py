@@ -173,7 +173,7 @@ check("and reports the pool", isinstance(h.get("db_pool"), dict)
 
 print("\n== cascade delete ==")
 st, _ = call("/api/targets/APITEST/web01.example.com", "DELETE")
-check("delete 204", st == 204, f"status={st}")
+check("delete 200", st == 200, f"status={st}")
 st, sv2 = call("/api/services?host=web01.example.com")
 check("services cascaded away", sv2["total"] == 0, f"got {sv2['total']}")
 st, st2 = call("/api/stats")

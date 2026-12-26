@@ -189,6 +189,8 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              'c2',
                              // Everything that happened, newest first.
                              'timeline',
+                             // Deleted targets, findings and reports.
+                             'trash',
                              // The agent's conversations filling a page.
                              // Not in the nav: it is reached from the
                              // panel's pop-out, which opens it in a window

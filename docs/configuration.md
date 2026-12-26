@@ -79,6 +79,7 @@ Secrets are write-only: an empty box means "unchanged".
 | `audit.retain_days` | 7 | Audit log |
 | `tasks.output_retain_days` | 14 | Raw output of finished tasks. Imported data stays. |
 | `llm_call_contents.retain_days` | 30 | Text of model calls. `0` records none. |
+| `trash.retention_days` | 30 | Deleted targets, findings and reports: [Trash](trash.md). `0` keeps none. A project can set its own. |
 | `events.retain_days`, `agent_debug_logs.retain_days`, `task_resource_samples.retain_days` | 0 | `0` keeps them forever. |
 
 ## Project settings

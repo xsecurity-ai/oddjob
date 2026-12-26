@@ -72,6 +72,7 @@ from .routers import (
     templates,
     timeline,
     toolcatalog,
+    trash,
     vulnfeeds,
     web,
 )
@@ -399,6 +400,8 @@ async def lifespan(app: FastAPI):
     # Tasks held by a Ghost that will never report. See app/fleetsweep.py.
     from .fleetsweep import worker as fleet_sweep
     fleet_sweep.start()
+    from .trash import worker as trash_worker
+    trash_worker.start()
 
     # Whether each model server answers, without spending tokens. See
     # app/aihealth.py.
@@ -739,6 +742,7 @@ async def lifespan(app: FastAPI):
     if geoip_task is not None:
         geoip_task.cancel()
     await fleet_sweep.stop()
+    await trash_worker.stop()
     await ai_check.stop()
     nse_task.cancel()
     cloud_rotate_task.cancel()
@@ -918,7 +922,7 @@ setup_tracing(app, metrics_enabled=_metrics_on)
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,
           explore.router, exploration.router, planner.router, actions.router,
-          settings.router, skills.router, facts.router, overview.router,
+          settings.router, trash.router, skills.router, facts.router, overview.router,
               toolcatalog.router,
           campaign.router, bulk.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,

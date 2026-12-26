@@ -174,6 +174,9 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
     "Layout or versioning choices of the person writing the report": (
         "POST /api/reports/{report_id}/move", "POST /api/reports/{report_id}/upgrade",
         "POST /api/reports/packs/{pack_id}/archive"),
+    "Destroys evidence that could still be restored: a person's call": (
+        "POST /api/projects/{project}/trash/purge",
+        "PUT /api/projects/{project}/trash/retention"),
     "Limits on proxied traffic for the whole site, set by its operator": (
         "PUT /api/ghosts/traffic/policy",),
 }
@@ -230,6 +233,7 @@ MATRIX = (
     ("Scope", "list_scope", "", "add_scope", "edit_scope_entry", "delete_scope_entries"),
     ("Targets", "list_targets", "get_host", "add_target",
      "edit_target set_target_flags merge_targets", "delete_targets"),
+    ("Trash", "list_trash", "", "", "restore_from_trash", ""),
     ("Services", "list_services", "", "add_service", "edit_service", "delete_services"),
     ("Findings", "list_findings", "get_finding", "add_finding add_secret_finding",
      "edit_finding set_finding_severity reset_finding_severity triage_findings set_finding_secret",

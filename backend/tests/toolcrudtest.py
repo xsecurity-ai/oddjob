@@ -162,6 +162,8 @@ async def seed(s, entity, pid):
         row = {
             "service": lambda: m.Service(port=n, **on),
             "finding": lambda: m.Vuln(title=f"Finding {n}", severity="low", **on),
+            "trash item": lambda: m.TrashItem(kind="target", root_id=n, name=host, state="trashed",
+                                              via="person", deleted_at=m.utcnow(), **own),
             "poc": lambda: m.Poc(title=f"PoC {n}", **on),
             "log book entry": lambda: m.LogbookEntry(action="tried", outcome="failed", **on, **own),
             "timeline entry": lambda: m.Event(kind="note", summary=f"note {n}", **on),

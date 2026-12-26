@@ -12,6 +12,7 @@ import RestartAltIcon from '@mui/icons-material/RestartAlt'
 import type { RowSelectionState } from '@tanstack/react-table'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, type EntityKind } from '../lib/api'
+import { fate, sayTrashed, useRetention } from '../lib/trash'
 import { LABELS } from '../lib/entities'
 import { useTableState } from '../lib/useTableState'
 import { cellValue, filterRows, pageOf, sortRows } from '../lib/tableOps'
@@ -270,11 +271,20 @@ export function DataTable({
   const editable = !!kind && canWrite
   const canCreate = editable && !!project && kind !== 'pocs'
 
+  //: Only these go to the trash; the other kinds are deleted for good.
+  const trashes = kind === 'targets' || kind === 'vulns'
+  const retention = useRetention(project, confirm && trashes)
+
   const doDelete = async () => {
     if (!kind) return
     setBusy(true); setOpErr(null)
     try {
       const r = await api.bulkDelete(kind, ids)
+      if (r.changed && trashes) {
+        const what = `${r.changed} ${LABELS[kind].toLowerCase()}${r.changed > 1 ? 's' : ''}`
+        // Shared targets are only taken out of this project: nothing to undo.
+        if (r.trash_ids.length || r.permanent) sayTrashed(what, project ?? null, r.trash_ids)
+      }
       if (r.errors.length) setOpErr(`${r.changed} deleted, ${r.skipped} skipped — ${r.errors.join('; ')}`)
       else setConfirm(false)
       setSelection({})
@@ -489,8 +499,9 @@ export function DataTable({
         </DialogTitle>
         <DialogContent>
           <Typography sx={{ fontSize: 13, color: neon.text }}>
-            This cannot be undone.
-            {kind === 'targets' && ' Deleting a target also deletes its services, vulnerabilities and PoCs.'}
+            {trashes ? fate(retention.data, ids.length > 1) : 'This can\'t be undone.'}
+            {kind === 'targets' && ' A target takes its services, vulnerabilities, PoCs and everything '
+              + 'else recorded on it along. One that another project shares is only taken out of this one.'}
           </Typography>
           {opErr && <Alert severity="warning" variant="outlined"
                            sx={{ mt: 2, fontSize: 12.5 }}>{opErr}</Alert>}

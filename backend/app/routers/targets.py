@@ -20,7 +20,7 @@ from collections import Counter
 from datetime import datetime
 from typing import get_args
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +34,7 @@ from .. import (
     logbook,
     pocwork,
     ranking,
+    trash,
     wafobs,
     webtargets,
 )
@@ -73,6 +74,7 @@ from ..portcoverage import gaps as coverage_gaps
 from ..query import apply_search, apply_sort, paginate
 from ..schemas import (
     CredentialOut,
+    DeletedOut,
     EventCreate,
     EventOut,
     ImplantOut,
@@ -1694,9 +1696,11 @@ async def update_target(project: str, host: str, body: TargetUpdate,
     return await _one(session, t.id)
 
 
-@router.delete("/{project}/{host}", status_code=204)
-async def delete_target(project: str, host: str,
+@router.delete("/{project}/{host}", response_model=DeletedOut)
+async def delete_target(project: str, host: str, request: Request,
+                        reason: str | None = Query(None, max_length=1000),
                         _: Project = Depends(require_project("user")),
+                        user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
     """Remove the target from THIS project.
 
@@ -1704,17 +1708,25 @@ async def delete_target(project: str, host: str,
     one -- the link goes, or if this project held it, a remaining
     member takes it over -- because deleting the row would destroy
     another engagement's services and findings from a screen that does
-    not show them. Only a target in this project alone is deleted, and
-    that cascades to everything recorded against it.
+    not show them. Only a target in this project alone is deleted, with
+    everything recorded against it: into the project's trash, or for good
+    where the project keeps none (`app/trash.py`).
     """
     t = await _find(session, project, host)
     h = t.host
     pr = await resolve_project(session, project)
     outcome = await leave(session, t, pr.id)
-    if outcome == "sole":
-        await session.delete(t)      # cascades to services/vulns/pocs
+    if outcome != "sole":
+        await session.commit()
+        await broker.publish("targets", action="delete", host=h, project=project)
+        return DeletedOut(kept_elsewhere=True)
+    done = (await trash.delete(session, "target", {t.id: pr.id}, user=user,
+                               via=trash.channel(request), reason=reason))[pr.id]
     await session.commit()
+    trash.worker.wake()
     await broker.publish("targets", action="delete", host=h, project=project)
+    await broker.publish("trash", action="put", project=pr.code)
+    return done.out()
 
 
 # ------------------------------------------------------------------ sharing

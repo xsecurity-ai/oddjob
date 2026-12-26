@@ -16,6 +16,7 @@ import IconButton from '@mui/material/IconButton'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api, type SecretValidationDetail } from '../lib/api'
+import { fate, sayTrashed, useRetention } from '../lib/trash'
 import { SECRET_VALIDATION_COLOR, SECRET_VALIDATION_LABEL } from '../lib/secretValidation'
 import { SEVERITY_COLOR, severityKey } from '../lib/severity'
 import { TRIAGE, triageKey } from '../lib/triage'
@@ -323,9 +324,10 @@ export function VulnModal({ id, onClose, onHost }: {
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const del = useMutation({
     mutationFn: () => api.deleteVuln(id as number),
-    onSuccess: () => {
+    onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ['vulns'] })
       void qc.invalidateQueries({ queryKey: ['vuln', id] })
+      sayTrashed('Finding', data?.project_code ?? null, r.trash_ids)
       onClose()
     },
   })
@@ -339,6 +341,8 @@ export function VulnModal({ id, onClose, onHost }: {
     queryFn: () => api.vuln(id as number),
     enabled: id != null,
   })
+
+  const retention = useRetention(data?.project_code, confirmingDelete)
 
   //: Writing a proof: a model composes a nuclei template for this
   //: finding and a Ghost runs it. Refused with a 409 naming the
@@ -757,12 +761,12 @@ export function VulnModal({ id, onClose, onHost }: {
           <Typography sx={{ fontSize: 13, color: neon.text, mb: 1 }}>
             This finding is marked{' '}
             {data?.triage === 'false_positive' ? 'False positive' : 'Verified benign'}
-            . Removing it deletes the row from the database — it will no longer
-            appear in tables, exports or reports.
+            . It will no longer appear in tables, exports or reports.{' '}
+            {fate(retention.data)}
           </Typography>
           <Typography sx={{ fontSize: 12, color: neon.muted }}>
             The proof of concept, if one exists, is kept and unlinked rather
-            than destroyed. This cannot be undone.
+            than destroyed.
           </Typography>
         </DialogContent>
         <DialogActions sx={{ px: 2.5, pb: 2 }}>

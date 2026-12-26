@@ -69,6 +69,7 @@ flowchart LR
 | The AI | `agent/`: `tools.py`, `providers.py`, `missions.py`, `sessions.py` |
 | Slack | `slack.py`, `slackchat.py`, `slackcmd.py` |
 | Secrets | `redact.py`, `secretcrypto.py`, `credseal.py`, `cloudcrypto.py` |
+| Deleting and restoring | `trash.py` |
 | Telling the UI | `events.py` |
 
 Most modules open with a docstring that explains why they exist. Read it first.
@@ -115,6 +116,9 @@ Things that surprise people:
 - **Triage** is `needs_investigating` (the only value a scanner can set),
   `true_positive`, `false_positive` or `verified_benign`. The last two leave every
   count, but the row stays.
+- **Deleting** a target, finding or report moves its rows to `TrashItem` and
+  `TrashRow` for a while ([Trash](docs/trash.md)). Delete one with `trash.delete`,
+  never `session.delete`.
 - **`alive`** is true, false or null for "not checked".
 - **`Agent`** rows are Ghosts, and `ApiKey` is what an MCP client uses.
 

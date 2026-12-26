@@ -30,6 +30,7 @@ import MenuIcon from '@mui/icons-material/Menu'
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import TimelineIcon from '@mui/icons-material/Timeline'
+import TrashIcon from '@mui/icons-material/DeleteOutlined'
 import CoverageIcon from '@mui/icons-material/FactCheckOutlined'
 import ChatIcon from '@mui/icons-material/ChatOutlined'
 import LineageIcon from '@mui/icons-material/AccountTreeOutlined'
@@ -44,6 +45,7 @@ import { firstTargetPage } from './lib/targetTable'
 import { isAlias, lastProject, onNavigate, parse, push, rememberProject, replace,
          settleNext, switchProject, switchView, type Route, type View } from './lib/route'
 const C2View = lazy(() => import('./views/C2View').then((m) => ({ default: m.C2View })))
+const TrashView = lazy(() => import('./views/TrashView').then((m) => ({ default: m.TrashView })))
 const TimelineView = lazy(() => import('./views/TimelineView').then((m) => ({ default: m.TimelineView })))
 import { GateView } from './views/GateView'
 const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })))
@@ -75,6 +77,7 @@ import { StandingOrdersButton } from './components/StandingOrders'
 import { useHostModal } from './components/HostModal'
 import { ViewBoundary } from './components/ViewBoundary'
 import { SlackHandlePrompt } from './components/SlackHandlePrompt'
+import { TrashNotice } from './components/TrashNotice'
 const AgentView = lazy(() => import('./components/AgentPanel').then((m) => ({ default: m.AgentView })))
 const UsersView = lazy(() => import('./views/UsersView').then((m) => ({ default: m.UsersView })))
 import { neon, glow, blink } from './theme'
@@ -426,6 +429,7 @@ export default function App() {
     { key: 'reports', label: 'Reports', icon: <DescriptionIcon fontSize="small" /> },
     // The whole engagement in order. Each row opens what it is about.
     { key: 'timeline', label: 'Timeline', icon: <TimelineIcon fontSize="small" /> },
+    { key: 'trash', label: 'Trash', icon: <TrashIcon fontSize="small" /> },
     // No sidebar entry for Project Config: it is reached from the edit
     // button on its own row in Projects, which is where you already are
     // when you want it. The route still resolves, so existing links and
@@ -489,6 +493,7 @@ export default function App() {
     // would read as a second agent.
     agent: null,           // rendered below, kept mounted
     c2: <C2View project={project === ALL ? null : project} />,
+    trash: <TrashView key={scope ?? 'all'} project={project === ALL ? null : project} />,
     timeline: <TimelineView key={scope ?? 'all'} project={project === ALL ? null : project} />,
     settings: <ProjectConfigView project={project === ALL ? null : project} />,
     config: <SiteConfigView />,
@@ -821,6 +826,7 @@ export default function App() {
       </Box>
 
       <SlackHandlePrompt project={scope} />
+      <TrashNotice />
     </Box>
   );
 }
