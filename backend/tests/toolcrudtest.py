@@ -809,6 +809,7 @@ for method, path, body, query in (
         ("PATCH", "/api/projects/TOOLA", {"agentic_auto_approve": True}, None),
         ("POST", "/api/approval-rules", {"name": "x", "pattern_type": "string", "pattern": "x"},
          {"project": "TOOLA"}),
+        ("PATCH", "/api/approval-rules/1", {"enabled": False}, {}),
         ("DELETE", "/api/approval-rules/1", None, {"project": "TOOLA"})):
     status = LOOP.run_until_complete(as_tool(method, path, body, query))
     check(f"{method} {path.replace(str(pending), 'N')} from a tool", status == 403, status)

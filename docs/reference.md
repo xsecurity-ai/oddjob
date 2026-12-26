@@ -381,7 +381,7 @@ No model has a tool for these routes:
 
 | Why | Routes |
 |---|---|
-| Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
+| Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `PATCH /api/approval-rules/{rule_id}`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
 | How the MCP server runs tools | `POST /api/tools/run`, `POST /api/tools/gate` |
 | A person's own sign-in and profile | `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `PATCH /api/auth/me`, `POST /api/auth/magic-link`, `POST /api/projects/{project}/slack/me`, `POST /api/projects/{project}/slack/me/adopt`, `POST /api/projects/{project}/slack/me/decline` |
 | Answers with a new secret | `POST /api/auth/keys`, `POST /api/ghosts/{agent_id}/reenroll`, `PUT /api/projects/{project}/decepticon` |

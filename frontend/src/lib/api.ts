@@ -1362,6 +1362,24 @@ export interface WaitingApproval extends ApprovalRow {
   can_decide: boolean
 }
 
+export interface NewApprovalRule {
+  name: string
+  pattern_type: 'string' | 'regex' | 'argv_prefix'
+  pattern: string
+  effect: 'require' | 'deny'
+}
+
+export interface ApprovalRule extends NewApprovalRule {
+  id: number
+  /** Null for a rule on every project. */
+  project_code: string | null
+  enabled: boolean
+  /** Why it cannot be evaluated. On, it makes every call wait. */
+  problem: string | null
+  can_edit: boolean
+  created_by: string | null
+}
+
 export interface AgenticSession {
   id: number
   project_code: string
@@ -3744,6 +3762,19 @@ export const api = {
   decideApprovals: (ids: number[], decision: 'approve' | 'deny') =>
     req<{ decided: number; results: { id: number; ok: boolean; error: string | null }[] }>(
       '/api/approvals/bulk', { method: 'POST', body: JSON.stringify({ ids, decision }) }),
+  /** A project's rules and the site-wide ones; without a project, every
+   *  project's you can see. */
+  approvalRules: (project: string | null) =>
+    req<ApprovalRule[]>('/api/approval-rules' + qs({ project: project ?? undefined })),
+  /** Without a project the rule is site-wide, which takes a site admin. */
+  createApprovalRule: (rule: NewApprovalRule, project: string | null) =>
+    req<ApprovalRule>('/api/approval-rules' + qs({ project: project ?? undefined }), {
+      method: 'POST', body: JSON.stringify({ ...rule, scope: project ? 'project' : 'site' }) }),
+  switchApprovalRule: (id: number, enabled: boolean) =>
+    req<ApprovalRule>(`/api/approval-rules/${id}`, {
+      method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  deleteApprovalRule: (id: number) =>
+    req<{ ok: boolean }>(`/api/approval-rules/${id}`, { method: 'DELETE' }),
   agenticSessions: (project?: string | null) =>
     req<AgenticSession[]>('/api/agentic-sessions' + qs({ project: project ?? undefined })),
   /** Without a project, the session's own is used: a link from the

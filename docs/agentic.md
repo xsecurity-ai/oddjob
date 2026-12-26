@@ -26,8 +26,8 @@ instead, see [MCP](mcp.md).
 | A plan across the top hosts | [Skills and campaigns](#skills-and-campaigns) | you ask |
 
 Everything is under **AI** in the sidebar: Tasks, Sessions, Waiting Approvals,
-Investigator (how each finding came about), Coverage (what has not been looked
-at), Chat, Skills and Tools.
+Approval Rules, Lineage (how each finding came about), Coverage (what has not been
+looked at), Chat, Skills and Tools.
 
 ## Choose a model provider
 
@@ -75,10 +75,18 @@ These always hold:
 
 A rule holds matching actions until a person decides. Rules match a string, a
 regular expression or the start of an argument list, for a project or the whole
-site. `require` asks for approval; `deny` refuses. Manage them with
-`/api/approval-rules` (project admins), and decide under **AI → Waiting
+site. `require` asks for approval; `deny` refuses. Manage them under **AI →
+Approval Rules**: project admins for their project, site admins for the whole site.
+Only a person signed in can change them. Decide under **AI → Waiting
 Approvals**. Turbo mode approves the `require` rules for one conversation, never
 the `deny` ones.
+
+Regular expressions use [RE2](https://github.com/google/re2/wiki/Syntax), which has
+no lookaround or backreferences. A pattern may be 1,000 characters long, and
+one that is too complex is refused. When a rule cannot be checked, because it was
+saved with a pattern RE2 does not take or the call is over 100,000 characters, the
+call waits for a person and no auto-approval covers it. **AI → Approval Rules**
+says what is wrong with a rule. Turn it off, or delete it and write it again.
 
 ### Require Approval
 

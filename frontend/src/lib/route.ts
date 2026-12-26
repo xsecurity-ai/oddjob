@@ -182,6 +182,8 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              'aitasks',
                              // Agentic testing sessions.
                              'sessions',
+                             // The rules that hold or refuse the agent's calls.
+                             'approval-rules',
                              'credentials', 'reports', 'ghosts',
                              'ghost-debug', 'import', 'settings',
                              // Shell sessions a Ghost caught. Scoped,

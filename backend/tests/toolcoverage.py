@@ -119,8 +119,8 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
     "Releases a model's own calls, or decides which wait": (
         "POST /api/approvals/{approval_id}/decide", "POST /api/approvals/bulk",
         "POST /api/approvals/turbo", "POST /api/approval-rules",
-        "DELETE /api/approval-rules/{rule_id}", "PATCH /api/tools/{name}",
-        "PATCH /api/auth/keys/{key_id}"),
+        "PATCH /api/approval-rules/{rule_id}", "DELETE /api/approval-rules/{rule_id}",
+        "PATCH /api/tools/{name}", "PATCH /api/auth/keys/{key_id}"),
     "How the MCP server runs tools": ("POST /api/tools/run", "POST /api/tools/gate"),
     "A person's own sign-in and profile": (
         "POST /api/auth/setup", "POST /api/auth/login", "POST /api/auth/logout",
