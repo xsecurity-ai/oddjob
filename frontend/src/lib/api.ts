@@ -1640,9 +1640,9 @@ export interface GhostTaskRow {
   id: number
   kind: string
   subject: string
-  /** awaiting | in progress | cancelling | complete | failed |
-   *  cancelled. What an operator reading a table means by the stored
-   *  queued/claimed/running/done/failed/cancelled. `cancelling` is a
+  /** awaiting | in progress | cancelling | complete | not tested |
+   *  failed | cancelled. What an operator reading a table means by the
+   *  stored queued/claimed/running/done/not_tested/failed/cancelled. `cancelling` is a
    *  running task an operator has asked to stop, until its ghost
    *  reports it stopped. */
   state: string
@@ -2835,7 +2835,11 @@ export const api = {
           /** Offered tasks that have been run before. Only non-zero
            *  with `kitchenSink`, which is the only way one is
            *  offered at all. */
-          repeats: number }>(
+          repeats: number
+          /** Run, but the site answers a missing page as it does a real
+           *  one: neither owed nor covered. */
+          not_tested?: { kind: string; subject: string; reason: string
+                         partly: boolean; task_id: number }[] }>(
       '/api/targets/web-pending'
       + qs({ project, mode,
              kitchen_sink: kitchenSink ? 'true' : undefined })),

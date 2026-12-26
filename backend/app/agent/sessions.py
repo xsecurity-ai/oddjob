@@ -63,6 +63,7 @@ from ..models import (
 )
 from ..scopegate import index_for
 from ..security import effective_role
+from ..tasking import NOT_TESTED
 from ..webtargets import web_service_clause
 from . import gate, missionctx, turnbudget
 
@@ -225,7 +226,7 @@ class _Seen:
         if status in _IN_FLIGHT or importing:
             self.busy = True
             return
-        if status not in ("done", "failed"):
+        if status not in ("done", "failed", NOT_TESTED):
             return                       # cancelled: neither run nor pending
         if kind in PORT_KINDS:
             self.gen = max(self.gen, task_id)

@@ -5876,7 +5876,7 @@ class AgentTask(Base, TimestampMixin):
     reads it, so a scan run remotely lands exactly as one run locally.
 
     Status is a deliberate ladder: queued -> claimed -> running ->
-    done|failed|cancelled. `claimed` exists so two agents polling the
+    done|not_tested|failed|cancelled. `claimed` exists so two agents polling the
     same queue cannot both take the same task.
     """
     __tablename__ = "agent_tasks"

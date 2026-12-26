@@ -1524,13 +1524,22 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         rows = (await session.execute(
             stmt.order_by(Target.host, PortScanCoverage.port_lo, PortScanCoverage.id)
             .limit(n).offset(max(0, int(offset))))).all()
-        return _rows([{
+        out = _rows([{
             "host": h, "technique": c.technique, "protocol": c.protocol,
             "ports": (f"{c.port_lo}-{c.port_hi}" if c.port_hi != c.port_lo
                       else str(c.port_lo)),
             "scanned_at": c.scanned_at.isoformat() if c.scanned_at else None,
             "source": c.source,
         } for c, h in rows], MAX_ROWS, total, offset)
+        if project is not None:
+            # The other way a scan can have run and covered nothing.
+            from ..tasking import not_tested
+            stumped = [r for r in await not_tested(session, project.id)
+                       if not host.strip()
+                       or as_host(r["subject"]) == host.strip().lower()]
+            out["web_not_tested"] = stumped[:MAX_ROWS]
+            out["web_not_tested_total"] = len(stumped)
+        return out
 
     # ------------------------------------------------- parity with MCP
     #
@@ -2422,7 +2431,10 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "Which port-scan techniques have run against which ports. "
              "syn < connect < version: a host swept with -sS has NOT been "
              "version-detected. Use for 'what have we actually scanned' "
-             "and before claiming a host is finished.",
+             "and before claiming a host is finished. `web_not_tested` "
+             "lists URLs where content or virtual-host discovery ran and "
+             "could not tell a real page from a missing one, and why: not "
+             "tested, not empty.",
              _obj({"host": {"type": "string"}, "limit": {"type": "integer"},
                    "offset": _OFFSET}),
              scan_coverage,
@@ -4431,7 +4443,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              cancel_ghost_tasks, writes=True,
              title="Cancel several Ghost tasks",
              summary="Stops many Ghost tasks, chosen by ID, type or Ghost."),
-        Tool("retry_ghost_task", "Put a failed task back in the queue. For browser tasks, "
+        Tool("retry_ghost_task", "Put a failed task, or one marked "
+             "`not tested`, back in the queue. For browser tasks, "
              "use Renew from Credentials or record again.",
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              retry_ghost_task, writes=True,
@@ -4475,6 +4488,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "Put many failed tasks back in the queue: name them in `ids`, "
              "or filter by `kind`, `agent_id`, `error_contains` (e.g. 'the "
              "agent stopped'), or `all_failed`. At least one is required. "
+             "A `not tested` task restarts only when named in `ids`. "
              "Browser tasks are skipped; use Renew from Credentials or record again.",
              _obj({"ids": {"type": "array", "items": {"type": "integer"}},
                    "kind": {"type": "string"},

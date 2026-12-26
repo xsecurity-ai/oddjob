@@ -95,7 +95,8 @@ Secrets are write-only: an empty box means "unchanged".
 
 Standing orders queue work by themselves when a target appears. All are off by
 default. Each runs once per subject and passes the same scope check as a manual
-task.
+task. A site that [could not be tested](ghost-tools.md#gobuster-and-virtual-hosts)
+may be tried again after 7 days.
 
 | Field | Does |
 |---|---|

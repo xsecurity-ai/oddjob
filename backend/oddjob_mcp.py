@@ -2498,6 +2498,10 @@ async def scan_coverage(project: str | None = None,
     syn < connect < version: a host swept with -sS has NOT been
     version-detected, so "scanned" is not a flag. Use before claiming a
     host is finished.
+
+    `web_not_tested` lists URLs where content or virtual-host discovery ran
+    and could not tell a real page from a missing one, and why. Those are not
+    tested, not empty.
     """
     return await _req("GET", "/api/targets/unscanned",
                       params={"project": project, "technique": technique})
@@ -3377,7 +3381,8 @@ async def list_ghost_tasks(project: str, limit: int = 100, offset: int = 0,
     timezone, e.g. 2026-01-02T00:00:00Z, applied to `time_field`: created
     (default), started or finished; a task that never started or finished is
     outside a window on that time. `state` is awaiting | in progress |
-    cancelling | complete | failed | cancelled; `status` is the stored word;
+    cancelling | complete | not tested | failed | cancelled; `status` is the
+    stored word;
     `kind` is a task kind; `agent_id` is one ghost. `order` is desc or asc.
 
     Includes pooled tasks no ghost ever took. `notes` carries why a task
@@ -3910,7 +3915,8 @@ async def unpin_ghost_task(project: str, task_id: int) -> Any:
 async def retry_ghost_task(project: str, task_id: int) -> Any:
     """Put a FAILED Ghost task back in the queue.
 
-    Only a failed task can be restarted; anything else answers 409. Browser
+    Only a failed task, or one marked `not tested`, can be restarted; anything
+    else answers 409. Browser
     tasks also answer 409: use Renew from Credentials or record again. The
     task returns to the POOL even if it was addressed to one ghost, so
     routing picks again — which is usually what you want when the ghost
@@ -3932,7 +3938,8 @@ async def retry_ghost_tasks(project: str, ids: list[int] | None = None,
     each last failed on), `error_contains` (case-insensitive, e.g. "the
     agent stopped" for everything lost to agent crashes), or `all_failed`
     for every failure on the engagement. Filters combine. At least one is
-    required. Only failed tasks move; a named task in any other state is
+    required. Only failed tasks move, plus a `not tested` one named in `ids`
+    (it would answer the same unless the site changed); any other state is
     listed under `skipped` with why. Browser tasks are skipped; use Renew
     from Credentials or record again. Each restarted task returns to the pool with its
     attempt and interruption counters reset. At most `limit` (<= 5000)
