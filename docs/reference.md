@@ -164,7 +164,7 @@ The full list of routes, with their fields, is at `/docs` on your own install.
 | Overview | `GET /api/overview`, `GET /api/overview/usage?bucket=day\|hour\|minute` |
 | CVSS | `cvss_vector` on `/api/vulns`, `GET /api/vulns/cvss/score?vector=` |
 | Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |
-| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale`, `memory-limit` |
+| Cloud Ghosts | `/api/ghosts/cloud`: `GET providers`, `effective`, `regions`; `POST provision`, `{id}/cycle`, `{id}/terminate`; `PUT autoscale` (one cloud), `memory-limit`; `GET`/`PUT`/`DELETE autoscale-policy` (all clouds). Site default: `/api/site/cloud/autoscale-policy` |
 | Tools | `GET /api/tools` |
 
 ## Paging the task list and other lists
@@ -187,6 +187,68 @@ rows. `limit` is at most 5,000 a page.
 `GET /api/ghosts/tasks/summary` (tool `ghost_task_summary`) takes the same
 filters and returns `total`, `by_state`, `by_status` and `by_kind`, counted in
 SQL. Use it for report figures instead of paging.
+
+### Reading many tasks
+
+`POST /api/ghosts/tasks/detail?project=` (tool `get_ghost_tasks`) returns
+everything one task's detail says, for up to 1,000 tasks a request. Do not
+request tasks one at a time.
+
+```bash
+curl -s "$ODDJOB_URL/api/ghosts/tasks/detail?project=ACME" \
+  -H "Authorization: Bearer $ODDJOB_API_KEY" -H "Content-Type: application/json" \
+  -d '{"state": "failed", "time_field": "finished",
+       "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z", "limit": 1000}'
+```
+
+| In the body | |
+|---|---|
+| `ids` | up to 5,000 task ids. Instead of the filters, not with them |
+| `since`, `until`, `time_field`, `state`, `status`, `kind`, `agent_id`, `order` | as for the task list |
+| `limit`, `cursor` | rows a page, 500 by default and at most 1,000; `next_cursor` from the last page |
+| `fields` | only these columns. `id`, `kind`, `state`, `attempts`, `finished_at`, `updated_at` and `sensitive` always come |
+| `include_output`, `output_bytes` | the start of each task's raw output, 16 KB by default and at most 1 MB. Without it, `output_size` says how much there is |
+| `max_bytes` | the page ends early rather than pass this: 4 MB by default, at most 8 MB |
+
+The answer is `{items, missing, errors, has_more, next_cursor, truncated}`.
+
+- `missing` has every id that is no task on this project. A task on another
+  project is there too, and nothing says it exists.
+- `errors` has rows that could not be read, each with its `id`.
+- `truncated` means the page ended at `max_bytes`. Nothing is dropped: the next
+  page continues. `output_truncated` on a row means its output was cut.
+- A task back in the pool has `detail_available: false`, a `note` that says why,
+  and no results. What its last run left behind is not this run's.
+
+**To see that a task was retried**, compare `updated_at` with the value you had.
+`attempts` alone is not enough: restarting a task by hand sets it back to 0.
+For a stable window, fix `until` and use `time_field: finished`; a task that
+finishes while you page is then outside it.
+
+`GET /api/ghosts/tasks/failures` (tool `ghost_failure_summary`) counts failed
+tasks by kind and reason, with example ids. Hosts, addresses, numbers and Ghost
+names are taken out of a failure first. It takes the same window, `kind` and
+`agent_id`. A task that may have been sent with credentials is counted, but its
+reason is withheld from read-only users and models.
+
+[`scripts/collect_tasks.py`](../scripts/collect_tasks.py) saves a window to a
+file. It continues where it stopped, backs off when asked to, and lists tasks
+that changed after they were read.
+
+#### How fast you can go
+
+Send one request after another, with no pause, and 500 to 1,000 tasks a page.
+Two at once is the most one user may have. On a laptop with 100,000 tasks in
+the database, 14,000 failed tasks took about a second and all 100,000 about
+12 seconds.
+
+| Limit | Where | Past it |
+|---|---|---|
+| 2 bulk reads at once for a user, 4 in all | the bulk routes only | `429` with `Retry-After: 1` |
+| 30 requests a second for an address, bursts of 60 | the supplied nginx config, on general paths and `/mcp` | `429` without `Retry-After` |
+| none | `/api/ghosts/…` in the supplied nginx config, so Ghosts are never slowed | |
+
+Oddjob itself limits nothing else. Your own proxy may.
 
 The log book routes and `GET /api/timeline` also take `since` and `until`. The
 MCP tools for targets, findings, PoCs, ports, services, web addresses and URLs,
@@ -262,6 +324,80 @@ fails when it starts something the registry does not name.
 Set any of these to `0` to stop that loop in one process:
 `ODDJOB_FLEET_SWEEP`, `ODDJOB_GEOIP_REFRESH`, `ODDJOB_AI_CHECK`.
 
+## What a model can change
+
+The built-in agent and MCP clients have the same tools for records. A name
+marked \* waits for a person by default: see
+[Require Approval](agentic.md#require-approval). `backend/tests/toolcoverage.py`
+holds this table and fails the suite for a route that changes something and is
+in neither half of it.
+
+<!-- tool coverage: begin (tests/toolcoverage.py) -->
+
+| | List | Read | Create | Change | Delete |
+|---|---|---|---|---|---|
+| Projects | `list_projects` | `get_project`, `project_overview` | `create_project` | `edit_project`, `set_engagement_rules`\*, `clear_engagement_dates`\*, `set_standing_orders`\*, `set_ghost_startup_script`\*, `set_target_color_legend` | `delete_project`\* |
+| Project LLM and Slack | `list_project_llm_profiles` | `get_project_llm`, `get_project_slack` |  | `edit_project_llm`\*, `set_project_llm_profiles`\*, `clear_project_llm_token`\*, `edit_project_slack`\*, `clear_project_slack_token`\* |  |
+| Project access | `list_project_access` |  | `grant_project_access`\* | `grant_project_access`\* | `revoke_project_access`\* |
+| Users | `list_users` |  | `invite_user`\* | `edit_user`\*, `resend_invite`\* | `delete_users`\* |
+| Groups | `list_groups` |  | `create_group`\* | `add_group_member`\*, `remove_group_member`\* | `delete_groups`\* |
+| API keys (your own) | `list_api_keys` |  |  |  | `revoke_api_keys`\* |
+| Site settings |  | `get_site_settings` |  | `edit_site_settings`\*, `test_site_settings`\* | `reset_site_settings`\* |
+| Cloud accounts |  | `get_cloud_account`, `get_site_cloud_account` | `set_cloud_account`\*, `set_site_cloud_account`\* | `set_cloud_account`\*, `set_site_cloud_account`\*, `test_cloud_account`, `test_site_cloud_account` | `delete_cloud_account`\*, `delete_site_cloud_account`\* |
+| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\* | `delete_scope_entries`\* |
+| Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
+| Services | `list_services` |  | `add_service` | `edit_service` | `delete_services`\* |
+| Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`, `set_finding_severity`, `reset_finding_severity`, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
+| PoCs | `list_pocs` | `get_poc` | `create_poc`, `request_poc` | `edit_poc`, `run_poc` | `delete_pocs`\* |
+| Timeline | `host_timeline`, `project_timeline` |  | `add_note` | `edit_timeline_entry` | `delete_timeline_entries`\* |
+| Log book | `list_logbook` |  | `add_logbook_entry` | `edit_logbook_entry` | `delete_logbook_entries`\* |
+| Working memory | `read_facts` |  | `record_fact` | `edit_fact` | `delete_facts`\* |
+| Web pages | `list_web_addresses` | `get_web_packet` | `add_web_page` | `edit_web_page`, `mark_login_page` | `delete_web_pages`\* |
+| Takeovers | `list_takeovers` |  |  | `edit_takeover` |  |
+| WAF observations | `get_waf_observations` |  | `add_waf_observation` | `edit_waf_observation` | `delete_waf_observation`\* |
+| Credentials | `list_credentials` |  | `add_credential` | `edit_credential`\*, `set_target_credentials`\* | `delete_credentials`\* |
+| Test accounts | `list_test_accounts` |  |  | `retire_test_account`\* | `delete_test_accounts`\* |
+| Known Software | `list_known_software` | `get_software_intel` | `register_software` | `update_software_intel` | `delete_software`\* |
+| Target intel | `intel_ls` | `intel_read` | `intel_change` | `intel_change` | `delete_intel_files`\* |
+| Tags | `list_tags` | `tagged_items` | `tag_items` |  | `untag_items` |
+| Reports | `reports_list` | `report_read` | `report_create`, `report_push`, `report_bulk_create` | `report_save`, `archive_report`, `unarchive_report`, `restore_report_revision` | `delete_reports`\* |
+| Report files |  |  | `report_attach` |  | `delete_report_file`\* |
+| Report types | `pack_index` | `pack_read` | `pack_create` | `pack_edit` | `pack_delete`\* |
+| Contacts | `list_contacts` |  | `add_contact` | `edit_contact` | `delete_contacts`\* |
+| Categories | `list_categories` |  | `create_category` | `edit_category`, `set_project_categories` | `delete_categories`\* |
+| Engagement templates | `list_engagement_templates` |  | `create_engagement_template` | `edit_engagement_template` | `delete_engagement_templates`\* |
+| Skills | `list_skills` | `get_skill` | `create_skill`\* | `edit_skill`\*, `set_skill_visibility`\* | `delete_skill`\* |
+| Ghosts | `list_ghost` |  | `enroll_ghost`\*, `deploy_cloud_ghosts`\* | `edit_ghost`, `pause_ghost`, `resume_ghost`, `cycle_ghost_ip`, `kill_ghost`\*, `terminate_cloud_ghost`\* | `delete_ghosts`\* |
+| Held imports |  |  |  | `resume_import` | `discard_held_import`\* |
+| Browser sessions | `list_browser_sessions` |  |  |  | `close_browser_sessions`\* |
+| Listeners and shells | `list_listeners`, `list_shell_sessions` |  |  | `edit_listener`, `label_shell_session`, `close_shell_session` | `delete_listeners`\* |
+| Missions, agentic sessions | `list_missions`, `list_agentic_sessions` | `get_mission`, `get_agentic_session` | `start_agentic_session` (MCP) | `stop_mission`, `stop_agentic_session` |  |
+
+No model has a tool for these routes:
+
+| Why | Routes |
+|---|---|
+| Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
+| How the MCP server runs tools | `POST /api/tools/run`, `POST /api/tools/gate` |
+| A person's own sign-in and profile | `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `PATCH /api/auth/me`, `POST /api/auth/magic-link`, `POST /api/projects/{project}/slack/me`, `POST /api/projects/{project}/slack/me/adopt`, `POST /api/projects/{project}/slack/me/decline` |
+| Answers with a new secret | `POST /api/auth/keys`, `POST /api/ghosts/{agent_id}/reenroll`, `PUT /api/projects/{project}/decepticon` |
+| A person's sign-off on text or a result a model may have written | `POST /api/pocs/{poc_id}/approve`, `POST /api/pocs/{poc_id}/confirm`, `POST /api/validation/findings/{vuln_id}/publish`, `POST /api/reports/{report_id}/review`, `POST /api/credentials/accounts/recordings/{recording_id}/review` |
+| Sends the client's data out of Oddjob, or renders a file for a person | `POST /api/reports/{report_id}/share`, `POST /api/reports/{report_id}/download`, `POST /api/exports/pdf`, `POST /api/exports/email` |
+| Shows one engagement's data to another | `POST /api/targets/{project}/{host}/share`, `POST /api/targets/{project}/{host}/unshare` |
+| Typing into a live shell or browser, which a person does | `POST /api/c2/sessions/{sid}/input`, `POST /api/c2/sessions/{sid}/resize`, `POST /api/c2/sessions/{sid}/target`, `POST /api/c2/ghosts/{agent_id}/shell`, `POST /api/c2/targets/{target_id}/shell`, `POST /api/c2/listeners`, `POST /api/browser-sessions`, `POST /api/credentials/accounts/record`, `POST /api/credentials/accounts/session/redeem`, `POST /api/ghosts/tasks/{task_id}/browser-session` |
+| The model's own conversation or run | `POST /api/agent/chat`, `POST /api/agent/session/new`, `POST /api/agent/session/{thread}/rename`, `POST /api/agent/session/{thread}/close`, `POST /api/agent/target-session`, `POST /api/agent/missions`, `POST /api/planner/plan`, `POST /api/planner/step` |
+| Called by a Ghost with its own credential | `POST /api/ghosts/enroll`, `POST /api/ghosts/register`, `POST /api/ghosts/retired`, `POST /api/ghosts/heartbeat`, `POST /api/ghosts/debug-lines`, `POST /api/ghosts/tasks/{task_id}/start`, `POST /api/ghosts/assets/held`, `POST /api/ghosts/callback/probe`, `POST /api/ghosts/tasks/{task_id}/result` |
+| Called by Slack or Decepticon with their own credential | `POST /api/slack/events`, `POST /api/slack/commands`, `POST /api/slack/interactive`, `POST /api/decepticon/ingest` |
+| Turns certificate checks off for an account: a person's call | `PATCH /api/credentials/accounts/{account_id}/tls` |
+| Takes a whole table at once; the tools take lists of ids | `POST /api/bulk/delete`, `POST /api/bulk/patch`, `POST /api/projects/{project}/scope/apply`, `POST /api/projects/{project}/scope/conflicts/resolve` |
+| Picks one of several answers a person was asked about | `POST /api/enumerate/resolve` |
+| Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
+| Layout or versioning choices of the person writing the report | `POST /api/reports/{report_id}/move`, `POST /api/reports/{report_id}/upgrade`, `POST /api/reports/packs/{pack_id}/archive` |
+| Limits on proxied traffic for the whole site, set by its operator | `PUT /api/ghosts/traffic/policy` |
+| Which clouds may spend money by default, and going back to that default | `PUT /api/site/cloud/autoscale-policy`, `DELETE /api/site/cloud/autoscale-policy`, `DELETE /api/ghosts/cloud/autoscale-policy` |
+
+<!-- tool coverage: end -->
+
 ## Known limits
 
 - The Targets, Vulns, Web and Timeline tables page on the server. The others load
@@ -286,12 +422,20 @@ scripts: what runs without approval* (`agent.poc_approval`):
 - **Read-only runs automatically, anything else needs approval** (default,
   `read_only`). The server reads the script before queueing it
   (`app/pocsafety.py`) and runs it unattended only when everything it does is
-  recognised as reading: `GET`/`HEAD`/`OPTIONS`, TLS handshakes, banner reads.
-  Any `POST` (whatever the body), other methods, request bodies, raw sockets
-  with an unclear payload, anything that writes to a share, database or queue,
+  recognised as reading: `GET`/`HEAD`/`OPTIONS` and TLS handshakes. A script
+  that opens a raw socket or writes its own bytes is never read-only, even to
+  read a banner. Those, any `POST` (whatever the body), other methods, request
+  bodies, anything that writes to a share, database or queue,
   `eval`, `subprocess`, values it cannot follow and code it cannot parse are
   held.
 - **Every script needs approval** (`all`).
+
+Require Approval bypasses (chat auto-approve, an API key that skips
+approvals, the project's auto-approve switches) do not release a held script.
+Changing this setting, answering a held script, changing the script while it
+waits, and publishing a held finding take a person signed in: no API key and no
+tool can. What a held finding's proof printed is shown to `user` and above, and
+to no model.
 
 There is no "everything automatically". Scripts that carry a credential, and
 scripts written over the API or MCP, always need a person.

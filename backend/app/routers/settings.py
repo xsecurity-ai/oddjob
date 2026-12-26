@@ -9,7 +9,7 @@ the only legitimate operation is replacing it.
 from __future__ import annotations
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,8 +21,8 @@ from ..dsn import mask as dsn_mask
 from ..events import broker
 from ..models import Project, Setting, User
 from ..provider_tests import ENABLE_KEY, GATE_KEYS, issue_token, run_test, token_matches
-from ..security import get_current_user, require_site_admin
-from ..settings_spec import BY_KEY, GROUPS, SECRET_KEYS, SPEC
+from ..security import get_current_user, require_person, require_site_admin
+from ..settings_spec import BY_KEY, GROUPS, PERSON_ONLY, SECRET_KEYS, SPEC
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -218,13 +218,17 @@ async def _forget_channels(session: AsyncSession, *, bot: bool, prefix: bool) ->
 
 
 @router.patch("", response_model=SettingsOut)
-async def write_settings(body: SettingsPatch, user: User = Depends(require_site_admin),
+async def write_settings(body: SettingsPatch, request: Request,
+                         user: User = Depends(require_site_admin),
                          session: AsyncSession = Depends(get_session)):
     unknown = set(body.values) - set(BY_KEY)
     if unknown:
         raise HTTPException(422, f"unknown setting(s): {sorted(unknown)}")
 
     stored = await load_all(session)
+    # Only a change counts: the form posts every field it shows.
+    if any(body.values[k] != stored.get(k) for k in PERSON_ONLY & set(body.values)):
+        await require_person(request, user)
     enforce_test_gate(stored, merge_draft(stored, body.values), body.test_tokens)
 
     # Read now: the loop below reuses `stored` for each value it writes.
@@ -303,12 +307,15 @@ async def write_settings(body: SettingsPatch, user: User = Depends(require_site_
 
 
 @router.delete("/{key}", status_code=204)
-async def clear_setting(key: str, user: User = Depends(require_site_admin),
+async def clear_setting(key: str, request: Request,
+                        user: User = Depends(require_site_admin),
                         session: AsyncSession = Depends(get_session)):
     """Explicitly clear a value — the only way to remove a stored secret,
     since an empty PATCH is treated as 'unchanged'."""
     if key not in BY_KEY:
         raise HTTPException(404, f"unknown setting {key!r}")
+    if key in PERSON_ONLY:
+        await require_person(request, user)
     row = await session.get(Setting, key)
     if row:
         await session.delete(row)
@@ -320,6 +327,7 @@ async def clear_setting(key: str, user: User = Depends(require_site_admin),
             flag = await session.get(Setting, enable)
             if flag is not None:
                 flag.value, flag.updated_by = "0", user.id
+    await audit.record(session, "ui", "settings.clear", user=user, detail=f"cleared: {key}")
     moved = await _forget_channels(session, bot=key == "slack.bot_token",
                                    prefix=key == "slack.channel_prefix")
     await session.commit()

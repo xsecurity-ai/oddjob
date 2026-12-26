@@ -1,9 +1,10 @@
 """Is a proof script clearly read-only? Fail closed.
 
 A script the server's model wrote runs with nobody reading it only if it can
-be seen to do nothing but read: GET, HEAD and OPTIONS requests, TLS
-handshakes and banner reads, against the target in its environment. Anything
-else -- and anything this cannot follow -- waits for a person.
+be seen to do nothing but read: GET, HEAD and OPTIONS requests and TLS
+handshakes, against the target in its environment. A script that opens a raw
+socket or writes its own bytes is never read-only, whatever the bytes say.
+That, anything else, and anything this cannot follow waits for a person.
 
 `why_not(language, script)` -> None, or a sentence saying what stopped it.
 
@@ -58,7 +59,7 @@ def _bad_header(text: str) -> None:
 # ================================================================== python
 _MODULES = {
     "sys", "os", "re", "json", "urllib", "urllib.request", "urllib.parse",
-    "urllib.error", "http", "http.client", "requests", "ssl", "socket",
+    "urllib.error", "http", "http.client", "requests", "ssl",
     "time", "base64", "hashlib", "html", "html.parser", "datetime",
     "collections", "itertools", "string", "math",
 }
@@ -68,15 +69,20 @@ _NAMES = {"eval", "exec", "compile", "__import__", "getattr", "setattr",
 #: Attributes that write to a service, or hand a way to.
 _ATTRS = {"post", "put", "patch", "delete", "send", "sendto", "sendfile",
           "sendmsg", "prepare_request", "PreparedRequest", "modules",
-          "system", "popen", "fileno", "makefile", "detach", "attrgetter"}
+          "system", "popen", "fileno", "makefile", "detach", "attrgetter",
+          # A socket, by any of the names a module or response hands one over.
+          "socket", "sock", "sendall", "create_connection", "wrap_socket",
+          "wrap_bio", "ssl_wrap_socket", "socketpair", "fromfd", "set_tunnel",
+          # Writes a file.
+          "urlretrieve", "keylog_filename"}
 _ONLY = {"os": {"environ", "getenv"},
          "sys": {"exit", "argv", "stderr", "stdout", "version_info"},
          "requests": {"get", "head", "options", "request", "Session",
                       "session", "exceptions", "RequestException", "codes",
-                      "packages", "Timeout", "ConnectionError"}}
+                      "Timeout", "ConnectionError"}}
 #: Calls that send a request, for the loop and count limits.
 _SENDS = {"get", "head", "options", "request", "urlopen", "putrequest",
-          "connect", "create_connection", "open", "sendall"}
+          "connect", "open"}
 
 
 def _dotted(node) -> str:
@@ -163,17 +169,19 @@ def _python(script: str) -> None:
 
 
 def _attribute(n: ast.Attribute, parents) -> None:
-    if n.attr.startswith("__"):
+    if n.attr.startswith("_"):
         raise _No(f"it reaches into {n.attr}")
     base = _dotted(n.value)
-    if base in _ONLY and n.attr not in _ONLY[base]:
+    # `urllib.request.os` is `os`, whichever module it was reached through.
+    last = base.split(".")[-1]
+    if last in _ONLY and n.attr not in _ONLY[last]:
         raise _No(f"it uses {base}.{n.attr}")
     if n.attr in _ATTRS:
         raise _No(f"it uses .{n.attr}, which writes or runs something")
     parent = parents.get(n)
     called = isinstance(parent, ast.Call) and parent.func is n
-    if n.attr in ("sendall", "write", "writelines") and not (
-            called and (base in ("sys.stdout", "sys.stderr") or n.attr == "sendall")):
+    if n.attr in ("write", "writelines") and not (
+            called and base in ("sys.stdout", "sys.stderr")):
         raise _No(f"it uses .{n.attr}, which writes something")
     # `urllib.request` is a module; anything else called `request` sends one.
     if (n.attr in ("request", "putrequest", "urlopen", "Request", "open")
@@ -216,13 +224,9 @@ def _call(n: ast.Call, parents) -> None:
                 raise _No("it sets a request method that is not clearly a read")
     if name in ("urlopen", "open") and len(n.args) > 1:
         raise _No("it sends a request body (which makes it a POST)")
-    if name == "sendall":
-        payload = _const(n.args[0]) if len(n.args) == 1 else None
-        if not (isinstance(payload, bytes)
-                and payload.split(b" ", 1)[0].decode("latin-1") in READ_METHODS
-                and payload.count(b"\r\n\r\n") == 1 and payload.endswith(b"\r\n\r\n")):
-            raise _No("it writes to a raw socket something that is not plainly "
-                      "one read request")
+    # http.client sends whatever this is given after the headers, as it is.
+    if name == "endheaders" and (n.args or n.keywords):
+        raise _No("it writes its own bytes after the headers")
 
 
 def _loops(node, parents, literals, functions) -> None:
@@ -295,8 +299,9 @@ _KEYWORDS = {"if", "then", "elif", "else", "fi", "do", "done", "!", "{", "}",
 _ENV_FORBIDDEN = re.compile(
     r"^(PATH|BASH_ENV|ENV|IFS|SHELLOPTS|BASHOPTS|LD_\w+|CURL_\w+|\w*_proxy|"
     r"\w*_PROXY|OPENSSL_\w+|POC_\w+)\+?=")
-_TARGET = re.compile(r"^(\$POC_URL|\$\{POC_URL[^}]*\}|\$POC_TARGET|"
-                     r"\$\{POC_TARGET[^}]*\}|https?://(\$POC_HOST|\$\{POC_HOST\}))"
+# `${POC_URL/http/gopher}` is another protocol, so only a trailing / may go.
+_TARGET = re.compile(r"^(\$POC_URL|\$\{POC_URL(%/)?\}|\$POC_TARGET|"
+                     r"\$\{POC_TARGET(%/)?\}|https?://(\$POC_HOST|\$\{POC_HOST\}))"
                      r"(?![A-Za-z0-9_.@-])")
 
 
@@ -583,6 +588,9 @@ def _command(cmd: list[_Word], redirs, piped_from: str | None) -> str:
     for _op, target in redirs:
         if target.startswith("/") and target != "/dev/null":
             raise _No(f"it reads or writes {target}")
+        # A name built at run time can spell /dev/tcp, which is a socket.
+        if "$" in target:
+            raise _No("it redirects to a name built at run time")
     if not words:
         return ""
     head = words[0]
@@ -644,12 +652,36 @@ def _openssl(args: list[_Word], redirs, piped_from) -> None:
         return
     if sub != "s_client":
         raise _No(f"openssl {sub}, which is not a handshake")
-    # s_client sends its input to the server.
-    quiet = ("<", "/dev/null") in redirs or piped_from in ("true", ":")
+    i = 1
+    while i < len(args):
+        flag = args[i].text
+        if flag in _S_CLIENT_FLAGS:
+            i += 1
+        elif flag in _S_CLIENT_VALUED and i + 1 < len(args):
+            if flag == "-connect" and "POC_" not in args[i + 1].text:
+                raise _No("openssl s_client connecting somewhere other than "
+                          "the target")
+            i += 2
+        else:
+            raise _No(f"openssl s_client {flag}, which is not part of a plain "
+                      "handshake")
+    # s_client sends its input to the server. The LAST input redirect wins.
+    feeds = [(op, t) for op, t in redirs if op in ("<", "<<<", "<>")]
+    quiet = (all(f == ("<", "/dev/null") for f in feeds)
+             and bool(feeds or piped_from in ("true", ":")))
     if not quiet:
         raise _No("openssl s_client could send its input to the server; give it "
                   "</dev/null")
 
+
+_S_CLIENT_FLAGS = {
+    "-showcerts", "-brief", "-status", "-tls1", "-tls1_1", "-tls1_2", "-tls1_3",
+    "-no_tls1", "-no_tls1_1", "-no_tls1_2", "-no_tls1_3", "-noservername",
+    "-verify_return_error", "-prexit", "-tlsextdebug", "-msg", "-state",
+    "-no_ign_eof", "-no_ticket", "-legacy_renegotiation", "-4", "-6"}
+_S_CLIENT_VALUED = {
+    "-connect", "-servername", "-alpn", "-cipher", "-ciphersuites", "-verify",
+    "-starttls", "-sigalgs", "-curves", "-groups"}
 
 #: curl options that take no value, and those that take one.
 _CURL_FLAGS = set("sSkiIvLfg4" "6") | {
@@ -710,9 +742,15 @@ def _curl(args: list[_Word]) -> None:
                 if v.upper() not in READ_METHODS:
                     raise _No(f"it sends a {v.upper()} request")
             elif flag in ("H", "--header"):
-                if v.startswith("@") or v.startswith("$") or value.subs:
+                # A header is written as it is: a line break in it, typed or
+                # held in a variable, is a second request.
+                if (v.startswith("@") or value.subs or "\n" in v or "\r" in v
+                        or "$" in re.sub(r"\$\{?POC_(HOST|PORT)\}?", "", v)):
                     raise _No("a header that cannot be seen")
                 _bad_header(v)
+            elif flag in ("r", "--range"):
+                if not re.fullmatch(r"[0-9,-]+", v):
+                    raise _No("a byte range that cannot be seen")
             elif flag in ("w", "--write-out"):
                 if v.startswith("@") or v.startswith("$") or "%output" in v:
                     raise _No("curl -w reading or writing a file")

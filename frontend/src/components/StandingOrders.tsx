@@ -219,9 +219,11 @@ function useStandingOrders(project: string) {
   // auto-approval another.
   const inForce = live + (poc !== 'off' ? 1 : 0) + (versionConfirm ? 1 : 0)
     + (on('agentic_testing') ? 1 : 0) + (on('agentic_auto_approve') ? 1 : 0)
+    + (on('agentic_auto_edit') ? 1 : 0)
 
   return {
     agentic: on('agentic_testing'), autoApprove: on('agentic_auto_approve'),
+    autoEdit: on('agentic_auto_edit'),
     admin: roleOn(project) === 'admin',
     // Loading only. A save in flight does NOT disable anything: the
     // point is that the control has already moved, and a second click
@@ -341,10 +343,10 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
  *  be read without the chrome around it. */
 export function StandingOrdersControls({ project }: { project: string }) {
   const { admin, busy, pending, save, on, nmap, aggressive, web, nuclei, poc,
-          sink, versionConfirm, aiTriage, agentic, autoApprove } = useStandingOrders(project)
+          sink, versionConfirm, aiTriage, agentic, autoApprove, autoEdit } = useStandingOrders(project)
   const anyPending = ['kitchen_sink', 'auto_nmap', 'nmap_aggressive',
     'auto_web', 'auto_nuclei', 'auto_poc', 'auto_version_confirm', 'auto_triage',
-    'agentic_testing', 'agentic_auto_approve',
+    'agentic_testing', 'agentic_auto_approve', 'agentic_auto_edit',
     ...SWITCHES.map((s) => s.field)]
     .some(pending)
 
@@ -566,8 +568,8 @@ export function StandingOrdersControls({ project }: { project: string }) {
         help={'Approves, with nobody looking, what agentic testing would wait '
           + 'for: starting a session on each finished target, and inside it '
           + 'hand-written requests, nuclei runs and fuzzing against that '
-          + 'target. Recorded as approved automatically, under your name. It '
-          + 'allows nothing more: scope, rules of engagement, deny rules, the '
+          + 'target. Recorded as approved automatically, under your name. '
+          + 'It allows nothing more: scope, rules of engagement, deny rules, the '
           + 'Ghost-only rule and budgets still apply, and a host shared with '
           + 'another project still asks a person.'}>
         <FormControlLabel
@@ -578,6 +580,22 @@ export function StandingOrdersControls({ project }: { project: string }) {
               slotProps={{ input: { 'data-order': 'agentic_auto_approve' } as object }}
               onChange={(e) => void save('agentic_auto_approve', e.target.checked,
                 `turn agentic auto-approval ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
+      </Row>
+      <Row label="Let sessions edit and delete records"
+        help={'With auto-approve on, lets these sessions change and delete what '
+          + 'Oddjob has recorded about targets, with nobody looking: findings, '
+          + 'services, notes, web pages and credentials. Never users, Ghosts, '
+          + 'scope or settings. Turning auto-approve off turns this off too.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={autoEdit}
+              disabled={!admin || busy || (!autoApprove && !autoEdit)}
+              slotProps={{ input: { 'data-order': 'agentic_auto_edit' } as object }}
+              onChange={(e) => void save('agentic_auto_edit', e.target.checked,
+                `turn editing by agentic sessions ${e.target.checked ? 'on' : 'off'}`)} />
           }
           label="" />
       </Row>

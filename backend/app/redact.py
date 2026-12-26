@@ -314,6 +314,9 @@ _KEPT = {
     "agent", "agent_id", "agent_name", "priority", "priority_level", "created_at",
     "started_at", "finished_at", "cancel_requested_at", "cancel_acked_at",
     "requested_by", "region", "import_as", "project_code", "was", "note",
+    "updated_at",
+    # A group of failures: a fixed word, dates and ids. See app/taskfailures.py.
+    "category", "first_at", "last_at", "example_ids",
 }
 
 
@@ -336,6 +339,8 @@ def hide(row: dict) -> dict:
     if row.get("kind") == "browser_replay" and row.get("output"):
         receipt = browserkinds.agent_result(row["output"])
         out["output"] = json.dumps(receipt) if receipt else MASK
+    if row.get("kind") == "browser_replay" and isinstance(row.get("browser_result"), dict):
+        out["browser_result"] = browserkinds.agent_result(json.dumps(row["browser_result"]))
     said = row.get("import_result")
     if isinstance(said, dict):
         out["needs_decision"] = bool(said.get("needs_decision"))
@@ -362,7 +367,8 @@ def proof(row: dict) -> dict:
     """A proof without what running it said. Its title, state, exit code and
     the text a person wrote stay."""
     out = dict(row)
-    for key in ("verdict", "target_url"):
+    # `reason` and `evidence` are what a held finding's proof printed.
+    for key in ("verdict", "target_url", "reason", "evidence"):
         if out.get(key):
             out[key] = MASK
     if isinstance(out.get("last_run"), dict):

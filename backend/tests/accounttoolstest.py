@@ -109,9 +109,9 @@ async def _main():
         check("get_test_session requires an account_id",
               rw["get_test_session"].schema.get("required") == ["account_id"],
               rw["get_test_session"].schema.get("required"))
-        check("list_test_accounts takes search, limit and origin",
+        check("list_test_accounts takes search, limit, offset and origin",
               set(ro["list_test_accounts"].schema["properties"]) ==
-              {"search", "limit", "origin"},
+              {"search", "limit", "offset", "origin"},
               sorted(ro["list_test_accounts"].schema["properties"]))
         check("MAX_ROWS is the ceiling the tool names",
               MAX_ROWS >= 100, MAX_ROWS)

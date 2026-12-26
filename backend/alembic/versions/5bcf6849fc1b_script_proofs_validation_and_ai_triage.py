@@ -1,7 +1,7 @@
 """script proofs, validation and ai triage
 
 Revision ID: 5bcf6849fc1b
-Revises: d946bb31294f
+Revises: b21f21e08e03
 Create Date: 2026-12-26 10:22:15.978928
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = '5bcf6849fc1b'
-down_revision: str | Sequence[str] | None = 'd946bb31294f'
+down_revision: str | Sequence[str] | None = 'b21f21e08e03'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

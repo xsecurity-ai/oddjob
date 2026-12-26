@@ -168,14 +168,15 @@ async def _out(session: AsyncSession, pr: Project,
 
 
 @router.get("", response_model=list[MissionOut])
-async def list_missions(limit: int = Query(20, ge=1, le=100),
+async def list_missions(limit: int = Query(20, ge=1, le=201),
+                        offset: int = Query(0, ge=0),
                         pr: Project = Depends(require_project("readonly")),
                         session: AsyncSession = Depends(get_session)):
     """This project's recent missions, newest first."""
     rows = (await session.execute(
         select(AgentMission).where(AgentMission.project_id == pr.id,
                                    AgentMission.kind == "mission")
-        .order_by(AgentMission.id.desc()).limit(limit))).scalars().all()
+        .order_by(AgentMission.id.desc()).limit(limit).offset(offset))).scalars().all()
     return await _out_many(session, pr, list(rows))
 
 

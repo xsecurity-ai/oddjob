@@ -62,9 +62,19 @@ not "forbidden".
 Some things are left out on purpose:
 
 - **Approvals.** No tool approves or denies an action, or turns on auto-approval.
+  A call that needs a person answers `approval_required` with an `approval_id`. Read
+  `check_approval`, and once it is approved make the same call again. See
+  [Require Approval](agentic.md#require-approval).
 - **Starting an AI Task.** A person does that. You can list, read and stop them.
 - **Captured credentials.** `list_credentials` returns names and never secrets.
-- **Cloud credentials and site settings.**
+- **Secrets you store.** A cloud credential, token or password can be set and is
+  never returned: it reads as `[withheld]` in results, approvals and the audit log.
+- **Settings that limit a model.** Whether the agent may change data, scope
+  enforcement, which projects Slack may change, and how long the audit log is kept.
+- **Passwords and API keys.** No tool sets one or creates one.
+
+Users, groups and Site Config are for site admins' keys only. The last active site
+admin cannot be deleted, turned off or taken out of `site-admins`.
 
 `create_proxy_grant` does return a password, because the caller needs it. It
 expires after one day by default.
@@ -75,7 +85,8 @@ expires after one day by default.
 2. `rank_targets` for where to look, `target_dossier` for all that is known about
    a host, and `logbook_check` for whether something has been tried.
 3. `task_ghost` to scan, then `ghost_task_status`. `ghost_task_kinds` lists what
-   can run. Results import themselves.
+   can run. Results import themselves. For more than one task, use
+   `get_ghost_tasks`, not a loop.
 4. `add_finding` for an issue, `add_logbook_entry` for an attempt, **including
    one that failed**, and `intel_change` for lasting knowledge of a target.
 
@@ -92,35 +103,56 @@ replay_status("ACME", 4211)
 
 | Area | Tools |
 |---|---|
-| **Engagements** | `list_projects` `create_project` `stats` `overview` `usage_series` `whoami` |
+| **Engagements** | `list_projects` `create_project` `stats` `overview` `usage_series` `whoami` `list_categories` `create_category` `edit_category` `delete_categories` `set_project_categories` `list_engagement_templates` `create_engagement_template` `edit_engagement_template` `delete_engagement_templates` `list_contacts` `add_contact` `edit_contact` `delete_contacts` `get_project` `edit_project` `set_engagement_rules` `clear_engagement_dates` `set_standing_orders` `set_ghost_startup_script` `set_target_color_legend` `delete_project` `get_project_llm` `edit_project_llm` `clear_project_llm_token` `list_project_llm_profiles` `set_project_llm_profiles` `get_project_slack` `edit_project_slack` `clear_project_slack_token` |
+| **Access** | `list_project_access` `grant_project_access` `revoke_project_access` `list_users` `invite_user` `resend_invite` `edit_user` `delete_users` `list_groups` `create_group` `add_group_member` `remove_group_member` `delete_groups` `list_api_keys` `revoke_api_keys` |
+| **Site Config** | `get_site_settings` `edit_site_settings` `test_site_settings` `reset_site_settings` |
+| **Cloud accounts** | `get_cloud_account` `set_cloud_account` `test_cloud_account` `delete_cloud_account` `get_site_cloud_account` `set_site_cloud_account` `test_site_cloud_account` `delete_site_cloud_account` |
 | **AI Tasks** | `list_missions` `get_mission` `stop_mission` |
-| **Agentic testing** | `list_agentic_sessions` `get_agentic_session` `list_waiting_approvals` `start_agentic_session` `stop_agentic_session` `set_agentic_testing` (no tool approves, denies or switches auto-approval on) |
-| **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` |
-| **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` |
+| **Agentic testing** | `list_agentic_sessions` `get_agentic_session` `list_waiting_approvals` `start_agentic_session` `stop_agentic_session` `set_agentic_testing` `check_approval` (no tool approves or denies, or turns an approval off) |
+| **Scope** | `list_scope` `add_scope` `scope_violations` `list_collateral` `edit_scope_entry` `delete_scope_entries` |
+| **Targets** | `list_targets` `get_target` `target_dossier` `add_target` `set_target_flags` `rank_targets` `find_by_technology` `target_timeline` `project_timeline` `add_target_note` `edit_target` `merge_targets` `delete_targets` `edit_timeline_entry` `delete_timeline_entries` |
 | **WAF evidence** | `list_waf_observations` `add_waf_observation` `edit_waf_observation` `delete_waf_observation` |
-| **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` |
-| **Target intel** | `intel_ls` `intel_find` `intel_grep` `intel_read` `intel_change` |
-| **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` |
-| **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `validate_finding_secret` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` |
-| **Provisioned accounts** | `list_test_accounts` `get_test_session` |
+| **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` `edit_logbook_entry` `delete_logbook_entries` |
+| **Target intel** | `intel_ls` `intel_find` `intel_grep` `intel_read` `intel_change` `delete_intel_files` |
+| **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` `delete_services` |
+| **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `validate_finding_secret` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` `reset_finding_severity` `set_finding_secret` `delete_findings` `add_web_page` `edit_web_page` `delete_web_pages` `list_takeovers` `edit_takeover` `add_credential` `edit_credential` `set_target_credentials` `delete_credentials` |
+| **Provisioned accounts** | `list_test_accounts` `get_test_session` `retire_test_account` `delete_test_accounts` |
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
-| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `run_poc` `validation_status` `triage_untriaged` `poc_status` `list_actions` |
-| **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_bulk_preview` `report_bulk_create` `report_bulk_status` `report_lint` `report_save` `report_attach` `reports_guide` |
-| **Skills** | `list_skills` `get_skill` `run_skill` |
-| **Working memory** | `read_facts` `record_fact` |
+| **Proof & record** | `list_pocs` `create_poc` `edit_poc` `request_poc` `run_poc` `delete_pocs` `validation_status` `triage_untriaged` `poc_status` `list_actions` |
+| **Reports** | `pack_index` `pack_read` `pack_create` `pack_edit` `pack_delete` `reports_list` `report_read` `report_create` `report_push` `report_bulk_preview` `report_bulk_create` `report_bulk_status` `report_lint` `report_save` `report_attach` `reports_guide` `archive_report` `unarchive_report` `restore_report_revision` `delete_reports` `delete_report_file` |
+| **Skills** | `list_skills` `get_skill` `run_skill` `create_skill` `edit_skill` `set_skill_visibility` `delete_skill` |
+| **Working memory** | `read_facts` `record_fact` `edit_fact` `delete_facts` |
 | **Orchestration** | `plan_campaign` `fanout_campaign` `run_campaign` `confirm_campaign` |
-| **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` |
+| **Software** | `software_guide` `list_known_software` `get_software_intel` `read_software_artifact` `register_software` `import_software_inventory` `update_software_intel` `list_fingerprint_rules` `run_fingerprints` `software_exposure` `delete_software` |
 | **Static assets** | `search_web_assets` `list_web_assets` `get_web_asset` |
-| **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` |
-| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` |
-| **Ghost — cloud** | `cloud_regions` `deploy_cloud_ghosts` `cycle_ghost_ip` `set_cloud_autoscale` |
+| **Importing** | `import_formats` `import_report` `import_nmap` `bulk_import` `resume_import` `discard_held_import` |
+| **Ghost — fleet** | `list_ghosts` `enroll_ghost` `kill_ghost` `kill_ghosts` `ghost_routing` `set_ghost_routing` `set_ghost_parallel` `set_ghost_kind_limit` `ghost_task_kinds` `cloud_status` `set_cloud_ghost_memory_limit` `edit_ghost` `pause_ghost` `resume_ghost` `delete_ghosts` |
+| **Browsers & shells** | `list_browser_sessions` `close_browser_sessions` `list_listeners` `edit_listener` `delete_listeners` `list_shell_sessions` `label_shell_session` `close_shell_session` |
+| **Ghost — cloud** | `cloud_regions` `deploy_cloud_ghosts` `cycle_ghost_ip` `set_cloud_autoscale` `terminate_cloud_ghost` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` `traffic_targets` `traffic_search` `traffic_get` |
-| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
+| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_failure_summary` `get_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` `web_research` |
 | **Deployment** | `site_health` |
+
+## Many tasks at once
+
+To report on failures, work down this list and stop when you have the answer:
+
+1. `ghost_task_summary` counts tasks by state and kind over a window.
+2. `ghost_failure_summary` counts failures by kind and reason, with a few
+   example ids. One fault on a thousand hosts is one row.
+3. `get_ghost_tasks` returns full detail for many tasks: everything
+   `ghost_task_status` says, by `ids` or by the same filters as
+   `list_ghost_tasks`. Follow `next_cursor` while `has_more` is true.
+
+`limit` is 50 by default and up to 1,000 a call. A page also ends at 1 MB. No
+pause is needed between calls made one after another. Fields, limits and how to
+notice a retried task are in
+[Reading many tasks](reference.md#reading-many-tasks). To save a whole window to
+a file, use [`scripts/collect_tasks.py`](../scripts/collect_tasks.py).
 
 ## Behavior worth knowing
 
@@ -143,7 +175,8 @@ replay_status("ACME", 4211)
 - **Proxy and traffic tools** need the admin role.
 - **Cloud Ghosts.** `deploy_cloud_ghosts`, `cycle_ghost_ip` and
   `set_cloud_autoscale` use an account a person configured, and cannot raise its
-  instance cap. `kill_ghost` terminates the instance.
+  instance cap. `set_cloud_autoscale` takes `clouds`, `mode` and `split` for a
+  fleet over several clouds. `kill_ghost` terminates the instance.
   `set_cloud_ghost_memory_limit` changes the project's own account only.
 - **Software work** starts with `software_guide`; reports start with
   `reports_guide`. Both return the full instructions.

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,8 +17,8 @@ from ..agent import triage as ai_triage
 from ..agent import validator
 from ..db import get_session
 from ..events import broker
-from ..models import FindingSecret, Project, Target, User, Vuln
-from ..security import get_current_user, require_project
+from ..models import ROLE_ORDER, FindingSecret, Project, Target, User, Vuln
+from ..security import effective_role, get_current_user, require_person, require_project
 from ..targetshare import in_project
 
 router = APIRouter(prefix="/api/validation", tags=["validation"])
@@ -36,6 +36,8 @@ class HeldOut(BaseModel):
     evidence: str | None
     queued_at: datetime | None
     finished_at: datetime | None
+    #: What the proof said is here: hidden from models (app/redact.py).
+    proof_sensitive: bool = False
 
 
 class ValidationOut(BaseModel):
@@ -62,6 +64,7 @@ async def status(project: str = Query(...),
                  limit: int = Query(100, ge=1, le=500),
                  offset: int = Query(0, ge=0),
                  pr: Project = Depends(require_project("readonly")),
+                 user: User = Depends(get_current_user),
                  session: AsyncSession = Depends(get_session)):
     """The queue and the suppression records, with counts."""
     scope = (select(Vuln.id).join(Target, Target.id == Vuln.target_id)
@@ -82,6 +85,10 @@ async def status(project: str = Query(...),
     queued = (await session.execute(
         select(func.count(Vuln.id)).where(
             Vuln.id.in_(scope), Vuln.ai_triage_queued_at.is_not(None)))).scalar_one()
+    # What a held finding's proof printed, and why, is task output: withheld
+    # from read-only users, and from models by app/redact.py.
+    role = await effective_role(session, user, pr.id)
+    reads = role is not None and ROLE_ORDER[role] >= ROLE_ORDER["user"]
     return ValidationOut(
         counts={k: int(n) for k, n in counts.items()},
         approval_mode=await pocapproval.mode(session),
@@ -95,30 +102,19 @@ async def status(project: str = Query(...),
         items=[HeldOut(
             id=v.id, host=host, title=v.title, severity=v.severity,
             scanner=v.scanner, port=v.port, state=v.validation_state,
-            reason=v.validation_reason, evidence=v.validation_evidence,
+            reason=v.validation_reason if reads else None,
+            evidence=v.validation_evidence if reads else None,
+            proof_sensitive=bool(v.validation_reason or v.validation_evidence),
             queued_at=v.validation_queued_at,
             finished_at=v.validation_finished_at) for v, host in rows])
 
 
-def a_person(request: Request) -> None:
-    """Only somebody signed in may overrule a verdict.
-
-    An API key is what a model is given, so it cannot: otherwise "it says
-    this is a false positive" is undone by the next thing it says.
-    """
-    if getattr(request.state, "api_key_name", None) or holding.ORIGIN.get() == "agent":
-        raise HTTPException(
-            403, "publishing a held or disproved finding is for a person "
-                 "signed in to the UI; an API key or an agent cannot")
-
-
 @router.post("/findings/{vuln_id}/publish", response_model=dict)
-async def publish(vuln_id: int, request: Request, project: str = Query(...),
+async def publish(vuln_id: int, project: str = Query(...),
                   pr: Project = Depends(require_project("user")),
-                  user: User = Depends(get_current_user),
+                  user: User = Depends(require_person),
                   session: AsyncSession = Depends(get_session)):
     """Publish a held finding, or one judged a false positive, anyway."""
-    a_person(request)
     v = (await session.execute(
         select(Vuln).join(Target, Target.id == Vuln.target_id)
         .where(Vuln.id == vuln_id, in_project(pr.id))

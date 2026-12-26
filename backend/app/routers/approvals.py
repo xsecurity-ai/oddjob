@@ -20,12 +20,12 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import holding, pocapproval
+from .. import audit, holding, pocapproval
 from ..agent import gate
 from ..db import get_session
 from ..events import broker
@@ -44,6 +44,8 @@ from ..models import (
 from ..security import (
     effective_role,
     get_current_user,
+    is_site_admin_member,
+    require_person,
     require_project,
     visible_project_ids,
 )
@@ -108,7 +110,7 @@ async def list_rules(project: str = Query(...),
 @router.post("/api/approval-rules", response_model=RuleOut)
 async def create_rule(body: RuleIn, project: str = Query(...),
                       pr: Project = Depends(require_project("admin")),
-                      user: User = Depends(get_current_user),
+                      user: User = Depends(require_person),
                       session: AsyncSession = Depends(get_session)):
     """Write a rule that gates this engagement's agent.
 
@@ -173,6 +175,7 @@ def _coerce_argv(pattern: str) -> list[str] | None:
 @router.delete("/api/approval-rules/{rule_id}")
 async def delete_rule(rule_id: int, project: str = Query(...),
                       pr: Project = Depends(require_project("admin")),
+                      _: User = Depends(require_person),
                       session: AsyncSession = Depends(get_session)):
     r = await session.get(ApprovalRule, rule_id)
     # A site-wide rule is not this project's to delete here, and a 404
@@ -200,6 +203,10 @@ class ApprovalOut(BaseModel):
     decided_at: str | None = None
     note: str | None = None
     requested_at: str | None = None
+    #: What the call would do, where the call alone does not say it.
+    preview: str | None = None
+    #: What the person deciding must hold: user, admin or site.
+    min_role: str = "user"
 
 
 def _approval_out(a: Approval, rule_name: str | None,
@@ -211,7 +218,7 @@ def _approval_out(a: Approval, rule_name: str | None,
         decided_by=a.decided_by,
         decided_by_user=who.get(a.decided_by_user_id or -1),
         decided_at=a.decided_at.isoformat() if a.decided_at else None,
-        note=a.note,
+        note=a.note, preview=a.preview, min_role=a.min_role,
         requested_at=a.created_at.isoformat() if a.created_at else None)
 
 
@@ -247,6 +254,22 @@ async def list_approvals(project: str = Query(...),
     return [_approval_out(a, rules.get(a.rule_id), who) for a in rows]
 
 
+async def _may_decide(session: AsyncSession, user: User, a: Approval,
+                      role: str | None) -> str | None:
+    """Why this person may not decide this one, or None. `role` is theirs on
+    its project."""
+    if a.min_role == "site":
+        return (None if await is_site_admin_member(session, user.id)
+                else "a site admin has to decide this one")
+    if a.project_id is None:
+        # Asked for outside any project: whoever's model it was, or a site admin.
+        return (None if a.requested_by_id == user.id
+                or await is_site_admin_member(session, user.id)
+                else "no such approval")
+    return (None if ROLE_ORDER.get(role or "", -1) >= ROLE_ORDER[a.min_role]
+            else f"the {a.min_role} role is required on its project")
+
+
 class DecideIn(BaseModel):
     decision: str  # "approve" | "deny"
     note: str | None = None
@@ -260,12 +283,6 @@ CHANGED = ("the script was edited after this was asked; deny this, then read "
 async def _changed(session: AsyncSession, a: Approval) -> bool:
     poc = await session.get(Poc, a.poc_id, execution_options=holding.SEE)
     return poc is None or pocapproval.stale(poc, a)
-
-
-def _is_person(request: Request) -> bool:
-    """An API key is what a model is given, so it approves no script."""
-    return not (getattr(request.state, "api_key_name", None)
-                or holding.ORIGIN.get() == "agent")
 
 
 async def _settle(session: AsyncSession, a: Approval, want: str,
@@ -304,10 +321,10 @@ def _decision(raw: str) -> str:
 
 @router.post("/api/approvals/{approval_id}/decide",
              response_model=ApprovalOut)
-async def decide_approval(approval_id: int, body: DecideIn, request: Request,
+async def decide_approval(approval_id: int, body: DecideIn,
                           project: str = Query(...),
                           pr: Project = Depends(require_project("user")),
-                          user: User = Depends(get_current_user),
+                          user: User = Depends(require_person),
                           session: AsyncSession = Depends(get_session)):
     """A human decides a held action: approve it, or deny it.
 
@@ -322,12 +339,12 @@ async def decide_approval(approval_id: int, body: DecideIn, request: Request,
     a = await session.get(Approval, approval_id)
     if a is None or a.project_id != pr.id:
         raise HTTPException(404, f"no approval {approval_id} on {pr.code}")
+    if why := await _may_decide(session, user, a,
+                                await effective_role(session, user, pr.id)):
+        raise HTTPException(403, why)
     if a.status != "pending":
         raise HTTPException(
             409, f"approval {approval_id} is already {a.status}")
-    if a.tool_name == pocapproval.TOOL and not _is_person(request):
-        raise HTTPException(403, "a script can only be approved by a person "
-                                 "signed in; an API key or an agent cannot")
     if (a.tool_name == pocapproval.TOOL and body.decision == "approve"
             and await _changed(session, a)):
         raise HTTPException(409, CHANGED)
@@ -346,14 +363,15 @@ async def decide_approval(approval_id: int, body: DecideIn, request: Request,
 
 # ------------------------------------------------- the whole waiting queue
 class WaitingOut(ApprovalOut):
-    project_code: str
+    #: Null for a call made outside any project.
+    project_code: str | None = None
     #: What is waiting: "session" (an agentic session), "mission" (a task)
-    #: or "chat".
+    #: "chat", or "tool" for one with no thread: an MCP client or Slack.
     source: str = "chat"
     #: The session's or mission's id, when it is one.
     source_id: int | None = None
     title: str | None = None
-    #: Whether this caller may decide it (the `user` role on its project).
+    #: Whether this caller may decide it.
     can_decide: bool = False
 
 
@@ -361,11 +379,14 @@ class CountOut(BaseModel):
     count: int
 
 
-def _visible(ids: list[int] | None):
-    """Pending rows on projects the caller can see. None is every project."""
-    where = [Approval.status == "pending", Approval.project_id.is_not(None)]
+def _visible(ids: list[int] | None, user: User):
+    """Pending rows on projects the caller can see, and their own that have no
+    project. `ids` None is a site admin: everything."""
+    where = [Approval.status == "pending"]
     if ids is not None:
-        where.append(Approval.project_id.in_(ids))
+        where.append(or_(Approval.project_id.in_(ids),
+                         Approval.project_id.is_(None)
+                         & (Approval.requested_by_id == user.id)))
     return where
 
 
@@ -374,7 +395,7 @@ async def waiting_count(user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
     ids = await visible_project_ids(session, user)
     return CountOut(count=(await session.execute(
-        select(func.count(Approval.id)).where(*_visible(ids)))).scalar_one())
+        select(func.count(Approval.id)).where(*_visible(ids, user)))).scalar_one())
 
 
 @router.get("/api/approvals/waiting", response_model=list[WaitingOut])
@@ -382,13 +403,20 @@ async def waiting(limit: int = Query(500, ge=1, le=2000),
                   user: User = Depends(get_current_user),
                   session: AsyncSession = Depends(get_session)):
     """Everything waiting for a person, oldest first."""
+    return await waiting_rows(session, user, limit)
+
+
+async def waiting_rows(session: AsyncSession, user: User, limit: int, offset: int = 0,
+                       project: Project | None = None) -> list[WaitingOut]:
     ids = await visible_project_ids(session, user)
+    q = select(Approval).where(*_visible(ids, user))
+    if project is not None:
+        q = q.where(Approval.project_id == project.id)
     rows = (await session.execute(
-        select(Approval).where(*_visible(ids))
-        .order_by(Approval.id).limit(limit))).scalars().all()
+        q.order_by(Approval.id).limit(limit).offset(offset))).scalars().all()
     if not rows:
         return []
-    pids = {a.project_id for a in rows}
+    pids = {a.project_id for a in rows if a.project_id is not None}
     codes = dict((await session.execute(
         select(Project.id, Project.code).where(Project.id.in_(pids)))).all())
     roles = {pid: await effective_role(session, user, pid) for pid in pids}
@@ -406,14 +434,14 @@ async def waiting(limit: int = Query(500, ge=1, le=2000),
         run = runs.get(a.session_id)
         out.append(WaitingOut(
             **_approval_out(a, rules.get(a.rule_id), {}).model_dump(),
-            project_code=codes[a.project_id],
+            project_code=codes.get(a.project_id),
             source=("proof" if a.tool_name == pocapproval.TOOL else
-                    run.kind if run else "chat"),
+                    run.kind if run else "chat" if a.session_id else "tool"),
             source_id=(a.poc_id if a.tool_name == pocapproval.TOOL else
                        run.id if run else None),
             title=titles.get(a.session_id),
-            can_decide=ROLE_ORDER.get(roles[a.project_id] or "", -1)
-            >= ROLE_ORDER["user"]))
+            can_decide=await _may_decide(
+                session, user, a, roles.get(a.project_id)) is None))
     return out
 
 
@@ -435,8 +463,8 @@ class BulkOut(BaseModel):
 
 
 @router.post("/api/approvals/bulk", response_model=BulkOut)
-async def decide_many(body: BulkIn, request: Request,
-                      user: User = Depends(get_current_user),
+async def decide_many(body: BulkIn,
+                      user: User = Depends(require_person),
                       session: AsyncSession = Depends(get_session)):
     """Approve or deny several. Each is checked against its own project, and
     one the caller may not decide does not stop the others."""
@@ -450,17 +478,16 @@ async def decide_many(body: BulkIn, request: Request,
             if a.project_id not in roles:
                 roles[a.project_id] = await effective_role(session, user, a.project_id)
             role = roles[a.project_id]
-        error = None
-        if role is None:
+        if a is None or (a.project_id is not None and role is None):
             # The same answer for another engagement's row and for none.
             error = "no such approval"
-        elif ROLE_ORDER[role] < ROLE_ORDER["user"]:
-            error = "the user role is required on its project"
-        elif a.tool_name == pocapproval.TOOL and not _is_person(request):
-            error = "a script can only be approved by a person signed in"
-        elif a.tool_name == pocapproval.TOOL and body.decision == "approve" \
-                and await _changed(session, a):
+        else:
+            error = await _may_decide(session, user, a, role)
+        if (error is None and a.tool_name == pocapproval.TOOL
+                and body.decision == "approve" and await _changed(session, a)):
             error = CHANGED
+        if error is not None:
+            pass
         elif a.status != "pending" or not await _settle(session, a, want, user, body.note):
             error = "already decided"
         else:
@@ -482,8 +509,12 @@ class TurboIn(BaseModel):
 async def set_turbo(body: TurboIn, project: str = Query(...),
                     thread: int = Query(..., description="The thread to switch"),
                     pr: Project = Depends(require_project("user")),
+                    user: User = Depends(require_person),
                     session: AsyncSession = Depends(get_session)):
     """Turn a thread's auto-approve on or off.
+
+    It covers everything the agent may do here for the person asking: deletes
+    and admin changes too.
 
     Scoped to ONE thread, deliberately: turbo is "I am watching this
     conversation, approve its holds as they come", not a site switch. It
@@ -493,6 +524,13 @@ async def set_turbo(body: TurboIn, project: str = Query(...),
     sess = await session.get(AgentSession, thread)
     if sess is None or sess.project_id != pr.id:
         raise HTTPException(404, f"no thread {thread} on {pr.code}")
+    was = sess.turbo, sess.turbo_by_id
     sess.turbo = bool(body.turbo)
+    sess.turbo_by_id = user.id if sess.turbo else None
+    if was != (sess.turbo, sess.turbo_by_id):
+        await audit.record(
+            session, "ui", "agent.auto_approve", user=user, project_code=pr.code,
+            detail=f"auto-approve switched {'on' if sess.turbo else 'off'} "
+                   f"for chat {thread}")
     await session.commit()
     return {"ok": True, "thread": thread, "turbo": sess.turbo}

@@ -1543,6 +1543,10 @@ async def effective_account(session: AsyncSession, project_id: int,
     return found[0] if found else None
 
 
+class CeilingError(CloudError):
+    """The account already runs as many Ghosts as `max_instances` allows."""
+
+
 async def check_ceiling(session: AsyncSession, account: CloudAccount,
                         count: int) -> None:
     """Raise CloudError if `count` more Ghosts is not allowed: fewer than
@@ -1557,7 +1561,7 @@ async def check_ceiling(session: AsyncSession, account: CloudAccount,
     if running + count > account.max_instances:
         where = (" across all projects using the site account"
                  if account.project_id is None else "")
-        raise CloudError(
+        raise CeilingError(
             f"would exceed the account's ceiling of {account.max_instances} "
             f"instances ({running} already running{where}); raise it or "
             f"provision fewer")
@@ -1616,7 +1620,9 @@ def capacity_refusal(h: dict, count: int, reserved: int = 0) -> str | None:
 
 async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
                     count: int, *, server_url: str, region: str | None = None,
-                    fleet: AwsFleet | None = None) -> list[Agent]:
+                    fleet: AwsFleet | None = None,
+                    instance_type: str | None = None, autoscaled: bool = False,
+                    serves: str | None = None) -> list[Agent]:
     """Launch `count` Ghosts in `region` (default: the account's) and record
     them. Returns the new agent rows.
 
@@ -1634,6 +1640,10 @@ async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
     leaves the row marked `error` rather than deleting it: the operator needs
     to see that a provision was attempted and why it did not arrive, not a
     silent short count.
+
+    `instance_type` overrides the account's. `autoscaled` marks the rows as
+    the autoscaler's from the moment they exist. `serves` is the region label
+    the Ghost takes `geo`-routed work for.
     """
     from .routers.agents import unique_agent_name
 
@@ -1657,9 +1667,17 @@ async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
                or await asyncio.to_thread(fleet.resolve_ami))
         created: list[Agent] = []
         for _ in range(count):
-            created.append(await _provision_one(
-                session, pr, account, fleet, region, home, ami, server_url,
-                unique_agent_name(f"{pr.code.lower()}-cloud")))
+            try:
+                created.append(await _provision_one(
+                    session, pr, account, fleet, region, home, ami, server_url,
+                    unique_agent_name(f"{pr.code.lower()}-cloud"),
+                    instance_type=instance_type, autoscaled=autoscaled,
+                    serves=serves))
+            except CeilingError:
+                # Another launch took the last slot after the check above.
+                if not created:
+                    raise
+                break
             _unreserve(key, 1)
             held -= 1
     finally:
@@ -1672,21 +1690,55 @@ async def provision(session: AsyncSession, pr: Project, account: CloudAccount,
     return created
 
 
+#: First half of the advisory lock key `_provision_one` takes per account.
+_CEILING_LOCK = 0x6F6A01
+
+#: A launch whose row still says `provisioning`, with no instance, after this
+#: long was cut off by a restart. No launch step waits nearly as long.
+LAUNCH_LOST_AFTER = timedelta(minutes=30)
+
+
+async def recover_interrupted_launches(session: AsyncSession) -> int:
+    """Mark launches a restart cut off as failed, so they stop counting
+    against the account's ceiling. -> how many."""
+    from sqlalchemy import update
+    res = await session.execute(update(Agent).where(
+        Agent.cloud_state == "provisioning", Agent.cloud_instance_id.is_(None),
+        Agent.cloud_account_id.is_not(None),
+        Agent.created_at < datetime.now(UTC) - LAUNCH_LOST_AFTER,
+    ).values(cloud_state="error",
+             cloud_note="launch interrupted by a restart; check the provider's "
+                        "console for an instance with this Ghost's name"))
+    await session.commit()
+    return res.rowcount or 0
+
+
 async def _provision_one(session: AsyncSession, pr: Project,
                          account: CloudAccount, fleet: AwsFleet, region: str,
                          home: bool, ami: str, server_url: str,
-                         name: str) -> Agent:
-    """Launch, wait for, and address one Ghost. Never raises: what went
-    wrong is on the row."""
+                         name: str, *, instance_type: str | None = None,
+                         autoscaled: bool = False,
+                         serves: str | None = None) -> Agent:
+    """Launch, wait for, and address one Ghost. Raises only CeilingError,
+    before anything exists: anything else that goes wrong is on the row."""
+    from sqlalchemy import func, select
     tok_raw, keys = _mint_token()
+    # Counted again under a lock on the account, and the row committed before
+    # the lock goes: launches in parallel each see the others' rows, so
+    # `max_instances` holds between them. Committed before the instance
+    # exists, too, so a crash from here on leaves a row to look into.
+    await session.execute(select(func.pg_advisory_xact_lock(
+        _CEILING_LOCK, account.id)))
+    await check_ceiling(session, account, 1)
     agent = Agent(
         project_id=pr.id, name=name, connection_mode="callback",
         target_os="linux", status="offline",
         cloud_account_id=account.id, cloud_region=region,
         cloud_provider=account.provider,
-        cloud_state="provisioning", **keys)
+        cloud_state="provisioning", autoscaled=autoscaled, regions=serves,
+        **keys)
     session.add(agent)
-    await session.flush()        # for a stable name; id not needed by AWS
+    await session.commit()
 
     user_data = build_user_data(server_url, tok_raw, name,
                                 account.ghost_image,
@@ -1734,7 +1786,8 @@ async def _provision_one(session: AsyncSession, pr: Project,
     agent.cloud_setup_note = "; ".join(notes)[:500] or None
     try:
         iid = await asyncio.to_thread(
-            fleet.launch, ami=ami, instance_type=account.instance_type,
+            fleet.launch, ami=ami,
+            instance_type=instance_type or account.instance_type,
             user_data=user_data, name=name,
             subnet_id=subnet_id, security_group_id=sg_id,
             key_name=account.key_name if home else None)
@@ -1747,6 +1800,7 @@ async def _provision_one(session: AsyncSession, pr: Project,
     # Recorded the moment it exists: whatever happens next, the row
     # names the instance, so it can be found and terminated.
     agent.cloud_instance_id = iid
+    await session.commit()
     stage = "did not reach running"
     try:
         await asyncio.to_thread(fleet.wait_running, iid)
