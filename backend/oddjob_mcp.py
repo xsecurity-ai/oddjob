@@ -3272,7 +3272,18 @@ async def task_ghost(project: str, kind: str, targets: str = "",
     nuclei_confirm, nuclei_dast, httpx, dnsx, testssl, nslookup,
     reverse_ip, replay, poc, install, shell. `targets` is hosts or ranges,
     space or comma separated (testssl takes host or host:port; dnsx and
-    nuclei_dast take names and URLs). `args` is the task's own argument
+    nuclei_dast take names and URLs).
+
+    Oddjob's own checks, none of which changes data: params (full URLs:
+    parameters nothing links to), xss (URLs with their query string: does a
+    value run as script), graphql (an endpoint URL, or a host to look on),
+    smb_shares (host or host:port: what a sign-in with no user name can
+    list), jwt (reads a captured token, sends nothing) and jwt_active (sends
+    unsigned copies of it to the page it was used on). The last two need
+    `args={"web_id": N}`, the captured request that holds the token, and its
+    URL as the one target; a token in the args is refused.
+
+    `args` is the task's own argument
     object for kinds that need more than a host and a port — e.g.
     install's `tools` list, or a nuclei template — and is merged under
     targets/ports.

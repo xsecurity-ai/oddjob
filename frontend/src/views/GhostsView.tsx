@@ -634,7 +634,7 @@ const MODE_HELP: Record<string, string> = {
 const LIMITABLE_KINDS = [
   'nuclei_dast', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'katana',
   'screenshot', 'amass', 'httpx', 'semgrep', 'trufflehog', 'osv', 'nmap',
-  'masscan', 'gobuster',
+  'masscan', 'gobuster', 'params', 'xss', 'graphql', 'smb_shares',
 ]
 
 export function Routing({ project, routing: served }:

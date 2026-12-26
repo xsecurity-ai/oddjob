@@ -1170,6 +1170,27 @@ writes no usage row), have no text.
 data; handing it to an outside model's context gains nothing the engagement
 tools do not already give it.
 
+## Checks that follow from what was found
+
+See the README for when each runs; the rules are in `backend/app/webscans.py`.
+
+**Standing orders**, on `PATCH /api/projects/{code}` (project admin), all off
+by default and none set by `kitchen_sink`:
+
+| Field | Values | Task kind |
+|---|---|---|
+| `auto_params` | true, false | `params` |
+| `auto_graphql` | true, false | `graphql` |
+| `auto_shares` | true, false | `smb_shares` |
+| `auto_xss` | true, false | `xss` |
+| `auto_jwt` | `off`, `passive`, `active` | `jwt`, and with `active` also `jwt_active` |
+
+By hand, `POST /api/ghosts/tasks` takes the same kinds. `params`, `xss` and
+`graphql` take URLs in `targets`, `smb_shares` a host or `host:port`. Optional:
+`rps` (requests a second, at most 10) and `max_requests` per target. `jwt` and
+`jwt_active` need `web_id`, the captured request that holds the token, and its
+URL as the one target; a token in the arguments is refused with a 422.
+
 ## Agentic testing sessions
 
 The agent testing one host further once its scans are over. See the README for

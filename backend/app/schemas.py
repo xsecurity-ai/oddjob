@@ -28,6 +28,7 @@ from . import cloudnames, cvss
 from .hosts import InvalidHost, validate_cloud_id, validate_host
 from .models import (
     IMPACT_CHOICES,
+    JWT_CHOICES,
     NMAP_CHOICES,
     NUCLEI_CHOICES,
     POC_CHOICES,
@@ -180,6 +181,14 @@ class ProjectUpdate(BaseModel):
     auto_httpx: bool | None = None
     auto_poc: str | None = None
     kitchen_sink: bool | None = None
+    #: The Ghost's own checks. Not part of `kitchen_sink`. See
+    #: app/webscans.py.
+    auto_params: bool | None = None
+    auto_graphql: bool | None = None
+    auto_shares: bool | None = None
+    auto_xss: bool | None = None
+    #: "off" | "passive" (sends nothing) | "active".
+    auto_jwt: str | None = None
     #: Agentic testing after deterministic testing, and whether what it
     #: would hold for a person is approved automatically. See app/agentic.py.
     agentic_testing: bool | None = None
@@ -374,6 +383,17 @@ class ProjectUpdate(BaseModel):
                 f"auto_web must be one of {', '.join(WEB_CHOICES)}")
         return v
 
+    @field_validator("auto_jwt")
+    @classmethod
+    def _jwt(cls, v: str | None) -> str | None:
+        """Same refusal, same reason."""
+        if v is None:
+            return None
+        v = (v or "").strip().lower()
+        if v not in JWT_CHOICES:
+            raise ValueError(f"auto_jwt must be one of {', '.join(JWT_CHOICES)}")
+        return v
+
     @field_validator("user_agent")
     @classmethod
     def _ua(cls, v: str | None) -> str | None:
@@ -441,6 +461,11 @@ class ProjectOut(ProjectBase):
     #: Deliberately does not imply the two lookups that send a
     #: client's domain to a third party.
     kitchen_sink: bool = False
+    auto_params: bool = False
+    auto_graphql: bool = False
+    auto_shares: bool = False
+    auto_xss: bool = False
+    auto_jwt: str = "off"
     agentic_testing: bool = False
     agentic_auto_approve: bool = False
     url_wordlist: str | None = None

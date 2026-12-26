@@ -215,6 +215,33 @@ hours). Manual nmap tasks are unchanged unless they pass `aggressive`.
 Per project, *Standing orders → OS detection* (`nmap_aggressive`, on by
 default) turns it off.
 
+### Checks that follow from what was found
+
+Five standing orders run Oddjob's own checks (`ghost/README.md`) once
+something gives them a reason to. All are off by default, on new and existing
+projects, and none is part of the kitchen sink.
+
+| Order | Runs when | Sends |
+|---|---|---|
+| *Find hidden parameters* (`auto_params`) | a crawl finds a page | up to 150 GET requests |
+| *Check GraphQL endpoints* (`auto_graphql`) | a GraphQL address is seen | a few small queries |
+| *List Windows file shares* (`auto_shares`) | port 445 is open | one sign-in with no user name |
+| *Confirm script injection* (`auto_xss`) | a page has parameters | attack-like GET requests |
+| *Check web tokens* (`auto_jwt`: off, passive, active) | a captured request or answer holds a token | passive: nothing; active: unsigned copies, to the same page |
+
+* The same page, endpoint, kind of token or host is checked once. A page is
+  checked for script injection again when it gains a parameter, so what
+  *Find hidden parameters* finds is tried next.
+* A target that could not be tested is not tried again by itself; queue the
+  task by hand once what stopped it is gone.
+* Each kind keeps at most 50 tasks waiting and starts at most 500 a day per
+  project.
+* Scope, the engagement dates, the impact ceiling and the noise profile apply
+  as they do to every task. All but the passive token check need an impact
+  ceiling of *state changing* or higher.
+* A finding is filed only when the check saw it happen. What was not found and
+  what could not be tested are on the host's timeline.
+
 ### Agentic testing sessions
 
 *Standing orders → Agentic testing* (`agentic_testing`, off by default, not

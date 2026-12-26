@@ -74,6 +74,13 @@ export interface Project {
   auto_vhost: boolean
   /** Probe every URL the project knows. */
   auto_httpx: boolean
+  /** The Ghost's own checks. Not part of `kitchen_sink`. */
+  auto_params: boolean
+  auto_graphql: boolean
+  auto_shares: boolean
+  auto_xss: boolean
+  /** 'off' | 'passive' (sends nothing) | 'active'. */
+  auto_jwt: string
   /** Everything on, at its most thorough. Resolved by the server when
    *  the policies are read rather than copied into the fields above,
    *  so turning it off returns the project to whatever was set
@@ -4465,6 +4472,8 @@ export const api = {
     auto_nuclei?: string
     auto_poc?: string
     auto_vhost?: boolean; auto_httpx?: boolean; kitchen_sink?: boolean
+    auto_params?: boolean; auto_graphql?: boolean; auto_shares?: boolean
+    auto_xss?: boolean; auto_jwt?: string
     url_wordlist?: string | null; user_agent?: string | null
     user_agent_random?: boolean
     /** Bash run as root on each AWS Ghost's EC2 host at provision.

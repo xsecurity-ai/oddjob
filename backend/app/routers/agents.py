@@ -91,6 +91,7 @@ from .. import (
     slack,
     taskqueue,
     useragents,
+    webscans,
 )
 from ..agent import missionctx, writeback
 from ..automation import CRED_TASK_KINDS
@@ -593,6 +594,16 @@ TASK_KINDS: dict[str, str | None] = {
     #: becomes a Vuln through its own importer. read-only in ROE — it only
     #: negotiates TLS and reads the certificate, sending no payload.
     "testssl": "testssl",
+    #: The Ghost's own checks: hidden parameters, script injection
+    #: confirmed in a browser, JSON Web Tokens (read, and replayed unsigned
+    #: to where they were seen), GraphQL endpoints, and Windows file shares
+    #: open to a null session. One document format, one importer.
+    "params": "ghostcheck",
+    "xss": "ghostcheck",
+    "jwt": "ghostcheck",
+    "jwt_active": "ghostcheck",
+    "graphql": "ghostcheck",
+    "smb_shares": "ghostcheck",
     #: Source code analysis: SAST (semgrep), secret scanning (trufflehog),
     #: and SCA (osv-scanner). All output SARIF or native JSON that the
     #: corresponding importers parse into findings with file:line.
@@ -1945,7 +1956,7 @@ _UNSET = object()
 #: argument the runner ignores, which reads to anyone later as though
 #: the setting applies there when it does not.
 UA_KINDS = ("nmap", "gobuster", "katana", "nuclei", "nuclei_dast", "httpx",
-            "screenshot")
+            "screenshot", "params", "xss", "jwt_active", "graphql")
 
 
 def nmap_skip_discovery(args: dict) -> dict:
@@ -2381,7 +2392,8 @@ def _prepare_args(kind: str, args: dict | None, project=None) -> dict:
     # see app/portargs.py for the batch that failed both ways.
     try:
         args = portargs.prepare(kind, args)
-    except portargs.PortArgError as e:
+        args = webscans.prepare(kind, args)
+    except (portargs.PortArgError, webscans.WebScanArgError) as e:
         raise HTTPException(422, str(e)) from e
     # An nmap task's `scripts` mode (#558): a banner-only or no-scripts
     # scan that also asks for -A or names its own --script is refused
@@ -7027,6 +7039,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # as they stand now, and the API keys are SECRETS that must
             # not sit in the AgentTask.args column. See amassargs.
             targs = await amassargs.for_handover(session, a.project_id, targs)
+        if t.kind in webscans.PACED_KINDS or t.kind in webscans.JWT_KINDS:
+            # The rate the project allows now, and a captured token, which
+            # like the keys above is never stored on the task.
+            targs = await webscans.for_handover(session, await engagement(),
+                                                t.kind, targs)
         out.append({"id": t.id, "kind": t.kind, "args": targs})
     await session.commit()
     # `task` singular is kept alongside `tasks`: an agent built before

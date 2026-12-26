@@ -123,6 +123,17 @@ var Runners = map[string]Runner{
 	// TLS/SSL posture, native crypto/tls, no binary. Weak protocols,
 	// ciphers and certificates become findings. See testssl.go.
 	"testssl": runTestssl,
+	// Five checks written here, with no binary: query parameters nothing
+	// links to, script injection confirmed in a browser, captured JSON Web
+	// Tokens (offline, and against the endpoint they were seen on), GraphQL
+	// endpoints, and Windows file shares open to a null session. See
+	// webcheck.go for what the web ones share.
+	"params":     runParams,
+	"xss":        runXSS,
+	"jwt":        runJWT,
+	"jwt_active": runJWTActive,
+	"graphql":    runGraphQL,
+	"smb_shares": runSMBShares,
 	// Source code analysis: clone a repo, run the tool, ship the
 	// native output home. The backend has an importer for each.
 	"semgrep":    runSemgrep,
@@ -485,7 +496,7 @@ func outFile(workDir, kind, ext string) (string, func(), error) {
 }
 
 func readOut(path string) string {
-	b, err := os.ReadFile(path) // #nosec G304 — path is ours, from CreateTemp
+	b, err := os.ReadFile(path) // #nosec G304 G703 — path is ours, from CreateTemp
 	if err != nil {
 		return ""
 	}

@@ -15,6 +15,7 @@ from . import (
     burphistory,
     c2,
     crawl,
+    ghostcheck,
     gobuster,
     httpx_json,
     masscan,
@@ -73,6 +74,8 @@ REGISTRY = {
     "burphistory": ("Burp proxy HTTP history (Save items)", burphistory.parse),
     "burp":        ("Burp Suite issue XML", burp.parse),
     "nuclei":      ("Nuclei JSONL (-jsonl)", nuclei.parse),
+    #: Named by a key of its own, so it cannot be mistaken for the others.
+    "ghostcheck":  ("Ghost checks (params, XSS, JWT, GraphQL, SMB) JSON", ghostcheck.parse),
     #: Before crawl/vhost/gobuster: testssl objects carry `tls-` finding
     #: ids and `reachable`+`protocols` keys none of those write, so its
     #: sniffer is unambiguous and goes first among the JSON-object formats.
@@ -127,6 +130,7 @@ _DETECTORS = {
     "burphistory": burphistory.looks_like,
     "burp": burp.looks_like,
     "nuclei": nuclei.looks_like,
+    "ghostcheck": ghostcheck.looks_like,
     "testssl": testssl.looks_like,
     "httpx": httpx_json.looks_like,
     "crawl": crawl.looks_like,

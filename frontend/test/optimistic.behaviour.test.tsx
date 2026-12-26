@@ -132,6 +132,15 @@ async function mount(qc: QueryClient, ui: React.ReactNode) {
       'the server agreed, so it stays on')
     assert.doesNotMatch(text(), /saving…|Could not/, 'no pending note and no alert after success')
 
+    // The Ghost's own checks send traffic of their own, so "everything at
+    // once" neither shows them on nor takes their switches away.
+    assert(input(ui.host, 'data-order', 'auto_amass').checked, 'the sink shows a scan it forces as on')
+    for (const f of ['auto_params', 'auto_graphql', 'auto_shares', 'auto_xss']) {
+      const own = input(ui.host, 'data-order', f)
+      assert(!own.checked && !own.disabled, `${f} stays off and free to set under the kitchen sink`)
+    }
+    assert.match(text(), /does NOT turn on hidden parameters, GraphQL, file shares/)
+
     // Turn it back off for the next cases (succeeding).
     routes.push({ method: 'PATCH', path: '/api/projects/ACME', reply: patch })
     await toggle(input(ui.host, 'data-order', 'kitchen_sink'))

@@ -352,7 +352,7 @@ precisely the point.
 
 ### Memory
 
-katana, httpx, gobuster, vhost, amass and dnsx run inside the Ghost's own
+katana, httpx, gobuster, vhost, amass, dnsx and Oddjob's own checks run inside the Ghost's own
 process, so a crawl's memory is the agent's. Left to the default collector
 the heap doubles between cycles, and on hosts shared by several Ghosts the
 kernel OOM-killed the agent, and every task in flight with it. So at
@@ -531,6 +531,33 @@ address.
 `screenshot`, plus name and address lookups using the Go resolver
 directly, and **amass and httpx linked into the agent** rather than
 executed.
+
+### Oddjob's own checks
+
+Six kinds written for the Ghost, with no other tool behind them. Each target
+ends as `found`, `not_found` or `could_not_test`, with the reason, and the
+three are never merged: a page that blocked the Ghost is not a clean page.
+
+| Kind | What it checks | What it sends |
+|---|---|---|
+| `params` | parameters a page accepts that nothing links to | up to 150 GET requests a page |
+| `xss` | whether a parameter's value runs as script | GET requests with a harmless marker, then the page in a browser |
+| `jwt` | what a captured JSON Web Token says of itself: algorithm, expiry, missing claims | nothing |
+| `jwt_active` | whether the page the token was used on checks its signature | read-only requests with unsigned copies of it |
+| `graphql` | schema, field suggestions, batching, alias and depth limits | a few small queries, never a mutation |
+| `smb_shares` | file shares a sign-in with no user name can list | one SMB 2/3 session per host |
+
+* One request at a time per host, at the project's noise rate (`rps`), no
+  redirects followed, and a pause when the target answers 429 or 503. A
+  target that starts blocking ends as `could_not_test`.
+* `xss` needs the browser that screenshots use. That browser may only reach
+  the page's own host, and only with GET and HEAD. A value that comes back
+  but does not run is written down and is not a finding.
+* `jwt` and `jwt_active` never guess a signing key. Tokens are not stored on
+  the task or in the output: the server takes the token from the captured
+  request (`web_id`) when the Ghost collects the task.
+* `smb_shares` lists shares and up to a few top-level names. It never tries a
+  password, opens a file or writes. It does not speak SMB 1.
 
 ### nmap: which NSE scripts run
 

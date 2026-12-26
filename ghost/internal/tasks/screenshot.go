@@ -193,7 +193,7 @@ func browserPath(args map[string]any) (string, string) {
 // whoever built that host, not for a task.
 func Unsupported() []string {
 	if exe, _ := browserPath(nil); exe == "" {
-		return []string{"screenshot"}
+		return []string{"screenshot", "xss"}
 	}
 	return nil
 }

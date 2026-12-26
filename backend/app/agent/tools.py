@@ -4243,7 +4243,13 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                            "screenshot, nuclei, nuclei_tech, "
                                            "nuclei_confirm, httpx, nslookup, "
                                            "reverse_ip, replay, poc, install, "
-                                           "shell"},
+                                           "shell, params (hidden "
+                                           "parameters), xss (script "
+                                           "injection), graphql, smb_shares "
+                                           "(anonymous share list), jwt "
+                                           "(reads a captured token), "
+                                           "jwt_active (replays it "
+                                           "unsigned)"},
                    "targets": {"type": "string",
                                "description": "hosts or ranges, space or "
                                               "comma separated"},
@@ -4265,7 +4271,12 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                            "aggressive and an extra naming "
                                            "--script, -sC or -A. Use none or "
                                            "banner on a version/banner-only "
-                                           "engagement"},
+                                           "engagement. jwt and jwt_active: "
+                                           "`web_id`, the captured request "
+                                           "holding the token, with its URL "
+                                           "as the one target; never put a "
+                                           "token here. params, xss and "
+                                           "graphql take full URLs"},
                    "priority": {"type": "string",
                                 "enum": ["critical", "high", "normal", "low"],
                                 "description": "default high: someone is "

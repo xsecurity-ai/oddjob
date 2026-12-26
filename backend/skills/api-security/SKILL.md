@@ -8,6 +8,7 @@ triggers:
 roe_tier: active
 ghost_tasks:
   - httpx
+  - graphql
 version: "1.0.0"
 ---
 
@@ -21,7 +22,7 @@ Endpoints are known and you have at least one account, ideally two at different 
 2. Swap object identifiers between users A and B on every read and write of test data you own.
 3. Call privileged functions with the lower account.
 4. Add fields the client never sends, such as role or owner, to create and update requests on your own records.
-5. Check token expiry, signature checking and logout.
+5. Check token expiry, signature checking and logout. For a captured JSON Web Token, the Ghost task `jwt` reads it and `jwt_active` tests its signature check, both by `web_id`.
 6. Stop at proof; never enumerate other people's records.
 
 ## Evidence and reporting

@@ -1228,12 +1228,13 @@ async def delete_contact(project: str, contact_id: int,
 _STANDING_ORDER_FIELDS = (
     "auto_amass", "auto_resolve_ips", "auto_reverse_dns", "auto_vhost",
     "auto_httpx", "kitchen_sink", "auto_nmap", "auto_web", "auto_nuclei",
-    "agentic_testing", "agentic_auto_approve")
+    "agentic_testing", "agentic_auto_approve",
+    "auto_params", "auto_graphql", "auto_shares", "auto_xss", "auto_jwt")
 
 
 def _order_on(field: str, value: object) -> bool:
     """Whether a standing-order column's value counts as switched on."""
-    if field in ("auto_nmap", "auto_web", "auto_nuclei"):
+    if field in ("auto_nmap", "auto_web", "auto_nuclei", "auto_jwt"):
         return value not in (None, "off")
     return bool(value)
 
@@ -1298,7 +1299,9 @@ async def update_project(project: str, body: ProjectUpdate,
         # and an authorisation is changed by saying which way.
         if k in ("validate_secrets", "nmap_aggressive",
                  "autonomy_fire_probes", "auto_version_confirm",
-                 "agentic_testing", "agentic_auto_approve") and v is None:
+                 "agentic_testing", "agentic_auto_approve", "auto_params",
+                 "auto_graphql", "auto_shares", "auto_xss",
+                 "auto_jwt") and v is None:
             continue
         setattr(pr, k, v)
     # Who switched each agentic standing order on: sessions act with those

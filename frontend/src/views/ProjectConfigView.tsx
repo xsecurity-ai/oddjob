@@ -482,7 +482,8 @@ export function ProjectConfigView({ project }: { project: string | null }) {
           placeholder="Acme Security (authorised external assessment)"
           helperText={details.userAgentRandom
             ? 'Ignored while a random User-Agent is rotated. Uncheck to use this.'
-            : `Sent by nmap's http scripts, gobuster, katana, nuclei and httpx.
+            : `Sent by nmap's http scripts, gobuster, katana, nuclei, httpx and
+               Oddjob's own web checks.
                Left empty, each agent uses its own attributable default — not a
                blank header, which some WAFs block outright.`}
           onChange={(e) => setDetails((d) => ({ ...d, userAgent: e.target.value }))} />

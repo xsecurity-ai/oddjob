@@ -82,6 +82,7 @@ NUCLEI_KINDS = frozenset({"nuclei", "nuclei_tech", "nuclei_confirm", "nuclei_das
 #: Every queued check that must be over before a session may start.
 CHECK_KINDS = PORT_KINDS | WEB_SCAN_KINDS | NUCLEI_KINDS | frozenset({
     "vhost", "testssl", "screenshot", "dnsx", "nslookup", "reverse_ip", "poc",
+    "params", "xss", "jwt", "jwt_active", "graphql", "smb_shares",
 })
 _IN_FLIGHT = ("queued", "claimed", "running")
 

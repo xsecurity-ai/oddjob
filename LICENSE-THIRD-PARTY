@@ -181,6 +181,16 @@ attribution is owed for this content; it is noted here for completeness.
 Decepticon's own sandbox runtime and has no equivalent surface in
 Oddjob's task model.
 
+Ghost web and file share checks
+-------------------------------
+The Ghost's `params`, `xss`, `jwt`, `jwt_active`, `graphql` and `smb_shares`
+checks (`ghost/internal/tasks/`) are Oddjob's own code and add no dependency.
+The idea of offering them came from HexStrike AI (MIT,
+https://github.com/0x4m4/hexstrike-ai), and confirming script injection in a
+browser is what Dalfox (MIT, https://github.com/hahwul/dalfox) does. No code or
+word list was copied from either. Arjun (AGPL-3.0), x8 (GPL-3.0) and jwt_tool
+(GPL-3.0) do similar work; they are not used, bundled or derived from.
+
 Natural Earth
 -------------
 `frontend/src/assets/geo/states.json` and `cities.json` are simplified from the

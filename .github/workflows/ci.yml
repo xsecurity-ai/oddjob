@@ -704,6 +704,39 @@ jobs:
             exit 1
           fi
 
+      # Same binary, in the image's own browser: whether a parameter's value
+      # runs as script is decided there, so a desktop Chrome proves nothing.
+      - name: The script injection check, in the image's browser
+        run: |
+          docker run --rm -v /tmp/tasks.test:/tmp/tasks.test:ro \
+            -e ODDJOB_NEED_BROWSER=1 \
+            --entrypoint /tmp/tasks.test ghost-agent \
+            -test.run 'XSSBrowser' -test.v | tee /tmp/xss.log
+          grep -q '^--- PASS' /tmp/xss.log
+          if grep -q '^--- SKIP' /tmp/xss.log; then
+            echo "::error::the script injection tests skipped — the image has no browser"
+            exit 1
+          fi
+
+      - name: The file share check, against a real Samba
+        run: |
+          docker run -d --rm --name oddjob-smb-test \
+            -v "$PWD/scripts/smb-test-server.sh:/run.sh:ro" alpine:3 sh /run.sh
+          trap 'docker stop oddjob-smb-test >/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            docker exec oddjob-smb-test nc -z 127.0.0.1 445 && break
+            sleep 1
+          done
+          docker run --rm -v /tmp/tasks.test:/tmp/tasks.test:ro \
+            --network container:oddjob-smb-test -e ODDJOB_TEST_SMB=127.0.0.1:445 \
+            --entrypoint /tmp/tasks.test ghost-agent \
+            -test.run 'SambaLive' -test.v | tee /tmp/smb.log
+          grep -q '^--- PASS' /tmp/smb.log
+          if grep -q '^--- SKIP' /tmp/smb.log; then
+            echo "::error::the Samba test skipped"
+            exit 1
+          fi
+
       # The image is what most deployments run, so its version is checked
       # the same way the binary's is: an image that reports a dev version
       # must never be publishable, and images.yml builds it identically.
