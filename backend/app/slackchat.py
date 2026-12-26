@@ -1102,13 +1102,15 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
         if not authz.ok:
             return authz.refusal
 
+        from .mcpclient import tools_for as external_tools
         pr = authz.project
         names = await _known_names(session, workspace_key(bot_token))
         transcript, _n = build_transcript(
             inc.history or [{"user": inc.user, "text": inc.text}],
             bot_user_id, names)
 
-        tools = tools_for(session, authz)
+        tools = tools_for(session, authz) + await external_tools(
+            session, pr, authz.user, authz.role, "slack", authz.data_writes)
         writes = WRITES_ON if (authz.data_writes or authz.members) else WRITES_OFF
         system = SYSTEM.format(
             code=pr.code, client=f" for {pr.client}" if pr.client else "",

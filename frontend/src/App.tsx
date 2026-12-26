@@ -495,7 +495,7 @@ export default function App() {
     health: <HealthView />,
     overview: <OverviewView project={scope} />,
     skills: <SkillsView siteAdmin={siteAdmin} project={scope} />,
-    tools: <ToolsView siteAdmin={siteAdmin} />,
+    tools: <ToolsView siteAdmin={siteAdmin} project={scope} />,
     users: <UsersView />,
     profile: <ProfileView />,
   }

@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
 
-from .. import tooldefs
+from .. import mcpclient, tooldefs
 from ..db import SessionLocal, release
 from ..dossier import preload
 from ..models import (
@@ -433,6 +433,8 @@ async def _turn(mission_id: int, token: str) -> None:
         tools = [t for t in build(ts, pr, user, allow, role=role, focus=focus,
                                   supplied=supplied, touched=touched)
                  if t.name in (writes if t.writes else reads)]
+        if not is_session:
+            tools += await mcpclient.tools_for(ts, pr, user, role, "mission", allow)
         if focus is not None:
             tools = [_own_packets(ts, t, focus) if t.name == "get_web_packet"
                      else t for t in tools]

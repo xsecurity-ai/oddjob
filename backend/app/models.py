@@ -6773,6 +6773,54 @@ class ToolCallDay(Base):
     failed: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+class McpServer(Base, TimestampMixin):
+    """Somebody else's MCP server whose tools our agents may be given.
+
+    See app/mcpclient.py for what is and is not trusted about one.
+    """
+    __tablename__ = "mcp_servers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: Part of every tool's name, so it never changes.
+    slug: Mapped[str] = mapped_column(String(20), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    url: Mapped[str] = mapped_column(String(500))
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    #: Keys of `mcpclient.AGENTS`.
+    agents: Mapped[list] = mapped_column(JSON, nullable=False)
+    #: The header its key is sent in, and the key: see app/secretcrypto.py.
+    header: Mapped[str] = mapped_column(String(64), nullable=False)
+    secret: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    secret_enc: Mapped[str | None] = mapped_column(Text)
+    enc_alg: Mapped[str | None] = mapped_column(String(64))
+    enc_key_id: Mapped[str | None] = mapped_column(String(64))
+    #: What it offered when a site admin last asked.
+    tools: Mapped[list | None] = mapped_column(JSON)
+    tools_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Null once it has worked again.
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+
+class ProjectMcpServer(Base):
+    """An admin of this project allowed its data to be sent to this server."""
+    __tablename__ = "project_mcp_servers"
+
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    server_id: Mapped[int] = mapped_column(
+        ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True, index=True)
+    allowed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    allowed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class ToolConfirmation(Base):
     """A delete that was previewed and not yet carried out.
 

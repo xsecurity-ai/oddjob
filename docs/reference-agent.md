@@ -51,7 +51,7 @@ target. MCP clients read it with `target_dossier`, or from
 
 ### Tools and agents at a glance
 
-**AI → Tools** has two tabs.
+**AI → Tools** has three tabs.
 
 - **Tools**: every tool, who can use it, and a switch to turn it off for the whole
   site. A tool that is off is offered to no agent and refused to MCP clients. The
@@ -62,9 +62,40 @@ target. MCP clients read it with `target_dossier`, or from
   what each is for, its model and limits, whether it is on and where that is set.
   Site admins see its model calls and tokens too.
 
+- **MCP servers**: tools of servers outside Oddjob. See
+  [External MCP servers](#external-mcp-servers).
+
 A tool cannot be written in the page: that would run code on the server. Add a
 [skill](reference.md) for a way of working, or a script PoC for something to run
 from a Ghost.
+
+### External MCP servers
+
+An agent can be given the tools of somebody else's MCP server. What it passes to
+them leaves Oddjob, so several people's decisions stand in between:
+
+1. A site admin adds the server under **AI → Tools → MCP servers**: a name, an
+   `https://` address and, if it needs one, a key. It starts off. Oddjob never starts
+   a server from a command.
+2. **Read tools** connects and lists what it offers. Oddjob keeps that list. A tool
+   that is new or changed at a later read waits for approval again.
+3. The site admin switches the server on, and chooses who may use it: the assistant,
+   the Slack assistant or AI Tasks. Agentic testing sessions never can.
+4. An admin of each project allows it for that project. Until then none of the
+   project's data goes there.
+
+Every call waits for a person unless a site admin turns **Require Approval** off for
+that tool, or auto-approve is on for the chat. A call that names a host outside the
+project's scope is refused. Each call is audited by tool and server, without its
+arguments. What a server answers is marked as untrusted, and only its text is kept.
+
+The key is stored like the other secrets, encrypted when `ODDJOB_SECRET_ENC_KEY` is
+set, and is never shown again. Moving a server to another host removes its key, its
+tools and every project's permission.
+
+A server on an internal address is refused. To allow one, set its network in the
+environment, for example `ODDJOB_MCP_NETWORKS=192.0.2.0/28`. A server given by an
+address in such a network may also use `http://`.
 
 ### Writing remediation automatically
 

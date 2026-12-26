@@ -6,6 +6,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AgentRoster } from '../components/AgentRoster'
 import { DataTable } from '../components/DataTable'
+import { McpServers } from '../components/McpServers'
 import { NameCell, WrapCell } from '../components/NameCell'
 import { req } from '../lib/api'
 import type { ColumnDef } from '../lib/columns'
@@ -50,16 +51,20 @@ function Args({ title, args }: { title: string; args: Arg[] }) {
 }
 
 /** The tools a model can call here, and the agents that call them. */
-export function ToolsView({ siteAdmin }: { siteAdmin: boolean }) {
-  const [tab, setTab] = useState<'tools' | 'agents'>('tools')
+export function ToolsView({ siteAdmin, project }: {
+  siteAdmin: boolean; project: string | null
+}) {
+  const [tab, setTab] = useState<'tools' | 'agents' | 'servers'>('tools')
   return (
     <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0, display: 'flex',
                flexDirection: 'column' }}>
-      <Tabs value={tab} onChange={(_, v) => setTab(v as 'tools' | 'agents')} sx={TAB_SX}>
+      <Tabs value={tab} onChange={(_, v) => setTab(v as 'tools' | 'agents' | 'servers')} sx={TAB_SX}>
         <Tab value="tools" label="Tools" />
         <Tab value="agents" label="Agents" />
+        <Tab value="servers" label="MCP servers" />
       </Tabs>
-      {tab === 'tools' ? <ToolList /> : <AgentRoster siteAdmin={siteAdmin} />}
+      {tab === 'tools' ? <ToolList /> : tab === 'agents' ? <AgentRoster siteAdmin={siteAdmin} />
+        : <McpServers key={project} project={project} />}
     </Box>
   )
 }

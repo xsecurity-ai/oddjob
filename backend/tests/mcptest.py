@@ -1777,7 +1777,7 @@ NEVER_EXPOSED = {
                 "The first slice ships the endpoints and no MCP tool, so "
                 "there is nothing to reach yet",
     **dict.fromkeys(("/categories", "/templates", "/browser-sessions",
-                     "/settings", "/users", "/groups", "/site"),
+                     "/settings", "/users", "/groups", "/site", "/mcp-servers"),
                     "reached through POST /api/tools/run, which holds the list "
                     "in app/tooldefs.py; tests/toolcoverage.py accounts for "
                     "every one of its routes"),

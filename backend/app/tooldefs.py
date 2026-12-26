@@ -620,6 +620,10 @@ OPS: tuple[Op, ...] = (
            P("limit", "integer", "At most 100; default 20", where="query"),
            # Not `offset`: the route says itself where the next page starts.
            P("start", "integer", "next_start of the last page", where="query"))),
+    _read("list_mcp_servers", "List external MCP servers",
+          "External MCP servers, whether each works and what it offers. Says "
+          "whether this engagement allows it. A person adds and allows them.",
+          "/api/mcp-servers"),
     # ------------------------------------------------- reads MCP had alone
     _agent_read("overview", "Show dashboard",
                 "Dashboard numbers: findings by severity, coverage, recent "
@@ -924,7 +928,13 @@ def min_role(name: str) -> str:
     return "user" if role == "readonly" else role
 
 
+#: What the name of every external MCP server's tool starts with.
+EXTERNAL = "ext_"
+
+
 def default_approval(name: str) -> bool:
+    if name.startswith(EXTERNAL):
+        return True
     op = BY_NAME.get(name)
     return name in DANGEROUS or bool(op and op.kind == "delete")
 

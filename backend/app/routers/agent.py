@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import dossier, logbook
+from .. import dossier, logbook, mcpclient
 from ..agent import (
     AgentError,
     Focus,
@@ -1243,6 +1243,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
     supplied: set[int] = set()
     tools = build(session, pr, user, allow, scope_ids=scope, role=role,
                   focus=focus, supplied=supplied)
+    tools += await mcpclient.tools_for(session, pr, user, role, "assistant", allow)
     if pr is None:
         n = "every project" if scope is None else f"{len(scope)} project(s)"
         system = SYSTEM.format(

@@ -168,6 +168,11 @@ async def set_policy(name: str, body: PolicyIn,
         raise HTTPException(404, f"no tool {name!r}")
     if body.require_approval is not None and not row["writes"]:
         raise HTTPException(404, f"no tool {name!r} that changes anything")
+    return await store_policy(session, user, name, body)
+
+
+async def store_policy(session: AsyncSession, user: User, name: str, body: PolicyIn) -> dict:
+    """Keep a site admin's answer about one tool. The caller checked both."""
     default = tooldefs.default_approval(name)
     policy = await session.get(ToolPolicy, name)
     approval = policy.require_approval if policy else default
