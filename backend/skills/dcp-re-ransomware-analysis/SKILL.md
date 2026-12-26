@@ -1,7 +1,7 @@
 ---
 name: "Ransomware Analysis"
 description: "Ransomware family identification and analysis — encryption scheme identification, key recovery techniques, ransom note parsing, shadow copy/recovery inhibition analysis, decryptor availability check, and IOC extraction for common ransomware families."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

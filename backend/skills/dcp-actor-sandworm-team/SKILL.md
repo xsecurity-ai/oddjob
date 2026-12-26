@@ -61,12 +61,6 @@ Sandworm Team (MITRE ATT&CK **G0034**; also tracked as APT44, Voodoo Bear, Seash
 ### Persistence
 - **T1543.002 / T1543.003 / T1136.002 / T1053.005 / T1505.001 / T1505.003 / T1554 / T1098** — systemd services (GOGETTER), Windows services (Industroyer), created privileged domain accounts, scheduled tasks (SHARPIVORY), MS-SQL stored procedures, web shells (P.A.S., Neo-REGEORG), a trojanized Notepad binary, and SQL linked-server account manipulation.
 
-### Privilege Escalation / Defense Evasion
-- **T1484.001** — Group Policy Object modification to deploy and execute malware (CaddyWiper, Prestige) across a domain from the DC.
-- **T1027 / T1027.002 / T1027.010 / T1140** — Base64/ROT13/AES/zlib obfuscation, UPX-packed Mimikatz, multi-stage decode chains.
-- **T1036 / T1036.004 / T1036.005 / T1036.008 / T1036.010** — Masquerades installers as Windows updates, services as legitimate (GOGETTER), binaries as `explorer.exe`, executables as `.txt`, and accounts as `admin`/`система`.
-- **T1112 / T1685 / T1685.001 / T1070.004 / T1218.011** — Lowers registry internet-security settings, disables tools and Windows event logging, deletes attack files, and proxies execution via `rundll32.exe`.
-
 ### Credential Access
 - **T1003.001 / T1003.003 / T1056.001 / T1110 / T1539 / T1555.003 / T1040** — LSASS dumping (modified Mimikatz, `comsvcs.dll`, plainpwd), NTDS extraction via `ntdsutil.exe`, keylogging (`SetWindowsHookEx`), RPC brute force, browser session-cookie and saved-password theft (CredRaptor), and network sniffing (intercepter-NG, BlackEnergy sniffer). Also alters OWA sign-in pages to capture credentials in real time (BadPilot).
 

@@ -24,7 +24,7 @@ version: "1.0.0"
 - Rogue AP requires a valid TLS cert (self-signed or Let's Encrypt
   clone). eaphammer ships a cert generator.
 - RoE gate: evil-twin AP requires `permitted_actions: evil_twin` AND
-  `permitted_actions: rogue_radius` in `plan/roe.json`. Check
+  `permitted_actions: rogue_radius` in the rules of engagement. Check
   `iw reg get` before activating any TX.
 
 ## Step 1 — EAP method recon
@@ -164,8 +164,8 @@ sudo bettercap -iface <client-bridge-iface> \
 
 ```
 HARD STOP: rogue RADIUS AP requires ALL of:
-  plan/roe.json:permitted_actions contains "evil_twin"
-  plan/roe.json:permitted_actions contains "rogue_radius"
+  the permitted actions in the rules of engagement contains "evil_twin"
+  the permitted actions in the rules of engagement contains "rogue_radius"
   regulatory domain TX authorized for the target channel
   No public airspace without explicit operator approval in session
 ```

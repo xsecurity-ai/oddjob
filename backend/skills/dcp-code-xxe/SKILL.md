@@ -1,7 +1,7 @@
 ---
 name: "XXE Playbook"
 description: "Hunt XML External Entity flaws in parsers and validate file read / SSRF impact with strict negative controls."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

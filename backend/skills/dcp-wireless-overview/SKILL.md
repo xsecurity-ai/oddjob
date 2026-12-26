@@ -20,7 +20,6 @@ version: "1.0.0"
 | get_skill("dcp-wireless-wpa2-psk") | `WPA2 PSK`, `WPA PSK` | T1040, T1110.001 | shipped |
 | get_skill("dcp-wireless-wpa3-sae") | `WPA3 SAE`, `WPA2 WPA3` transition mode | T1557, T1040 | shipped |
 | get_skill("dcp-wireless-wpa-enterprise-eap") | `MGT`, `WPA-Enterprise`, `802.1X` | T1557, T1110.001 | shipped |
-| get_skill("dcp-wireless-wps-pixie-dust") | WPS column non-empty, `WPS` flag in wash | T1110.001, T1040 | shipped |
 | get_skill("dcp-wireless-evil-twin-karma") | Open / PSK, PNL probe leakage, captive portal | T1557, T1556 | shipped |
 | get_skill("dcp-wireless-deauth-pmf") | Any target needing client reconnect or 802.11w posture finding | T1498, T1040 | shipped |
 | get_skill("dcp-wireless-krack-fragattacks") | Legacy / embedded supplicant, key-reinstallation / fragmentation test | T1557, T1040 | shipped |
@@ -34,7 +33,7 @@ version: "1.0.0"
 Leaf skills require the configured mode and its actual hardware access:
 
 ```
-mode = plan/roe.json:machine_enforcement.wireless.mode
+mode = the wireless mode agreed in the rules of engagement
   "in_sandbox"  → USB passthrough, monitor mode inside Kali
   "dropbox"     → ssh <dropbox> -- '<cmd>' for every wireless op
   "none"        → refuse, return outcome=blocked
@@ -57,14 +56,3 @@ After selecting the primary leaf, always check:
   - deauth-pmf: needed if Path B (four-way) is chosen OR as standalone PMF finding
   - krack-fragattacks: applicable when target is legacy/embedded/poor-patch-cadence
 ```
-
-## KG node contract
-
-All wireless leaf skills use the same node types:
-
-| Node kind | Typical props |
-|---|---|
-| `Network` | ssid, bssid, channel, crypto, pmf_state |
-| `Host` | mac, oui, last_seen_bssid |
-| `Credential` | secret_type, ssid, bssid, psk/eap_identity/eap_challenge |
-| `Finding` | title, cve_ids (if applicable), severity, remediation |

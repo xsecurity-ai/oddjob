@@ -1,7 +1,7 @@
 ---
 name: "DOM Clobbering"
 description: "DOM clobbering — abuse named HTML elements to overwrite JavaScript global variables, bypass CSP, hijack object property lookups."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: "Bug Bounty Hunting Methodology"
 description: "Bug bounty white-box hunting methodology. Load when the target is an open-source project with a security advisory program, bug bounty, or responsible disclosure policy."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -54,7 +54,6 @@ Where does untrusted input enter the system? Trace these sources:
 - Deserialization of user-controlled data (pickle, YAML, JSON with class hints)
 - IPC channels, WebSocket messages, MCP tool inputs
 
-For each source, add an ENTRYPOINT node:
 ```
 # record this in Oddjob: add_finding or record_fact
 ```
@@ -66,8 +65,6 @@ What is the most valuable thing an attacker could reach?
 - Database contents / PII
 - Secret keys / credentials
 - File system read/write
-
-Add CROWN_JEWEL nodes for each.
 
 ### Step 4 — Trace source → sink
 For each entrypoint, trace the data flow to dangerous sinks:

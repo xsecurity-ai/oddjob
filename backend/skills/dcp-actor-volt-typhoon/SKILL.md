@@ -65,14 +65,6 @@ Volt Typhoon is a People's Republic of China (PRC) state-sponsored cyber actor a
 - **T1068** — Exploits OS and network-service vulnerabilities for escalation.
 - **T1078.002** — Reuses harvested domain admin credentials to operate at elevated privilege.
 
-### Defense Evasion
-- **T1070.001 / T1070.004 / T1070.007** — Selectively clears Windows event logs, deletes working directories (`rd /S`), and scrubs IP addresses from server logs.
-- **T1027.002** — UPX-packs tools (BrightmetricAgent.exe, ScanLine).
-- **T1036.004 / T1036.005 / T1036.008** — Masquerades process/service names (KV Botnet renames to `[kworker/0:1]`), uses legitimate-looking filenames (`cisco_up.exe`, `Win.exe`), and appends `.gif` to exfil archives of ntds.dit.
-- **T1112** — `netsh` PortProxy registry modification.
-- **T1497.001** — System checks to detect virtualized/sandbox environments.
-- **T1140** — Base64 decode and deobfuscation (incl. via certutil).
-
 ### Credential Access
 - **T1003.001** — Attempts LSASS memory access for hashed credentials.
 - **T1003.003** — Uses `ntdsutil` to create domain controller install media containing the NTDS database; dumps ntds.dit.

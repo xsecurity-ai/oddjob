@@ -1,7 +1,7 @@
 ---
 name: "Web Application Reconnaissance — Hub"
 description: "Web application enumeration hub — directory/file fuzzing, vhost discovery, API enumeration, CMS scanning, WAF detection, auth surface mapping, cookie audit."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -22,7 +22,7 @@ Sub-skills under this directory:
 
 ## Tag-Driven Fast Paths
 
-When the orchestrator passes challenge tags, skip straight to the matching sub-skill:
+When challenge tags are known, skip straight to the matching sub-skill:
 
 | Tag | First action | Sub-skill to load |
 |-----|-------------|-------------------|

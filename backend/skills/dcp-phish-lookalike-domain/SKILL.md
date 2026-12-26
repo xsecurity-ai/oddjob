@@ -31,7 +31,7 @@ PY
 ```
 
 - NEVER pick a name confusable with a DIFFERENT customer's brand
-  (`plan/roe.json` scope only).
+  (the rules of engagement scope only).
 
 ## DNS
 
@@ -61,14 +61,6 @@ dig +short login.acme-portal.example
 # check SPF/DKIM/DMARC alignment with a test send to a controlled box
 swaks --to test@controlled.example --from it@acme-portal.example --server localhost
 ```
-
-## Evidence
-
-Record the domain, registration date, and DNS records in
-`plan/phisher/infrastructure.md`; this feeds the mandatory
-`lure-deconfliction` handshake payload (the blue team needs the lure
-domain + registration date). Create an `Infrastructure` node in the
-knowledge graph.
 
 ## Failsafe
 

@@ -1,7 +1,7 @@
 ---
 name: "Reverser Skill Catalog"
 description: "Root pointer for the binary reversing lane. Covers triage, Radare2 fallback, string extraction, packer unpacking, virtualized protectors, symbol risk, ROP, Ghidra deep analysis, and firmware extraction."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -18,7 +18,6 @@ version: "1.0.0"
 | get_skill("dcp-re-virtualized-protectors") | VMProtect / VMP2 / Themida workflow |
 | get_skill("dcp-re-rop-chain")         | Gadget hunting for exploit dev |
 | get_skill("dcp-re-anti-debug-bypass") | IsDebuggerPresent, ptrace, NtGlobalFlag |
-| (a skill not ported to Oddjob)            | Deep Ghidra analysis — decompile, xrefs, imports, P-code |
 | get_skill("dcp-re-windows-internals") | Defensive driver exposure assessment in disposable Windows VMs |
 | get_skill("dcp-re-game-security")     | Self-hosted game client, protocol, replay, and server-authority research |
 

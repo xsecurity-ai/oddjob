@@ -1,7 +1,7 @@
 ---
 name: "ANY.RUN TI Lookup"
 description: "ANY.RUN Threat Intelligence Lookup workflow — query hashes, domains, IPs, and behavioral indicators against ANY.RUN's sandbox corpus. Covers TI Lookup query syntax, search operators, free tier constraints, result correlation with engagement findings, and integration with sandbox analysis."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: "Active Reconnaissance Knowledge Base"
 description: "Active target probing — port scanning, service detection, vulnerability scanning, banner grabbing, web directory fuzzing, SSL/TLS analysis."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

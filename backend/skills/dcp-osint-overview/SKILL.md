@@ -1,7 +1,7 @@
 ---
 name: "OSINT-Only Operator Skill Catalog"
 description: "Use when the engagement requires passive reconnaissance only — no packets to the target's authoritative infrastructure. Splits off from the Recon agent so bug-bounty and pre-engagement work can run with outbound-only network policy. Maltego, Shodan, Censys, Hunter.io, breach-data lookups, GitHub code search, Wayback Machine archives, certificate transparency, BGP/ASN mapping."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

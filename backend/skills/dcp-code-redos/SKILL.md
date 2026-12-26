@@ -1,7 +1,7 @@
 ---
 name: "ReDoS Hunting Playbook"
 description: "Hunt ReDoS (CWE-1333, Catastrophic Backtracking) — identify regexes with nested quantifiers or overlapping alternation that cause super-linear matching time, trace tainted input paths to regex sinks, demonstrate timing PoC, and validate with response-time delta. Covers PCRE/RE2/V8/Python re engine differences. Triggers on: 'ReDoS', 'regex denial', 'catastrophic backtracking', 'redos', 'regex complexity', 'nested quantifiers', 'regex amplification', 'CWE-1333'."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -164,7 +164,7 @@ for n in [10, 100, 500, 1000, 5000, 10000]:
 
 ## 6. Validate Finding Contract
 
-Use reproduction with a negative control with:
+Reproduce with a negative control, using:
 
 ```
 success_patterns:
@@ -210,14 +210,3 @@ but causes CPU spike before the limit kicks in.
 | Unauthenticated endpoint, n=10K → 10s+ | AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H | 7.5 |
 | Authenticated, single user DoS | AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H | 6.5 |
 | Async framework (entire event loop blocked) | AV:N/AC:L/PR:N/UI:N/S:C/C:N/I:N/A:H | 8.6 |
-
-## 9. Chain Promotion
-
-ReDoS alone is a DoS primitive. Promote via:
-- `enables` edge to availability impact node
-- If the endpoint is in a critical auth or payment path → escalate severity
-- If the regex also leaks match groups (regex injection) → dual vuln class
-
-```
-# record this in Oddjob: add_finding or record_fact
-```

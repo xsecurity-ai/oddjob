@@ -1,7 +1,7 @@
 ---
 name: "Packer Unpacking Playbook"
 description: "Identify and unpack common binary packers — UPX, ASPack, Themida, VMProtect, MPRESS, PECompact, Enigma."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

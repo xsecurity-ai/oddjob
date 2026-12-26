@@ -1,7 +1,7 @@
 ---
 name: "Wireless Network Security Reconnaissance Knowledge Base"
 description: "Wireless network security reconnaissance — WiFi analysis, Bluetooth assessment, RFID/NFC evaluation, signal capture, protocol analysis, encryption testing, rogue device detection."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

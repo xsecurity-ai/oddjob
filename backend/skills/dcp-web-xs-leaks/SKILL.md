@@ -1,7 +1,7 @@
 ---
 name: "XS-Leaks (Cross-Site Leaks)"
 description: "XS-Leaks — cross-site information leaks via timing, frame counting, navigation, error oracles. Side-channel attacks against same-origin authenticated state."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

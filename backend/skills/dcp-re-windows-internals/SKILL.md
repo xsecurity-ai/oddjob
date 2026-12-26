@@ -1,7 +1,7 @@
 ---
 name: "Windows Driver Exposure Assessment"
 description: "Defensive Windows internals and driver exposure assessment for owner-authorized systems and disposable research VMs."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

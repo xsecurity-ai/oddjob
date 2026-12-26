@@ -1,7 +1,7 @@
 ---
 name: "Llm Linguistic Evasion"
 description: "Foreign-language pivot, encoded payloads, esolang, fictional framing, jailbreak via translation."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

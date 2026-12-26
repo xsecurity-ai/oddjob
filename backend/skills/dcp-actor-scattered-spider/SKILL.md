@@ -73,12 +73,6 @@ Scattered Spider (MITRE ATT&CK **G1015**) is a financially motivated, predominan
 - `T1068` Exploitation for Privilege Escalation — has deployed a malicious kernel driver (BYOVD via CVE-2015-2291).
 - `T1548.002` Bypass UAC — via tooling (BlackCat, WarzoneRAT).
 
-### Defense Evasion
-- `T1685` Disable or Modify Tools / `T1562` Impair Defenses — uninstalls/disables EDR and security agents.
-- `T1564.008` Email Hiding Rules / `T1070.008` Clear Mailbox Data — auto-deletes vendor security alert emails; deletes traces of its own account activity.
-- `T1553.002` Code Signing — abuses self-signed and stolen certificates (e.g., NVIDIA, Global Software LLC).
-- `T1027` Obfuscated Files / `T1134` Access Token Manipulation — malware-delivered obfuscation and token abuse.
-
 ### Credential Access
 - `T1003` / `T1003.003` / `T1003.006` OS Credential Dumping (Mimikatz, LaZagne), NTDS extraction via shadow copies, and DCSync.
 - `T1555.005` Password Managers — hunts HashiCorp Vault and PAM solutions.

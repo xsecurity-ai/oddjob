@@ -1,7 +1,7 @@
 ---
 name: "HTTP Parameter Pollution (HPP)"
 description: "HTTP Parameter Pollution — parser discrepancies between proxy/server/app, WAF bypass, auth/ACL bypass, injection delivery."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -181,7 +181,6 @@ Remediation: canonicalize duplicates **before** auth/inspection; reject duplicat
 
 ## Cross-references
 
-- WAF bypass payload obfuscation: (a skill not ported to Oddjob)
 - SQLi chain: get_skill("dcp-web-sqli")
 - BFLA / IDOR via param shadowing: get_skill("dcp-web-bfla")
 - HTTP smuggling (related parser-discrepancy class): get_skill("dcp-web-smuggling")

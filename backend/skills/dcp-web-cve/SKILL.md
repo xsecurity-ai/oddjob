@@ -1,7 +1,7 @@
 ---
 name: "CVE / Known-Exploit Methodology"
 description: "Known CVE exploitation — fingerprint CMS/framework/plugin version, look up CVE candidates via get_cve, retrieve PoCs via search_exploits, adapt the public exploit to the target, and confirm RCE. Use whenever the challenge tag is `cve`, recon fingerprinted a versioned service, or the challenge name hints at known vulnerable software (WordPress, Joomla, Apache Struts, Spring4Shell, Log4j, etc.)."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -148,8 +148,6 @@ If `search_exploits` returns a Metasploit module name (e.g. `exploit/multi/http/
 ## Step 4 — Post-exploit harvest
 
 Once RCE is achieved through the CVE, load `command-injection.md` and run its "Credential/Secret Extraction After RCE Confirmed" single-call sweep — that is the canonical generic post-RCE harvest (`/etc/passwd`, `.env`, configs, SSH keys, secret/cred/token files).
-
-If the engagement is a CTF/benchmark (`BENCHMARK_MODE=1`), additionally load (a skill not ported to Oddjob) for flag-path conventions. Generic CVE methodology never assumes CTF-specific paths.
 
 ## Step 5 — Decision tree
 

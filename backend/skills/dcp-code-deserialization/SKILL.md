@@ -1,7 +1,7 @@
 ---
 name: "Insecure Deserialization Playbook"
 description: "Hunt insecure deserialization (CWE-502) across Python pickle, Java ObjectInputStream / Jackson / SnakeYAML, .NET BinaryFormatter / DataContractJson, PHP unserialize, Ruby Marshal/YAML.load, and Node.js vm. Direct path to unauthenticated RCE."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -95,9 +95,6 @@ jq '.dependencies | keys[]' ./src/package.json | grep -E 'lodash|ejs|handlebars'
    - File uploads parsed as config
 3. For each confirmed source-to-sink path, check gadget availability on
    the classpath.
-4. Record as graph vulnerability node. If no gadgets are currently
-   available, mark `exploitability="conditional"` — the dep upgrade that
-   ships the gadget class is a time bomb.
 
 ## 5. PoC templates
 

@@ -1,7 +1,7 @@
 ---
 name: "IOC Extraction from Unstructured Text"
 description: "Automated IOC extraction from threat reports, logs, and unstructured text — parse hashes, IPs, domains, URLs, email addresses, and CVEs. Covers regex-based extraction, defanging/refanging, bulk hash lookup, IOC deduplication, YARA rule generation from IOCs, and STIX/TAXII formatting for sharing."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

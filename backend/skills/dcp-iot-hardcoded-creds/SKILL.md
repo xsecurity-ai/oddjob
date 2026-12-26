@@ -225,7 +225,6 @@ mkdir -p "$EVDIR"
 john /tmp/unshadowed.txt --show > "$EVDIR/cracked_passwords.txt"
 cp /tmp/all_strings.txt "$EVDIR/strings_all.txt"
 
-# Record each finding as a credential node
 # record this in Oddjob: add_finding or record_fact
 ```
 

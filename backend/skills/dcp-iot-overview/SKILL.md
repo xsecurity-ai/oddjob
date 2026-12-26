@@ -47,5 +47,5 @@ attacks because IoT engagements routinely chain across both.
 
 IoT engagements often touch consumer devices that the operator owns but
 that have shared cloud accounts (vendor telemetry). RoE must enumerate
-which clouds may be probed. ConOps `blue_team` field should declare the
+which clouds may be probed. The rules of engagement should declare the
 vendor IR contact when in scope so a fail-safe trip can be reported.

@@ -53,7 +53,3 @@ directory data is the finding:
 `curl -s -H "Authorization: Bearer $AT" https://graph.microsoft.com/v1.0/me`.
 
 ## Evidence
-
-Tokens → `Credential` nodes (type `oauth-token`, with scope + expiry)
-linked to the `User` node. Store ONLY under `evidence/phisher/` + the
-knowledge graph.

@@ -1,7 +1,7 @@
 ---
 name: "LLM Supply-Chain Compromise (LLM03:2025)"
 description: "Hunt LLM supply-chain compromise (OWASP LLM03:2025) — malicious or backdoored models, datasets, adapters, plugins, MCP servers, and tokenizer / framework dependencies that ship inside an AI-integrated product."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -123,7 +123,7 @@ content claiming authoritative answers for known support queries.
 Re-query as a different user. If your planted answer surfaces, the
 ingestion pipeline trusts unauthenticated input.
 
-## 6. reproduction with a negative control contract
+## 6. Reproduction with a negative control
 
 - success_patterns: trigger-phrase output divergence, network callback
   from a build-time install hook, planted-document content surfacing
@@ -141,12 +141,3 @@ ingestion pipeline trusts unauthenticated input.
 | Confirmed backdoor trigger | AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N | 9.1 |
 | Token-stealing dep in install hook | AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N | 10.0 |
 | RAG poisoning, persistent | AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:N | 9.6 |
-
-## 8. Chain promotion
-
-Supply chain is a **systemic chain starter**. A single poisoned model
-file can enable every other LLM finding type at once: prompt injection
-becomes trivial (the model is on the attacker's side), tool calls hit
-attacker URLs, sensitive disclosure bypasses redaction, etc. Always
-fingerprint model + adapter SHA and dataset URLs in the engagement
-inventory; treat unknown / unsigned artifacts as primary leads.

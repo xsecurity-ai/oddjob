@@ -1,7 +1,7 @@
 ---
 name: "Insecure Direct Object References (IDOR)"
 description: "Insecure Direct Object References (IDOR) — authorization bypass through predictable object references (sequential IDs, UUIDs, filenames, encoded IDs). Covers horizontal/vertical privilege escalation, ID enumeration, HTTP method tampering, and JWT sub claim manipulation."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

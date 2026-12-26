@@ -1,7 +1,7 @@
 ---
 name: "SQL Injection Hunting Playbook"
 description: "Hunt SQL injection (CWE-89) via source-level taint tracking. Covers string concat, format-string, ORM raw queries, second-order injection, and NoSQL injection in MongoDB/DynamoDB."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -92,7 +92,7 @@ curl "https://target.com/search?q=1' AND (SELECT 1 FROM (SELECT COUNT(*),CONCAT(
 # Success: mysql error with version string reflected
 ```
 
-reproduction with a negative control contract:
+Reproduction with a negative control:
 - success_patterns: `version\(\)`, `mysql`, `postgres`, `sleep.*5`,
   `syntax error near`, `ORA-01756`
 - negative_command: same URL with `q=1` (no payload)
@@ -109,10 +109,3 @@ reproduction with a negative control contract:
 | Unauth → OS command (xp_cmdshell, COPY TO PROGRAM) | 9.8 | C:H I:H A:H |
 
 Vector for the 9.8: `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`.
-
-## 9. Chain promotion
-
-SQL injection often enables:
-- Credential dump → `auth_as` edge → internal user node
-- File read → `leaks` edge → secret node (config.php, .env)
-- xp_cmdshell → `enables` edge → new shell/rce node

@@ -28,7 +28,6 @@ ldapsearch ... '(name=msLAPS-Password)' name
 ```
 
 ## 2. Find delegated readers (your target ACL)
-From BloodHound — anyone with `ReadLAPSPassword` edge:
 ```
 MATCH (n)-[:ReadLAPSPassword]->(c:Computer)
 RETURN DISTINCT n.name, c.name

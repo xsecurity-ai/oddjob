@@ -1,7 +1,7 @@
 ---
 name: "Trust Boundary Analysis"
 description: "Trust boundary mapping and startup sequence audit for developer tools, CLI apps, and plugin systems. Load when the target is a developer tool, CLI, IDE extension, or any application that loads config from the current directory."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -94,22 +94,6 @@ Check: Are plugins/tools loaded from project-level config BEFORE any user
 confirmation? MCP servers, language server plugins, and build tool extensions
 are common vectors.
 
-## Trust Boundary Graph Modeling
-
-Map the attack flow as a chain in the knowledge graph:
-
-```
-ENTRYPOINT (malicious .env file in cloned repo)
-  → enables → ENV_INJECT (process.env poisoned)
-    → enables → SHELL_EXEC (spawn with shell:true)
-      → reaches → CROWN_JEWEL (arbitrary code execution)
-```
-
-Use low edge weights (0.2–0.4) for automatic/silent steps. Use higher weights
-(1.0+) for steps requiring user interaction.
-
-Then call `writing the chain into the finding` to surface the cheapest paths.
-
 ## Shell Quoting Vulnerabilities
 
 When config values flow into shell commands, check for:
@@ -122,7 +106,7 @@ When config values flow into shell commands, check for:
 For each, the PoC pattern is:
 - Craft input that breaks out of the quoting context
 - Inject a command that proves execution (`id`, `env`, write a sentinel file)
-- Use reproduction with a negative control with the sentinel as the success pattern
+- Reproduce with a negative control, using the sentinel as the success pattern
 
 ## Negative Control
 

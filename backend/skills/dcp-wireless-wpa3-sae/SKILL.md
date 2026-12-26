@@ -154,13 +154,9 @@ the PSK directly from the user:
 
 ## Evidence
 
-On successful downgrade or PSK recovery, write a `Credential` node:
-
 ```python
 # record this in Oddjob: add_finding or record_fact
 ```
-
-Always write a `Finding` node for the PMF state regardless of crack outcome:
 
 ```python
 # record this in Oddjob: add_finding or record_fact
@@ -176,7 +172,6 @@ If PSK not cracked: the PMF-optional finding is a standalone deliverable. Docume
 
 ## References
 
-- `references/wpa3-transition-mode-notes.md` — extended transition-mode notes.
 - Vanhoef & Gollier, "SSID Confusion Attack", USENIX Security 2024 (CVE-2023-52424).
 - Vanhoef & Ronen, "Dragonblood: Analyzing the Dragonfly Handshake of WPA3-SAE", IEEE S&P 2020.
 - `wpa2-psk` skill — crack the recovered WPA2-leg handshake.

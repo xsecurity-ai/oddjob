@@ -83,26 +83,6 @@ Turla (MITRE ATT&CK **G0010**) is one of the most sophisticated and long-running
 - **T1134.002** — Access token manipulation (Create Process with Token): RPC backdoors impersonated or stole process tokens before executing commands.
 - **T1553.006** — Code Signing Policy Modification: modified kernel memory variables to disable Driver Signature Enforcement after achieving kernel-mode privileges, enabling unsigned driver loading (Turla Driver Loader).
 
-### Defense Evasion
-- **T1014** — Rootkit: Uroburos/Snake operated as a kernel-mode rootkit with hidden filesystems, custom encrypted peer-to-peer networking, and covert protocol impersonation — active for nearly 20 years before the FBI disrupted it.
-- **T1027 / T1027.002 / T1027.005** — Obfuscation / software packing / indicator removal from tools: Uroburos used software packing; Gazer versions had IoC strings (mutex names, named pipes) deliberately obfuscated between variants; Penquin removed identifiable strings.
-- **T1027.009** — Embedded payloads: ComRAT and Uroburos embedded secondary payloads within their binaries.
-- **T1027.010** — Command obfuscation: used salted 3DES encryption (via PowerSploit), random variable names, and base64 encoding to obfuscate PowerShell commands.
-- **T1027.011** — Fileless storage: stored encrypted payloads in Windows Registry values (PowerShell backdoors, Mosquito, TinyTurla, Uroburos, ComRAT).
-- **T1027.013** — Encrypted/encoded file: multiple families (Gazer, Mosquito, Penquin, LightNeuron, LunarWeb, LunarMail, IronNetInjector) used encrypted files for payload storage and transport.
-- **T1036.004 / T1036.005** — Masquerading: TinyTurla masqueraded as a Windows Time service DLL (`w32time.dll`); LunarWeb components mimicked Zabbix agent logs; LightNeuron and Penquin matched legitimate resource names and locations.
-- **T1140** — Deobfuscate/Decode: custom decryption routines pulled keys and salts from WMI filters or PowerShell profiles to decode encrypted payloads at runtime.
-- **T1112** — Modify Registry: stored payloads, configuration data, and C2 parameters in Registry values across multiple malware families.
-- **T1070.004 / T1070.006 / T1070.008** — Indicator removal: file deletion (multiple families); timestomping (Gazer, PowerStallion); clearing mailbox data (LunarMail removed evidence of C2 emails).
-- **T1564.004** — NTFS file attributes: Gazer hid data in alternate NTFS data streams.
-- **T1564.005** — Hidden file system: ComRAT and Uroburos/Snake maintained hidden virtual file systems for covert data storage.
-- **T1564.012** — File/Path exclusions: LunarWeb installed files into directories excluded from antivirus scanning.
-- **T1218.011** — Rundll32: Mosquito used Rundll32 for proxy execution of malicious DLLs.
-- **T1685** — Disable or Modify Tools: PowerShell scripts patched the in-memory `amsi.dll` to bypass Windows AMSI (Antimalware Scan Interface).
-- **T1620** — Reflective code loading: LunarLoader and Uroburos used reflective loading to execute payloads directly in memory.
-- **T1497.003** — Virtualization/Sandbox evasion (time-based): LunarWeb used time-based checks to detect analysis environments.
-- **T1001.001 / T1001.002 / T1001.003** — Data obfuscation: Uroburos injected junk data and used protocol impersonation (HTTP to masquerade raw TCP); LightNeuron, LunarWeb, and LunarMail used **steganography** to embed C2 commands in PDF and JPEG email attachments.
-
 ### Credential Access
 - **T1110** — Brute force: attempted network authentication with predefined password lists using `net use` commands.
 - **T1555.004** — Windows Credential Manager: gathered stored credentials from Windows Credential Manager.

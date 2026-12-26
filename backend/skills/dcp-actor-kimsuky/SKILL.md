@@ -89,21 +89,6 @@ Kimsuky (MITRE ATT&CK **G0094**) is a DPRK-based cyber-espionage group attribute
 - **T1136.001** — Create local account: created accounts with `net user` for persistent access.
 - **T1078.003** — Valid accounts: local accounts: used GREASE tool to add Windows admin accounts for RDP access.
 
-### Defense Evasion
-- **T1027 / .001 / .002 / .007 / .010 / .012 / .013 / .015 / .016** — Obfuscation: XOR/Base64/RC4 encoding, binary padding (100+ spaces in PowerShell), UPX packing, dynamic API resolution with custom hashing, command obfuscation (Base64 encoded PowerShell), LNK icon smuggling, encrypted/encoded files (CLng+Chr obfuscation, RC4), compressed payloads in ZIP, junk code insertion and string concatenation.
-- **T1036.004 / .005 / .007** — Masquerading: disguised services as benign software; renamed malware to legitimate names (ESTCommon.dll, chrome.ps1); double file extensions (.pdf.lnk).
-- **T1070.004 / .006** — Indicator removal: deleted exfiltrated data, cookie files, delivery artifacts (.log, .zip); timestomped creation/compilation dates.
-- **T1112** — Modify registry: modified default file associations, enabled all macros, persistence via registry keys.
-- **T1140** — Deobfuscate/decode: decoded Base64 VBScripts, PowerShell scripts, and RC4-obfuscated files at runtime.
-- **T1218.005 / .010 / .011** — System binary proxy execution: mshta.exe for malicious HTA scripts; regsvr32 for DLL execution; rundll32 for malware loading.
-- **T1553.002** — Code signing: signed malware with stolen valid certificates (EGIS CO,. Ltd.).
-- **T1564.002 / .003 / .011** — Hide artifacts: hidden user accounts via registry (SpecialAccounts\UserList); hidden PowerShell windows (`-WindowStyle Hidden`); `-ErrorAction SilentlyContinue` to suppress errors.
-- **T1685** — Disable or modify tools: turned off Windows Security Center, hid AV software windows from infected users.
-- **T1686** — Disable or modify system firewall: disabled system firewall on compromised hosts.
-- **T1497.001** — Virtualization/sandbox evasion: detected and killed VMware, Hyper-V, and VirtualBox environments via `Get-CimInstance` manufacturer checks.
-- **T1480.002** — Execution guardrails: mutual exclusion: used mutexes and PID files to prevent duplicate execution.
-- **T1678** — Delay execution: Sleep function to ensure script execution timing.
-
 ### Credential Access
 - **T1003.001** — LSASS memory: dumped credentials using Mimikatz and ProcDump.
 - **T1555.003** — Credentials from web browsers: Chrome extension theft, Nirsoft WebBrowserPassView, browser data harvesting via GetBrowserData().

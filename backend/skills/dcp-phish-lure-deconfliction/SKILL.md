@@ -30,7 +30,7 @@ deconfliction ack is the documentation that protects the operator.
 
 ## Inputs you need
 
-From `plan/roe.json`:
+From the rules of engagement:
 
 ```json
 {

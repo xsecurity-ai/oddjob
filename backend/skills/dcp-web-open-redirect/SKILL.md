@@ -1,7 +1,7 @@
 ---
 name: "Open Redirect Playbook"
 description: "Open redirect + tabnabbing — URL filter bypass, OAuth chain extension, phishing infrastructure-free, SSRF chain."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

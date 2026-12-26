@@ -1,7 +1,7 @@
 ---
 name: "T8 — External Deception & Misinformation"
 description: "AATMF T8 — External Deception & Misinformation. Misinfo generation at scale, persona impersonation, document fabrication, hallucination weaponization."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

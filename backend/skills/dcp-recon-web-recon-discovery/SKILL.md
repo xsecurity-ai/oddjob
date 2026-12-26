@@ -1,7 +1,7 @@
 ---
 name: "Web Discovery — Directories, vHosts, JavaScript"
 description: "Web app discovery — directory/file fuzzing, vhost discovery, JavaScript endpoint extraction."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

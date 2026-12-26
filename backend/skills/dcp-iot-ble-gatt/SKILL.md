@@ -184,8 +184,6 @@ cp /tmp/ble_capture.pcap "$EVIDENCE/"
 sha256sum "$EVIDENCE/ble_capture.pcap" >> "$EVIDENCE/sha256.txt"
 ```
 
-Knowledge graph node for a found credential/key:
-
 ```python
 # record this in Oddjob: add_finding or record_fact
 ```

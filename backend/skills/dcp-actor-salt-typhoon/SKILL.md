@@ -73,19 +73,6 @@ Salt Typhoon (MITRE ATT&CK **G1045**) is a People's Republic of China (PRC) stat
 - **T1068** — Exploitation for privilege escalation: exploiting CVE-2023-20273 (Cisco IOS XE post-auth command injection) chained with CVE-2023-20198 to achieve root-level execution; CVE-2024-20399 (NX-OS CLI injection to underlying Linux OS). On IOS XR, granting sudo privileges to created local accounts.
 - **T1110.002** — Brute force (password cracking): cracking passwords with weak encryption (Cisco Type 5 MD5, Type 7 reversible encoding) obtained from dumped network device configuration files.
 
-### Defense Evasion
-- **T1027** — Obfuscated files or information: obfuscating source IP addresses in system logs by tunneling through local interfaces; using encrypted payloads for all custom backdoors loaded via DLL side-loading.
-- **T1027.010** — Command obfuscation: double-encoding URL paths (e.g., `/%2577eb%2575i_%2577sma_Http`) when exploiting CVE-2023-20198 WSMA endpoints to evade detection.
-- **T1036** — Masquerading: naming ACLs with common numbering schemes ("access-list 20/50/10") to blend with normal configurations; using legitimate AV software binaries for DLL side-loading.
-- **T1562.004** — Impair defenses (disable or modify system firewall): modifying ACLs to add actor-controlled IP addresses, bypassing security policies and permitting unauthorized traffic.
-- **T1610** — Deploy container: deploying Guest Shell virtual containers on network infrastructure to persist and evade monitoring, as activities within containers are not closely monitored by standard network security tools.
-- **T1070** — Indicator removal: deleting and clearing logs, disabling log forwarding to central servers, stopping/starting event logging on network devices; clearing `.bash_history`, `auth.log`, `lastlog`, `wtmp`, and `btmp`.
-- **T1070.009** — Clear persistence: using `guestshell disable` and `guestshell destroy` to deactivate and remove Guest Shell containers, returning resources to the system and removing forensic artifacts.
-- **T1599** — Network boundary bridging: abusing peering connections (direct interconnections between ISP networks) to facilitate exfiltration across network boundaries that lack policy restraints.
-- **T1112** — Modify registry: registry manipulation for persistence and defense evasion in enterprise environment operations.
-- **T1564.001** — Hidden files and directories: hiding tool files and artifacts on device storage.
-- **T1685.006** — Disable or modify tools (clear Linux/Mac system logs): clearing system logs on compromised Linux-based network devices.
-
 ### Credential Access
 - **T1040** — Network sniffing: primary credential access technique — using native PCAP capabilities (Cisco Embedded Packet Capture, SPAN/RSPAN/ERSPAN) on compromised routers to capture TACACS+ (TCP/49) and RADIUS authentication traffic containing cleartext or weakly protected credentials. JumbledPath tool also used for packet capture.
 - **T1556** — Modify authentication process: modifying router TACACS+ server configuration to point to actor-controlled IP addresses, capturing authentication attempts; adjusting AAA configurations to force less secure authentication methods.
@@ -117,7 +104,6 @@ Salt Typhoon (MITRE ATT&CK **G1045**) is a People's Republic of China (PRC) stat
 - **T1090** — Proxy: using VPS infrastructure for C2; configuring compromised routers as proxy/relay points.
 - **T1090.003** — Multi-hop proxy: leveraging STOWAWAY open-source multi-hop pivoting tool to build chained relays for C2 and operator access, including interactive shells, file transfer, SOCKS5/HTTP proxying, and local/remote port mapping with encrypted node-to-node links.
 - **T1071 / T1071.001** — Application layer protocol (web protocols): HTTP/HTTPS for C2; enabling/abusing built-in HTTP/HTTPS management servers on network devices, sometimes reconfigured to non-default high ports (18xxx pattern). GhostSpider uses custom protocol over TLS.
-- **T1571** — Non-standard port: utilizing non-standard ports for SSH (22x22, xxx22 patterns), HTTPS (18xxx pattern), and other management services to evade monitoring focused on standard ports.
 - **T1095** — Non-application layer protocol: using GRE/IPsec for C2 transport over non-application layer protocols.
 - **T1104** — Multi-stage channels: JumbledPath (S1206) uses multi-stage channels for PCAP collection and exfiltration.
 - **T1105** — Ingress tool transfer: downloading additional tools and payloads via cURL, custom SFTP clients, and C2 channels.

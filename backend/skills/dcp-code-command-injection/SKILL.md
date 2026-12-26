@@ -1,7 +1,7 @@
 ---
 name: "Command Injection Playbook"
 description: "Hunt OS command injection (CWE-78) — user input reaching shell, exec, or system calls. Covers argument-array bypasses, path confusion, and template-string injection in modern frameworks."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -81,7 +81,7 @@ curl "https://target.com/export?filename=; sleep 7 #.pdf"
 curl "https://target.com/export?filename=; id > /tmp/pwn #.pdf"
 ```
 
-## 6. reproduction with a negative control contract
+## 6. Reproduction with a negative control
 
 - success_patterns: `uid=\d+`, `root`, attacker OOB callback hit, `total 0`
 - negative_command: same URL, filename set to `report.pdf`
@@ -94,10 +94,3 @@ curl "https://target.com/export?filename=; id > /tmp/pwn #.pdf"
 | Blind OOB RCE unauth             | AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H        | 9.8   |
 | Authenticated RCE (low priv)     | AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H        | 8.8   |
 | RCE with scope change (container escape) | AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H | 10.0 |
-
-## 8. Chain promotion
-
-Command injection rarely needs chaining — it's the final hop of most
-chains. Instead, use it to promote earlier nodes: add `enables` edges
-from SSRF / file upload / path traversal vulns that deliver the
-initial payload.

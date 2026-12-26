@@ -1,7 +1,7 @@
 ---
 name: "YARA Hunting"
 description: "YARA rule writing from behavioral observations and TI report analysis — sample-to-rule conversion, condition optimization, performance tuning, and retrohunting on VirusTotal and ANY.RUN. Covers YARA/YARA-X syntax, yarGen automated generation, and production rule deployment."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

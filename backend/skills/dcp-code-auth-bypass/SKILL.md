@@ -1,7 +1,7 @@
 ---
 name: "Auth Bypass Playbook"
 description: "Hunt authentication/authorization bypass in route guards, role checks, tenant boundaries, and state-machine transitions."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

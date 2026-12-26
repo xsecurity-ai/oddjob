@@ -1,7 +1,7 @@
 ---
 name: "Forensicator / DFIR Skill Catalog"
 description: "Use to close the Offensive Vaccine loop on the defender side. The Detector agent produces Sigma / YARA rules from offensive operations; this catalog validates those rules against real memory dumps, event logs, and forensic artifacts using Volatility 3, plaso, and sigma-cli. Without this catalog, detection rules are theoretical."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -39,14 +39,12 @@ detection rules back through real forensic artifacts to confirm they fire
 - Run `sigma-cli convert --target sqlite` and match against the log file.
   A zero match count requires checking the rule and artifact coverage;
   matches provide evidence that the rule detects the captured activity.
-- Record the match count and supporting forensic artifacts in the
-  engagement knowledge graph.
 - For patch-regression validation, verify whether the rule still fires
   on attempted exploitation of the patched build.
 
 ## Tools sandbox
 
-- Volatility 3 (`vol`, `volshell`) — already in operator's AGENTS.md tooling.
+- Volatility 3 (`vol`, `volshell`).
 - plaso (`log2timeline`, `psort`).
 - sigma-cli (`sigma convert`, `sigma check`).
 - yara-x (`yr`) — operator already has it installed at `C:\Tools\yara-x\yr.exe`.

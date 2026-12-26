@@ -1,7 +1,7 @@
 ---
 name: "OAuth / OIDC Attack Playbook"
 description: "OAuth 2.0 / OIDC attacks — redirect_uri bypass, state CSRF, code leak via Referer, response_type confusion, PKCE downgrade, scope creep, ATO chains."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

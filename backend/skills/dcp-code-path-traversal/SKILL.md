@@ -1,7 +1,7 @@
 ---
 name: "Path Traversal Playbook"
 description: "Hunt directory traversal and archive traversal (ZipSlip/TarSlip) from user input to filesystem operations."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

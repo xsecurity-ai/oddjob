@@ -1,7 +1,7 @@
 ---
 name: "Post-Exploitation Reporting Knowledge Base"
 description: "Post-exploitation finding documentation — credential access, privilege escalation, lateral movement reports, detection gap analysis, attack path documentation, CVSS v4.0 scoring."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

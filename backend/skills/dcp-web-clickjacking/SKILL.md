@@ -1,7 +1,7 @@
 ---
 name: "Clickjacking Playbook"
 description: "UI redressing — missing X-Frame-Options / frame-ancestors, frame-buster bypass, drag-and-drop, cursorjacking, double-clickjacking, and sensitive-action framing."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

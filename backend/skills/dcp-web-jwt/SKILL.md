@@ -1,7 +1,7 @@
 ---
 name: "JSON Web Token Attacks"
 description: "JSON Web Token attacks — algorithm confusion (alg=none, HS256↔RS256), kid header injection, JWKS spoofing, weak HMAC secret cracking, signature stripping."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

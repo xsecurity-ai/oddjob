@@ -15,7 +15,7 @@ version: "1.0.0"
 - Tools: `hostapd-mana`, `wifiphisher` (portal templates),
   `airgeddon` (menu-driven alternative), `dnsmasq`, `bettercap`.
 - Second adapter for deauth (optional but increases coercion speed).
-- `plan/roe.json` must contain `permitted_actions: evil_twin` and
+- the rules of engagement must contain `permitted_actions: evil_twin` and
   valid regulatory TX authorization.
 
 ## Step 1 — PNL / probe-request harvest

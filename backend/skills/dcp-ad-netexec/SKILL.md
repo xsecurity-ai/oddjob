@@ -137,7 +137,6 @@ nxc smb 10.0.0.0/24 -u alice -p $PW --local-auth | grep '(Pwn3d!)'
 ## Cross-references
 - Upstream: https://github.com/Pennyw0rth/NetExec
 - the operator AD overview: get_skill("dcp-ad-overview")
-- BloodHound: get_skill("dcp-ad-bloodhound-query")
 - Kerberoast: get_skill("dcp-ad-kerberoasting")
 - ADCS ESC1-15: get_skill("dcp-ad-adcs-esc1")
 

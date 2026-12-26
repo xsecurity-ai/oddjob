@@ -1,7 +1,7 @@
 ---
 name: "Anti-Debug Bypass Playbook"
 description: "Detect and neutralize anti-debug / anti-VM checks — IsDebuggerPresent, ptrace, NtGlobalFlag, timing, hardware-breakpoint detection."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

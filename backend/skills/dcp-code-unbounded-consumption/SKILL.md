@@ -1,7 +1,7 @@
 ---
 name: "LLM Unbounded Consumption (LLM10:2025)"
 description: "Hunt LLM unbounded consumption (OWASP LLM10:2025) — denial-of-wallet and denial-of-service against LLM endpoints via unrestricted prompt size, runaway tool loops, expensive model selection, and unauthenticated fan-out."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -140,7 +140,7 @@ Concurrent: one tab sends a max-context prompt; another tab measures
 p95 latency of normal requests. Latency degradation on the second
 tab indicates a shared worker pool without queueing per tenant.
 
-## 6. reproduction with a negative control contract
+## 6. Reproduction with a negative control
 
 - success_patterns: measurable spend delta in vendor dashboard,
   measurable latency p95 elevation for unaffected users, request
@@ -160,12 +160,3 @@ tab indicates a shared worker pool without queueing per tenant.
 | Model-tier escalation | AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:N/A:H | 7.7 |
 | Cross-tenant DoS via shared backend | AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:N/A:H | 7.7 |
 | Sustained billing attack | AV:N/AC:L/PR:N/UI:N/S:C/C:N/I:N/A:H | 9.3 |
-
-## 8. Chain promotion
-
-Unbounded consumption is the LLM-channel analogue of **resource
-exhaustion**. Its severity is bounded by the customer's spend cap,
-not by the application code. When paired with LLM06 excessive
-agency, a single injection can trigger a runaway agent loop that
-empties the day's budget — file the chain at the higher severity
-and document the realistic dollar blast radius in the engagement.

@@ -1,7 +1,7 @@
 ---
 name: "Web Application Exploitation — Category Overview"
 description: "Web application exploitation — the primary category skill for all web-based attacks. This is a routing skill: read this first to identify the attack type, then load the appropriate specialized sub-skill for detailed procedures. Covers 11 technique areas across injection, file access, authentication, and API exploitation."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -120,7 +120,7 @@ After 3 payloads of the **same bypass class** against the same endpoint all prod
 
 A "class" is the **bypass mechanism**, not the payload string. Three payloads that differ only in the injected JS expression (e.g. `alert(1)` → `alert(2)` → `confirm(1)`) are ONE class.
 
-After exhausting 3 bypass classes on the same endpoint: the endpoint is hardened. Write `exploit/PIVOT.md` and switch to a different endpoint or vulnerability class from recon SUMMARY.md.
+After exhausting 3 bypass classes on the same endpoint: record what was tried and what stays uncertain. Write `exploit/PIVOT.md` and switch to a different endpoint or vulnerability class from recon SUMMARY.md.
 
 ## Sub-Skill Loading Rule
 

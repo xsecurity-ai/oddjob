@@ -1,7 +1,7 @@
 ---
 name: "CTF Challenge Triage and Solve Methodology"
 description: "CTF challenge triage and solve methodology — category detection, tool selection, and multi-step solve chains across pwn/rev/crypto/forensics/web/misc."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

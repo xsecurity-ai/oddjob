@@ -1,7 +1,7 @@
 ---
 name: "Broken Function Level Authorization (BFLA)"
 description: "Broken Function Level Authorization (BFLA) — exploit action-level access control failures where lower-privileged principals invoke admin/staff functions across REST, GraphQL, gRPC, WebSocket, and background job paths."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: "iOS IPA Static Analysis"
 description: "iOS IPA static analysis — class-dump-z / class-dump-ng, Hopper / IDA / Ghidra for Mach-O ARM64, Objective-C runtime introspection, Swift demangling, App Transport Security check, plist analysis, embedded provisioning profile parse. For dynamic Frida/Objection see mobile/SKILL.md."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

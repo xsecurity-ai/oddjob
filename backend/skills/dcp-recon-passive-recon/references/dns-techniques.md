@@ -54,7 +54,7 @@ github: [TOKEN1, TOKEN2]  # Multiple tokens for rate limits
 curl -s "https://crt.sh/?q=%25.<TARGET>&output=json" | jq -r '.[].name_value' | sort -u
 
 # Only valid/current certs
-curl -s "https://crt.sh/?q=%25.<TARGET>&output=json" | jq -r 'select(.not_after > now) | .name_value' | sort -u
+curl -s "https://crt.sh/?q=%25.<TARGET>&output=json" | jq -r '.[] | select((.not_after[0:19] + "Z" | fromdateiso8601) > now) | .name_value' | sort -u
 
 # Organization search
 curl -s "https://crt.sh/?o=<ORG_NAME>&output=json" | jq -r '.[].common_name' | sort -u

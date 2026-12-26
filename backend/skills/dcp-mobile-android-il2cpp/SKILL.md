@@ -1,7 +1,7 @@
 ---
 name: "Unity IL2CPP Game Reversing Playbook"
 description: "Unity IL2CPP game reversing — Il2CppDumper metadata recovery, global-metadata.dat decryption, IDA/Ghidra symbol restore via generated scripts, Frida method hooking, IAP/license bypass, and zygisk-il2cpp-dumper for obfuscated metadata."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

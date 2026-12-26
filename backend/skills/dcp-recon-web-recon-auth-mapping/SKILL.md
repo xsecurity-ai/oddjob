@@ -1,7 +1,7 @@
 ---
 name: "Authentication Surface Mapping"
 description: "Authentication surface — login endpoints, JWT/OAuth/SAML/SSO/API-key mechanism identification."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

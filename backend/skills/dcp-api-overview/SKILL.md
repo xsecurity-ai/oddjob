@@ -31,7 +31,9 @@ curl -sk "https://target/endpoint?wsdl" | head -1   # XML WSDL doc
 curl -sk -X POST -H 'Content-Type: text/xml' https://target/endpoint   # 500 with SOAP fault
 
 # WebSocket?
-curl -sk -I -H "Connection: Upgrade" -H "Upgrade: websocket" https://target/ws | head -1
+curl -sk -i --http1.1 --max-time 5 https://target/ws \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' | head -1
 # 101 = WS upgrade
 
 # SSE?

@@ -58,13 +58,6 @@ SideWinder (MITRE ATT&CK **G0121**) is a suspected Indian state-sponsored cyber-
 ### Privilege Escalation
 - **T1574.001** — DLL search-order hijacking / side-loading: legitimate Windows applications (notably `rekeywiz.exe`) hijacked to side-load malicious DLLs — a signature SideWinder persistence and evasion technique.
 
-### Defense Evasion
-- **T1027.010** — Command obfuscation: base64 encoding applied to scripts and commands throughout the infection chain.
-- **T1027.013** — Encrypted/encoded files: payloads encrypted with ECDH-P256 and encoded with base64; StealerBot modules loaded only in memory, never written to disk.
-- **T1036.005** — Match legitimate resource name or location: malicious files named after legitimate Windows executables (e.g., `rekeywiz.exe`); WarHawk masquerades as ASUS Update Setup and Realtek HD Audio Manager.
-- **T1574.001** — DLL side-loading: legitimate signed binaries abused to load malicious DLLs, bypassing application whitelisting and signature checks.
-- **T1218.005** — Mshta: system binary proxy execution via `mshta.exe` to run unsigned HTA/JavaScript payloads.
-
 ### Credential Access
 - **StealerBot credential modules** — Steals passwords from browsers, intercepts RDP credentials by injecting into `mstsc.exe` processes, and captures keystrokes. (Not yet assigned individual ATT&CK technique IDs for all modules, but aligns with T1555.003, T1056.001, T1557-adjacent RDP interception.)
 

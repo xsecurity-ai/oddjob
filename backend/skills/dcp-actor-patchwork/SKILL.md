@@ -66,21 +66,6 @@ Patchwork (MITRE ATT&CK **G0040**) is a cyber-espionage group believed to operat
 - **T1548.002** — Bypass User Account Control: bypassed UAC using process hollowing through svchost.exe.
 - **T1055.012** — Process hollowing: payload uses process hollowing to hide UAC bypass exploitation inside svchost.exe.
 
-### Defense Evasion
-- **T1027.001** — Binary padding: altered NDiskMonitor samples by adding four bytes of random letters to change file hashes.
-- **T1027.002** — Software packing: payloads packed with UPX.
-- **T1027.005** — Indicator removal from tools: modified malware samples to alter hash signatures.
-- **T1027.010** — Command obfuscation: obfuscated scripts with Crypto Obfuscator.
-- **T1036.005** — Match legitimate resource name or location: installed payloads masquerading as legitimate software ("Baidu Software Update", "Net Monitor"); dropped QuasarRAT as `microsoft_network.exe` and `crome.exe`.
-- **T1036.001** — Invalid code signature: BADNEWS used invalid code signatures to appear legitimate.
-- **T1070.004** — File deletion: removed and replaced certain files to prevent forensic retrieval.
-- **T1112** — Modify Registry: deleted Microsoft Office Resiliency Registry keys to suppress crash dialogs and trick users.
-- **T1553.002** — Code signing: signed malware with self-signed certificates from fictitious and spoofed companies.
-- **T1140** — Deobfuscate/decode files: BackConfig deobfuscated encoded payloads at runtime.
-- **T1564.001** — Hidden files and directories: BackConfig and QuasarRAT used hidden files.
-- **T1564.003** — Hidden window: QuasarRAT ran with hidden windows to avoid user detection.
-- **T1574.001** — DLL search order hijacking / DLL side-loading: BADNEWS DLL loaded and executed via DLL side-loading through legitimate applications.
-
 ### Credential Access
 - **T1555.003** — Credentials from web browsers: dumped Chrome login data from `\AppData\Local\Google\Chrome\User Data\Default\Login Data`.
 - **T1056.001** — Keylogging: BADNEWS/Ragnatela and Unknown Logger capture keystrokes.

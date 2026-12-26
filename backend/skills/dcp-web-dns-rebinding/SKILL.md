@@ -184,14 +184,3 @@ To file a valid finding:
 
 AC:H reflects the requirement for victim interaction (keeping the tab
 open during the TTL expiry window).
-
-## 10. Chain Promotion
-
-DNS rebinding is usually a delivery primitive — chain it:
-- `enables` edge to IMDS credential node (if IMDS pivot succeeded)
-- `enables` edge to internal service vuln (if internal service is exploitable)
-- `requires` edge from "victim interaction" precondition node
-
-```
-# record this in Oddjob: add_finding or record_fact
-```

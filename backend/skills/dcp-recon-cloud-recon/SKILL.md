@@ -1,7 +1,7 @@
 ---
 name: "Cloud Infrastructure Reconnaissance Knowledge Base"
 description: "Cloud infrastructure enumeration — AWS S3 buckets, Azure blob storage, GCP buckets, cloud metadata endpoints, IAM misconfigurations, CDN origin detection."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

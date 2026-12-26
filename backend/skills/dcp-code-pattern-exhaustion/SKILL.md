@@ -1,7 +1,7 @@
 ---
 name: "Pattern Exhaustion"
 description: "Systematic pattern exhaustion methodology. Load after finding any confirmed vulnerability to search for all instances of the same root cause pattern across the codebase."
-roe_tier: recon
+roe_tier: operator-go
 version: "1.0.0"
 ---
 
@@ -53,7 +53,6 @@ Run the search. For EACH hit:
 1. Check: is this the SAME pattern as the confirmed vuln?
 2. Check: is there a mitigation the original instance lacked?
 3. Check: is this in test/fixture/example code? (reject if so)
-4. If potentially exploitable, create a HYPOTHESIS node:
 
 ```
 # record this in Oddjob: add_finding or record_fact
@@ -75,7 +74,7 @@ Not all instances are equal. Prioritize:
 ### 4. Verify each instance
 
 Feed each top candidate to the verifier with a separate positive and baseline
-command. Persist the a reproduction with a negative control result beside the candidate;
+command. Persist the a negative control result beside the candidate;
 only a result with ``validated=true`` becomes a separate operational finding.
 
 ### 5. Exhaustion criteria
@@ -90,17 +89,3 @@ Record the exhaustion state:
 ```
 # record this in Oddjob: add_finding or record_fact
 ```
-
-## Graph Structure
-
-After exhaustion, the graph should show:
-```
-VULNERABILITY (original finding)
-  ← chains_to ← FINDING (variant 1)
-  ← chains_to ← FINDING (variant 2)
-  ← chains_to ← FINDING (variant 3)
-  ← chains_to ← HYPOTHESIS (rejected variant, status=rejected)
-```
-
-This makes it easy for the report generator to group related findings
-under a single root cause narrative.

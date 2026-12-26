@@ -1,7 +1,7 @@
 ---
 name: "iOS Dynamic Instrumentation Playbook"
 description: "iOS dynamic instrumentation on jailbroken device — Frida/Objection setup, SSL Kill Switch pinning bypass, jailbreak-detection bypass, keychain dump, biometric/LAContext bypass, and ObjC runtime method hooking."
-roe_tier: active
+roe_tier: operator-go
 version: "1.0.0"
 ---
 

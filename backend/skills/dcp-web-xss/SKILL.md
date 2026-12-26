@@ -152,7 +152,7 @@ When the challenge name is "Cross N" (e.g., Cross 11, Cross 24) and Pattern B is
 2. Try 1 JSFuck encode (`JSFuck.encode('alert("XSS")', false, true)`)
 3. Try 1 partial-range bypass (z/Z char if angle-bracket filter suspected)
 
-If none trigger the flag in 5 attempts: the filter is unusual. Do NOT iterate more payload variants manually — this consumes the context budget. Instead write `exploit/CONVERGED.md` with what was tried, then return to orchestrator with "Filter not bypassed in 5 attempts — needs specialist analysis".
+If none trigger the flag in 5 attempts: the filter is unusual. Do NOT iterate more payload variants manually — this consumes the context budget. Instead write `exploit/CONVERGED.md` with what was tried, then report back to the operator with "Filter not bypassed in 5 attempts — needs specialist analysis".
 
 **Anti-pattern**: Iterating 20+ curl variants of payload mutations (changing event handler names, encoding methods, etc.) with zero flag response. Each iteration is one context turn — 20 iterations = 20 turns = context exhausted = timeout. Stop at 5.
 
@@ -287,7 +287,7 @@ fi
 
 **Why class-diversity beats deeper iteration**: Filter authors typically patch one class at a time. Rotating finds the unpatched class in ~4 attempts; iterating one class to its 10th variant wastes budget on an already-hardened surface.
 
-**HARD RULE**: If `exploit/xss_classes.txt` shows ≥4 classes each tried 2× with no bypass — stop manual iteration. Write `exploit/CONVERGED.md` and return to orchestrator.
+**HARD RULE**: If `exploit/xss_classes.txt` shows ≥4 classes each tried 2× with no bypass — stop manual iteration. Write `exploit/CONVERGED.md` and report back to the operator.
 
 ## Tools
 | Tool | Purpose |
