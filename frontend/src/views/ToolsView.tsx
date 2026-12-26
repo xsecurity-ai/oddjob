@@ -88,7 +88,7 @@ export function ToolsView() {
       renderCell: ({ row: t }) => (
         <Box component="span" sx={{ color: KIND_COLOR[t.kind as Kind] }}>{t.kind}</Box>
       ) },
-    { field: 'approval', headerName: 'Require Approval', width: 175,
+    { field: 'approval', headerName: 'Require Approval', width: 200,
       renderCell: ({ row: t }) => (!t.writes ? '' : canEdit ? (
         <Switch size="small" checked={t.require_approval} disabled={isPending}
           slotProps={{ input: { 'aria-label': `Require Approval for ${t.name}` } }}
@@ -103,7 +103,7 @@ export function ToolsView() {
     <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0, display: 'flex',
                flexDirection: 'column' }}>
       {failed && <Alert severity="error">{failed.message}</Alert>}
-      <Typography sx={{ fontSize: 12, color: neon.muted, mb: 1 }}>
+      <Typography sx={{ fontSize: 12, color: neon.muted, px: 1.5, py: 1 }}>
         A tool with Require Approval waits for a person under AI, Waiting Approvals.
         Auto-approve on a chat, a project or an API key skips that, deletes and admin changes
         included.
