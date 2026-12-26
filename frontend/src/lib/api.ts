@@ -1369,13 +1369,35 @@ export interface AgenticSession {
   ghost_tasks: number
   turns_used: number
   max_turns: number
+  /** Fresh input, output, and a tenth of what the provider had cached. */
   tokens_used: number
   max_tokens: number
+  tokens_total: number
+  /** 0 when the provider does not report it. */
+  tokens_cached: number
   created_at: string
   finished_at: string | null
+  /** For one in line; null otherwise. */
+  queue_position: number | null
+  queue_length: number | null
+  running_now: number | null
+  running_limit: number | null
+  started_at: string | null
+  last_turn_at: string | null
+  next_turn_at: string | null
+  in_turn: boolean
+  blocked_since: string | null
+  errors: number
+  last_error: string | null
+  last_error_at: string | null
+  /** It ended before it had done much: the host is not counted as tested. */
+  incomplete: boolean
+  retry_of: number | null
+  next_session: number | null
 }
 
 export interface AgenticSessionDetail extends AgenticSession {
+  journal: { at: string; status: string; reason: string | null }[]
   decisions: {
     id: number; tool_name: string; subject: string; status: string
     decided_by: string | null; decided_by_user: string | null
@@ -3601,8 +3623,11 @@ export const api = {
       '/api/approvals/bulk', { method: 'POST', body: JSON.stringify({ ids, decision }) }),
   agenticSessions: (project?: string | null) =>
     req<AgenticSession[]>('/api/agentic-sessions' + qs({ project: project ?? undefined })),
-  agenticSession: (project: string, id: number) =>
-    req<AgenticSessionDetail>(`/api/agentic-sessions/${id}` + qs({ project })),
+  /** Without a project, the session's own is used: a link from the
+   *  all-projects page carries only the id. */
+  agenticSession: (project: string | null, id: number) =>
+    req<AgenticSessionDetail>(`/api/agentic-sessions/${id}`
+      + qs({ project: project ?? undefined })),
   stopAgenticSession: (project: string, id: number) =>
     req<AgenticSession>(`/api/agentic-sessions/${id}/stop` + qs({ project }),
       { method: 'POST', body: '{}' }),

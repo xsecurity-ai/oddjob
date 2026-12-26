@@ -33,6 +33,7 @@ drift.
 from __future__ import annotations
 
 import contextvars
+import json
 from datetime import UTC, datetime
 
 from sqlalchemy import (
@@ -51,6 +52,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    event,
     false,
     text,
     true,
@@ -5710,6 +5712,36 @@ class AgentMission(Base, TimestampMixin):
     #: A turn started and has not been stored. Found set, it was cut short.
     in_turn: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="0", default=False)
+    #: When a session was given a place to run. It opens before that.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The newest thing that went wrong, kept after it stops being the reason.
+    last_error: Mapped[str | None] = mapped_column(Text)
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The session this one tries again, when that one ended before it had
+    #: done much. A session with this set is not tried again itself.
+    retry_of_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True)
+    #: JSON [{at, status, reason}]: every state it has been in, so that a gap
+    #: can be explained afterwards. Written by `_journal` below, whoever
+    #: changes the row.
+    journal: Mapped[str | None] = mapped_column(Text)
+
+
+#: Kept per mission: how it began, and how it is going.
+JOURNAL_FIRST, JOURNAL_LAST = 20, 100
+
+
+@event.listens_for(AgentMission, "before_insert")
+@event.listens_for(AgentMission, "before_update")
+def _journal(_mapper, _connection, m: AgentMission) -> None:
+    rows = json.loads(m.journal or "[]")
+    now = {"status": m.status or "running", "reason": m.reason}
+    if rows and {k: rows[-1][k] for k in now} == now:
+        return
+    rows.append({"at": datetime.now(UTC).isoformat(timespec="seconds"), **now})
+    if len(rows) > JOURNAL_FIRST + JOURNAL_LAST:
+        del rows[JOURNAL_FIRST]
+    m.journal = json.dumps(rows)
 
 
 class AgentTask(Base, TimestampMixin):
