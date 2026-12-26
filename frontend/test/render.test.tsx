@@ -737,7 +737,7 @@ console.log('\n== the recorder and the TLS state it shows ==')
 
   const forAccount = dialog({ account: account({ id: 9, allow_invalid_tls: true }) })
   check('recording a sign-in for an account fixes its origin',
-        forAccount.includes('https://app.acme.example'))
+        forAccount.split(/["<>]/).some((part) => part === 'https://app.acme.example'))
   check('and shows that account’s TLS setting as a statement, not a choice',
         forAccount.includes('TLS checks off')
         && forAccount.includes('change it from its row below'))
