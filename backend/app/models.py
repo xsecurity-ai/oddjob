@@ -190,6 +190,11 @@ NUCLEI_CHOICES = ("off", "vuln", "tech", "both",
                   # service on that host. See automation.NUCLEI_KINDS.
                   "confirm", "both+confirm")
 
+#: What `Project.auto_jwt` does with a captured JSON Web Token: nothing,
+#: read it (sends nothing), or also send unsigned copies back to the page
+#: it was used on.
+JWT_CHOICES = ("off", "passive", "active")
+
 
 class Project(Base, TimestampMixin):
     __tablename__ = "projects"
@@ -441,6 +446,24 @@ class Project(Base, TimestampMixin):
     #: off until somebody says.
     kitchen_sink: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false")
+
+    #: The Ghost's own checks, run from what other scans found: see
+    #: app/webscans.py. All off by default, and none of them part of
+    #: `kitchen_sink`: a project that has that on asked for the scans it
+    #: listed at the time, not for new traffic after an upgrade.
+    auto_params: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    auto_graphql: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    auto_shares: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    auto_xss: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    #: See JWT_CHOICES.
+    auto_jwt: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="off", server_default="off")
+    #: How far `webscans.sweep` has read: the kinds, a time and a row id.
+    scan_cursor: Mapped[str | None] = mapped_column(String(160))
 
     #: Extra paths for content discovery, one per line, APPENDED to
     #: whichever wordlist the agent is using rather than replacing it.
@@ -3684,6 +3707,39 @@ class DomainSearch(Base, TimestampMixin):
     requested_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"))
     note: Mapped[str | None] = mapped_column(Text)
+
+
+class ScanCandidate(Base, TimestampMixin):
+    """One thing a Ghost check is worth running against, once.
+
+    Written by `webscans.sweep` and queued by the standing orders. The
+    unique key is the dedupe: see that module for what makes two addresses
+    the same thing to check.
+    """
+    __tablename__ = "scan_candidates"
+    __table_args__ = (
+        UniqueConstraint("project_id", "kind", "subject_key",
+                         name="uq_scan_candidate"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: Led by the unique constraint's index, so it needs none of its own.
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(32))
+    #: sha256: the key itself holds a URL, which can be too long to index.
+    subject_key: Mapped[str] = mapped_column(String(64))
+    #: With any token taken out.
+    url: Mapped[str] = mapped_column(Text)
+    #: The exchange it was seen in, and which token of it. Not foreign keys:
+    #: a check that ran stays run when the exchange is deleted.
+    web_id: Mapped[int | None] = mapped_column(Integer)
+    token: Mapped[str | None] = mapped_column(String(16))
+    #: When a task was queued for it, and which.
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    task_id: Mapped[int | None] = mapped_column(Integer)
+    #: When the scope gate last refused it, which sends it to the back.
+    looked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DomainCandidate(Base, TimestampMixin):

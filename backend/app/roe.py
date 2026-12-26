@@ -106,6 +106,8 @@ IMPACT: dict[str, str] = {
     #: which is the entire reason it is a separate kind from
     #: `nuclei`.
     "nuclei_tech": "read_only",
+    #: Reads a captured token. Sends nothing at all.
+    "jwt": "read_only",
 
     # ---- state_changing: something at the far end moves ----------
     #: `--script default,safe,vuln`. nmap itself draws this line: the
@@ -204,6 +206,17 @@ IMPACT: dict[str, str] = {
     #: injection technique by definition, so it is state_changing and an
     #: engagement capped at read_only never runs one.
     "nuclei_dast": "state_changing",
+    #: The Ghost's own checks (ghost/internal/tasks/webcheck.go). None is
+    #: meant to change anything, but each sends requests the application
+    #: was not built to get, and says so by its class: an unknown parameter
+    #: can switch something on, a page opened in a browser runs its own
+    #: script, a forged token asks to be let in, and a null session is a
+    #: sign-in. GraphQL sends queries only, never a mutation.
+    "params": "state_changing",
+    "xss": "state_changing",
+    "jwt_active": "state_changing",
+    "graphql": "state_changing",
+    "smb_shares": "state_changing",
     #: A recorded browser flow: a signup CREATES an account on the
     #: application, and a replay SUBMITS a credential -- something at the
     #: far end moves either way. Declared with its sibling in

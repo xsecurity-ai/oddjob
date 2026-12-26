@@ -17,7 +17,7 @@ You set them in the task dialog, in `task_ghost`'s `args` or over the API.
 
 | Runs as a program | Built into the Ghost |
 |---|---|
-| nmap, masscan, nuclei, Chromium | amass, httpx, katana, gobuster, dnsx, virtual-host discovery, TLS checks, DNS and reverse lookups |
+| nmap, masscan, nuclei, Chromium | amass, httpx, katana, gobuster, dnsx, virtual-host discovery, TLS checks, DNS and reverse lookups, [Oddjob's own checks](#oddjobs-own-checks) |
 
 A Ghost installs missing programs at startup, from a fixed list that the server
 checks too. It tells Oddjob what it could not get, and is not offered work that
@@ -153,6 +153,59 @@ does not install a browser, so a host without one is not offered these tasks.
 - A browser runs the page's JavaScript, so this counts as **state-changing** and
   a read-only project refuses it. The same goes for `nmap`, `nuclei` and `katana`.
 - Allow 512 MB for each task.
+
+## Oddjob's own checks
+
+| Kind | What it checks | What it sends |
+|---|---|---|
+| `params` | Parameters a page accepts that nothing links to | Up to 150 GET requests a page |
+| `xss` | Whether a parameter's value runs as script | GET requests with a harmless marker, then the page in a browser |
+| `jwt` | What a captured JSON Web Token says of itself: algorithm, expiry, missing claims | Nothing |
+| `jwt_active` | Whether the page the token was used on checks its signature | Read-only requests with unsigned copies of it |
+| `graphql` | Schema, field suggestions, batching, alias and depth limits | A few small queries, never a mutation |
+| `smb_shares` | File shares a sign-in without a user name can list | One SMB 2 or 3 session a host. SMB 1 is not supported. |
+
+Each target ends as found, not found or could not test, with the reason. The
+timeline keeps the three apart. A finding is filed only when the check saw it
+happen.
+
+| Argument | For | |
+|---|---|---|
+| `targets` | all | Full URLs. `smb_shares` takes a host or `host:port`. |
+| `rps` | all but `jwt` | Requests a second, at most `10`. Default: the project's noise profile. |
+| `max_requests` | all but `jwt` | For each target |
+| `web_id` | `jwt`, `jwt_active` | The captured request that holds the token. Its URL is the one target. |
+
+- **Tokens are not stored on a task.** A token in the arguments is refused.
+  Oddjob reads it from the captured request when a Ghost takes the task.
+- **Certificates are checked first.** If a host's certificate is not valid, the
+  other checks go on without the project's stored sign-in and headers, and the
+  result says so. `jwt_active` stops there: it never sends a token to a host that
+  cannot prove its name.
+- **`xss` needs a direct connection.** On a Ghost that goes out through
+  `HTTP_PROXY` or `HTTPS_PROXY`, its browser would show another source address,
+  so the Ghost is not offered the kind. The other web checks use that proxy.
+- `xss` lets its browser reach the page's own origin only, by GET and HEAD.
+- None of them guesses a password or a key, opens a file or writes.
+
+### Run them as things are found
+
+Five standing orders queue these checks. All are off by default. The kitchen sink
+does not turn them on.
+
+| Order | Field | Runs when |
+|---|---|---|
+| **Find hidden parameters** | `auto_params` | a crawl finds a page |
+| **Check GraphQL endpoints** | `auto_graphql` | a GraphQL address is seen |
+| **List Windows file shares** | `auto_shares` | port 445 is open |
+| **Confirm script injection** | `auto_xss` | a page has parameters |
+| **Check web tokens** | `auto_jwt`: `off`, `passive`, `active` | a captured request or answer holds a token. `passive` runs `jwt`; `active` adds `jwt_active`. |
+
+- The same page, endpoint, kind of token or host is checked once. A page that
+  gains a parameter is checked for script injection again.
+- At most 50 tasks of a kind wait, and 500 start in a day, for each project.
+- All but `jwt` need an impact ceiling of **state-changing** or higher.
+- A target that could not be tested is not tried again by itself.
 
 ## The live browser
 

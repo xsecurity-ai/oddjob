@@ -61,6 +61,9 @@ PG_IMAGE = os.environ.get("ODDJOB_TEST_PG_IMAGE", "postgres:18-alpine")
 # that belong to a different database entirely.
 SUITES = [
     "tests/taskmasktest.py",
+    # The Ghost's own checks: what they are run against, the token
+    # hand-over, their importer and their standing orders.
+    "tests/webscanstest.py",
     "tests/apitest.py",
     # A real server and MCP: the desktop recorder over HTTP and the three
     # recording tools, including finish+save as the dialog sends them.
@@ -362,6 +365,7 @@ SUITE_ENV = {
     # queue it before either transaction sees the other's task. Other
     # suites (including the worker health check) keep the normal startup.
     "tests/automationtest.py": {"ODDJOB_STANDING_ORDERS": "0"},
+    "tests/webscanstest.py": {"ODDJOB_STANDING_ORDERS": "0"},
     # Drives the standing-orders cycle itself and times it; the server's
     # own cycle over the same seeded project would race it for the loop's
     # CPU and for the queue.

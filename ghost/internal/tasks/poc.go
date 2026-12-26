@@ -99,6 +99,16 @@ func withScheme(ctx context.Context, target string) string {
 	return "http://" + target
 }
 
+// unverifiedTransport is for reading a host whose certificate cannot be
+// checked: inside a client's estate they are routinely self-signed or
+// issued for another name. Nothing secret may be sent over it, because
+// whoever answers has not shown who they are.
+func unverifiedTransport() *http.Transport {
+	return &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // G402: see above
+	}
+}
+
 // pocUnreachable -> why the host could not be reached, or "".
 //
 // Deliberately permissive about WHAT answers. A 403, a 500 and a
@@ -108,12 +118,8 @@ func withScheme(ctx context.Context, target string) string {
 func pocUnreachable(ctx context.Context, target string) string {
 	c := &http.Client{
 		Timeout: 15 * time.Second,
-		// Certificates inside a client's estate are routinely
-		// self-signed or issued for another name, as every other
-		// task here notes. A TLS error is not an absent host.
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // G402: the estate's own certs are routinely self-signed; see gobuster.go
-		},
+		// A TLS error is not an absent host.
+		Transport: unverifiedTransport(),
 		// Not followed: a redirect is an answer. Following it would
 		// test whatever it points at, which may be another host.
 		CheckRedirect: func(*http.Request, []*http.Request) error {

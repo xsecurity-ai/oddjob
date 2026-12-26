@@ -105,8 +105,9 @@ counts. The Ghosts page shows the number and the reason for it.
 
 ## Memory
 
-katana, httpx, gobuster, vhost, amass and dnsx run inside the Ghost's process. To
-avoid being killed by the kernel, it sets itself a soft limit at startup:
+katana, httpx, gobuster, vhost, amass, dnsx and
+[Oddjob's own checks](ghost-tools.md#oddjobs-own-checks) run inside the Ghost's
+process. To avoid being killed by the kernel, it sets itself a soft limit at startup:
 
 | Situation | Limit |
 |---|---|

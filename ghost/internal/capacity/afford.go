@@ -110,6 +110,10 @@ var kindMemMB = map[string]int{
 	"dnsx":     64,
 	"testssl":  64,
 	"portscan": 64,
+	// One request at a time and one bounded body held.
+	"params": 48, "graphql": 32, "jwt": 32, "jwt_active": 32, "smb_shares": 32,
+	// A Chromium, as `screenshot`, and sized like it.
+	"xss": 512,
 	// A request or a lookup. Listed so the in-process budget charges
 	// them what they cost rather than the generic per-task figure.
 	"replay":     32,
@@ -133,7 +137,8 @@ var inProcessKinds = map[string]bool{
 	"katana": true, "httpx": true, "gobuster": true, "vhost": true,
 	"amass": true, "dnsx": true, "testssl": true, "portscan": true,
 	"replay": true, "nslookup": true, "reverse_ip": true,
-	"secret_validate": true,
+	"secret_validate": true, "params": true, "graphql": true, "jwt": true,
+	"jwt_active": true, "smb_shares": true,
 }
 
 // KindMemMB is what one task of `kind` is assumed to want resident.

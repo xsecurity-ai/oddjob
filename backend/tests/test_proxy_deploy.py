@@ -43,6 +43,8 @@ def test_nginx_exempts_every_ghost_path_from_the_rate_limit():
         if not f.name.endswith("_test.go"):
             paths |= set(re.findall(r'"(/api/[^"]*)"', f.read_text()))
     assert "/api/ghosts/heartbeat" in paths
+    # Tried on a target by the GraphQL check, never asked of Oddjob.
+    paths -= {"/api/graphql"}
     assert not [p for p in paths if not p.startswith(block[1])], paths
 
 
