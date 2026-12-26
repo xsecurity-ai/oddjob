@@ -106,6 +106,7 @@ class Conflict(Exception):
     """Why something cannot be restored as it is. `merge`: into what it could."""
 
     def __init__(self, why: str, merge: str | None = None) -> None:
+        self.reason = why
         super().__init__(why)
         self.merge = merge
 
