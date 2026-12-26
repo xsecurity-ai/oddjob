@@ -7,8 +7,9 @@
     POST   /api/approvals/{id}/decide  approve or deny a held action (human)
     POST   /api/approvals/turbo      turn a thread's auto-approve on or off
     GET    /api/approval-rules       the rules in force (project's own + site-wide)
-    POST   /api/approval-rules       write a rule (project admin)
-    DELETE /api/approval-rules/{id}  remove a rule (project admin)
+    POST   /api/approval-rules       write a rule (project admin; site-wide: site admin)
+    PATCH  /api/approval-rules/{id}  turn a rule on or off (the same)
+    DELETE /api/approval-rules/{id}  remove a rule (the same)
 
 The matcher and the enforcement hook are in app/agent/gate.py; this is the
 human-facing surface onto the rows it writes. Deciding an approval stamps
@@ -19,13 +20,14 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit
+from .. import audit, holding, pocapproval
 from ..agent import gate
 from ..db import get_session
 from ..events import broker
@@ -37,6 +39,7 @@ from ..models import (
     AgentSession,
     Approval,
     ApprovalRule,
+    Poc,
     Project,
     User,
 )
@@ -46,6 +49,7 @@ from ..security import (
     is_site_admin_member,
     require_person,
     require_project,
+    visible_project,
     visible_project_ids,
 )
 
@@ -56,12 +60,18 @@ router = APIRouter(tags=["approvals"])
 class RuleOut(BaseModel):
     id: int
     project_id: int | None = None
+    project_code: str | None = None
     scope: str  # "project" | "site"
     name: str
     pattern_type: str
     pattern: str
     effect: str
     enabled: bool
+    #: Why the rule cannot be evaluated. While it is set and the rule is
+    #: enabled, every call the rule is tried on waits for a person.
+    problem: str | None = None
+    #: Whether the reader may turn it on or off, or delete it.
+    can_edit: bool = False
     created_by: str | None = None
     created_at: str | None = None
 
@@ -72,56 +82,116 @@ class RuleIn(BaseModel):
     pattern: str
     effect: str = "require"
     enabled: bool = True
+    #: "project", or "site" for every project, which takes a site admin.
+    scope: Literal["project", "site"] = "project"
 
 
-def _rule_out(r: ApprovalRule, who: dict[int, str]) -> RuleOut:
+class RulePatch(BaseModel):
+    enabled: bool
+
+
+def _rule_out(r: ApprovalRule, who: dict[int, str], code: str | None,
+              can_edit: bool) -> RuleOut:
     return RuleOut(
-        id=r.id, project_id=r.project_id,
+        id=r.id, project_id=r.project_id, project_code=code, can_edit=can_edit,
         scope="site" if r.project_id is None else "project",
         name=r.name, pattern_type=r.pattern_type, pattern=r.pattern,
         effect=r.effect, enabled=r.enabled,
+        problem=gate.rule_problem(r.pattern_type, r.pattern),
         created_by=who.get(r.created_by_id or -1),
         created_at=r.created_at.isoformat() if r.created_at else None)
 
 
-@router.get("/api/approval-rules", response_model=list[RuleOut])
-async def list_rules(project: str = Query(...),
-                     pr: Project = Depends(require_project("readonly")),
-                     session: AsyncSession = Depends(get_session)):
-    """The rules the gate will apply on this engagement.
+async def _rule_role(session: AsyncSession, user: User,
+                     project_id: int | None) -> None:
+    """Raise unless this person may change the rules of this project, or the
+    site-wide ones when it is None."""
+    if project_id is None:
+        if not await is_site_admin_member(session, user.id):
+            raise HTTPException(403, "a site-wide rule takes a site admin")
+        return
+    role = await effective_role(session, user, project_id)
+    if role is None:
+        # 404, not 403: a rule on another engagement is not confirmed.
+        raise HTTPException(404, "no such rule")
+    if role != "admin":
+        raise HTTPException(403, "admin required on the rule's project")
 
-    Its own rules AND the site-wide ones (project_id null), because both
-    are evaluated together at decision time -- showing only the project's
-    would hide half of what actually gates it.
+
+async def _rule_to_change(session: AsyncSession, user: User, rule_id: int,
+                          project: str | None) -> tuple[ApprovalRule, str | None]:
+    """A rule this person may change, and its project's code."""
+    r = await session.get(ApprovalRule, rule_id)
+    if r is None:
+        raise HTTPException(404, "no such rule")
+    await _rule_role(session, user, r.project_id)
+    pr = await session.get(Project, r.project_id) if r.project_id else None
+    # `project` names whose rule the caller thinks it is.
+    if (project and pr is not None
+            and (await visible_project(session, user, project)).id != pr.id):
+        raise HTTPException(404, "no such rule")
+    return r, pr.code if pr else None
+
+
+async def _rule_changed(session: AsyncSession, user: User, r: ApprovalRule,
+                        code: str | None, what: str) -> None:
+    """Audit a change to a rule. The caller commits."""
+    await audit.record(
+        session, "ui", f"approval_rule.{what}", user=user, project_code=code,
+        detail=f"{r.effect} rule {r.id} {r.name!r} "
+               f"({f'on {code}' if code else 'site-wide'})")
+
+
+@router.get("/api/approval-rules", response_model=list[RuleOut])
+async def list_rules(project: str | None = Query(None),
+                     user: User = Depends(get_current_user),
+                     session: AsyncSession = Depends(get_session)):
+    """The rules the gate applies: a project's own AND the site-wide ones,
+    because both are evaluated together. Without `project`, those of every
+    project the caller can see.
     """
-    rows = (await session.execute(
-        select(ApprovalRule).where(
-            or_(ApprovalRule.project_id == pr.id,
-                ApprovalRule.project_id.is_(None)))
-        .order_by(ApprovalRule.id))).scalars().all()
-    ids = {r.created_by_id for r in rows if r.created_by_id}
+    q = (select(ApprovalRule, Project.code)
+         .outerjoin(Project, Project.id == ApprovalRule.project_id)
+         .order_by(ApprovalRule.id))
+    if project:
+        pr = await visible_project(session, user, project)
+        q = q.where(or_(ApprovalRule.project_id == pr.id,
+                        ApprovalRule.project_id.is_(None)))
+    elif (seen := await visible_project_ids(session, user)) is not None:
+        q = q.where(or_(ApprovalRule.project_id.in_(seen),
+                        ApprovalRule.project_id.is_(None)))
+    rows = (await session.execute(q)).all()
+    ids = {r.created_by_id for r, _ in rows if r.created_by_id}
     who = ({u.id: u.username for u in (await session.execute(
         select(User).where(User.id.in_(ids)))).scalars().all()}
            if ids else {})
-    return [_rule_out(r, who) for r in rows]
+    site = await is_site_admin_member(session, user.id)
+    admin = {pid: await effective_role(session, user, pid) == "admin"
+             for pid in {r.project_id for r, _ in rows if r.project_id}}
+    return [_rule_out(r, who, code, admin.get(r.project_id, site))
+            for r, code in rows]
 
 
 @router.post("/api/approval-rules", response_model=RuleOut)
-async def create_rule(body: RuleIn, project: str = Query(...),
-                      pr: Project = Depends(require_project("admin")),
+async def create_rule(body: RuleIn, project: str | None = Query(None),
                       user: User = Depends(require_person),
                       session: AsyncSession = Depends(get_session)):
-    """Write a rule that gates this engagement's agent.
+    """Write a rule that gates the agent on one project, or on all of them.
 
-    Project-scoped: a site-wide guardrail (project_id null) is a site
-    admin's business and is a follow-up. Writing a rule is a project-admin
-    decision -- it changes what the agent may do on a client's estate.
+    A project's rule is a project admin's decision -- it changes what the
+    agent may do on a client's estate. A site-wide one is a site admin's.
 
     The pattern is validated for its type so a rule that could never match
     is refused at write time rather than sitting inert: an argv_prefix
-    pattern must be a JSON array of 1-8 non-empty tokens, a regex must
-    compile.
+    pattern must be a JSON array of 1-8 non-empty tokens, a regex must be
+    one RE2 takes, within the limits in app/agent/gate.py.
     """
+    pr = None
+    if body.scope == "project":
+        if not project:
+            raise HTTPException(422, "a project is required for a project's rule")
+        pr = await visible_project(session, user, project)
+    await _rule_role(session, user, pr.id if pr else None)
     name = (body.name or "").strip()
     if not name:
         raise HTTPException(422, "a rule needs a name")
@@ -142,21 +212,21 @@ async def create_rule(body: RuleIn, project: str = Query(...),
                 422, "argv_prefix pattern must be a JSON array of 1-8 "
                      "non-empty tokens, e.g. [\"nmap\"]")
         pattern = json.dumps(toks)
-    elif body.pattern_type == "regex":
-        import re
-        try:
-            re.compile(pattern)
-        except re.error as e:
-            raise HTTPException(422, f"invalid regex: {e}") from e
+    if why := gate.rule_problem(body.pattern_type, pattern):
+        raise HTTPException(422, why)
 
-    r = ApprovalRule(project_id=pr.id, name=name[:200],
+    code = pr.code if pr else None
+    r = ApprovalRule(project_id=pr.id if pr else None, name=name[:200],
                      pattern_type=body.pattern_type, pattern=pattern,
                      effect=body.effect, enabled=bool(body.enabled),
                      created_by_id=user.id)
     session.add(r)
+    await session.flush()
+    await _rule_changed(session, user, r, code, "create")
     await session.commit()
     await session.refresh(r)
-    return _rule_out(r, {user.id: user.username})
+    await broker.publish("approvals", action="rule", project=code)
+    return _rule_out(r, {user.id: user.username}, code, True)
 
 
 def _coerce_argv(pattern: str) -> list[str] | None:
@@ -171,18 +241,36 @@ def _coerce_argv(pattern: str) -> list[str] | None:
     return None
 
 
-@router.delete("/api/approval-rules/{rule_id}")
-async def delete_rule(rule_id: int, project: str = Query(...),
-                      pr: Project = Depends(require_project("admin")),
-                      _: User = Depends(require_person),
+@router.patch("/api/approval-rules/{rule_id}", response_model=RuleOut)
+async def switch_rule(rule_id: int, body: RulePatch,
+                      project: str | None = Query(None),
+                      user: User = Depends(require_person),
                       session: AsyncSession = Depends(get_session)):
-    r = await session.get(ApprovalRule, rule_id)
-    # A site-wide rule is not this project's to delete here, and a 404
-    # (not 403) keeps a rule on another engagement from being confirmed.
-    if r is None or r.project_id != pr.id:
-        raise HTTPException(404, f"no rule {rule_id} on {pr.code}")
+    """Turn a rule on or off. One that cannot be evaluated stays off: on, it
+    would hold every call."""
+    r, code = await _rule_to_change(session, user, rule_id, project)
+    if body.enabled and (why := gate.rule_problem(r.pattern_type, r.pattern)):
+        raise HTTPException(422, why)
+    if r.enabled != body.enabled:
+        r.enabled = body.enabled
+        await _rule_changed(session, user, r, code,
+                            "enable" if body.enabled else "disable")
+        await session.commit()
+        await session.refresh(r)
+        await broker.publish("approvals", action="rule", project=code)
+    by = await session.get(User, r.created_by_id) if r.created_by_id else None
+    return _rule_out(r, {by.id: by.username} if by else {}, code, True)
+
+
+@router.delete("/api/approval-rules/{rule_id}")
+async def delete_rule(rule_id: int, project: str | None = Query(None),
+                      user: User = Depends(require_person),
+                      session: AsyncSession = Depends(get_session)):
+    r, code = await _rule_to_change(session, user, rule_id, project)
+    await _rule_changed(session, user, r, code, "delete")
     await session.delete(r)
     await session.commit()
+    await broker.publish("approvals", action="rule", project=code)
     return {"ok": True, "deleted": rule_id}
 
 
@@ -274,6 +362,16 @@ class DecideIn(BaseModel):
     note: str | None = None
 
 
+#: What was shown is what gets approved, or nothing does.
+CHANGED = ("the script was edited after this was asked; deny this, then read "
+           "and approve it in the proof's editor")
+
+
+async def _changed(session: AsyncSession, a: Approval) -> bool:
+    poc = await session.get(Poc, a.poc_id, execution_options=holding.SEE)
+    return poc is None or pocapproval.stale(poc, a)
+
+
 async def _settle(session: AsyncSession, a: Approval, want: str,
                   user: User, note: str | None) -> bool:
     """Stamp one pending row, unless somebody else just did. The caller has
@@ -288,6 +386,9 @@ async def _settle(session: AsyncSession, a: Approval, want: str,
         .values(**values).execution_options(synchronize_session=False))
     if done.rowcount != 1:
         return False
+    if a.tool_name == pocapproval.TOOL:
+        await pocapproval.decided(session, a, want, user)
+        return True
     # An agentic session or a mission waiting on this carries on now rather
     # than at its next look.
     if a.session_id is not None:
@@ -331,6 +432,9 @@ async def decide_approval(approval_id: int, body: DecideIn,
     if a.status != "pending":
         raise HTTPException(
             409, f"approval {approval_id} is already {a.status}")
+    if (a.tool_name == pocapproval.TOOL and body.decision == "approve"
+            and await _changed(session, a)):
+        raise HTTPException(409, CHANGED)
     if not await _settle(session, a, _decision(body.decision), user, body.note):
         raise HTTPException(409, f"approval {approval_id} was just decided")
     await session.commit()
@@ -418,8 +522,10 @@ async def waiting_rows(session: AsyncSession, user: User, limit: int, offset: in
         out.append(WaitingOut(
             **_approval_out(a, rules.get(a.rule_id), {}).model_dump(),
             project_code=codes.get(a.project_id),
-            source=run.kind if run else "chat" if a.session_id else "tool",
-            source_id=run.id if run else None,
+            source=("proof" if a.tool_name == pocapproval.TOOL else
+                    run.kind if run else "chat" if a.session_id else "tool"),
+            source_id=(a.poc_id if a.tool_name == pocapproval.TOOL else
+                       run.id if run else None),
             title=titles.get(a.session_id),
             can_decide=await _may_decide(
                 session, user, a, roles.get(a.project_id)) is None))
@@ -464,6 +570,9 @@ async def decide_many(body: BulkIn,
             error = "no such approval"
         else:
             error = await _may_decide(session, user, a, role)
+        if (error is None and a.tool_name == pocapproval.TOOL
+                and body.decision == "approve" and await _changed(session, a)):
+            error = CHANGED
         if error is not None:
             pass
         elif a.status != "pending" or not await _settle(session, a, want, user, body.note):

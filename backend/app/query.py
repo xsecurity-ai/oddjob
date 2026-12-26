@@ -13,6 +13,8 @@ from fastapi import HTTPException
 from sqlalchemy import Select, asc, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding
+
 MAX_LIMIT = 100_000
 
 
@@ -96,6 +98,7 @@ async def paginate(session: AsyncSession, stmt: Select,
     count_stmt = select(func.count()).select_from(*stmt.get_final_froms())
     if stmt.whereclause is not None:
         count_stmt = count_stmt.where(stmt.whereclause)
+    count_stmt = count_stmt.where(*holding.published_only(session, stmt))
     total = (await session.execute(count_stmt)).scalar_one()
     rows = (await session.execute(stmt.limit(limit).offset(offset))).all()
     return rows, int(total)

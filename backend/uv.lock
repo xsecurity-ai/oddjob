@@ -1309,7 +1309,7 @@ requires-dist = [
     { name = "detect-secrets", specifier = ">=1.5.0" },
     { name = "dulwich", specifier = ">=1.2.22" },
     { name = "fastapi", specifier = ">=0.118" },
-    { name = "google-re2", specifier = ">=1.1" },
+    { name = "google-re2", specifier = ">=1.1.20261208" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "markdown-it-py", specifier = ">=4.0" },
     { name = "maxminddb", specifier = ">=2.6" },

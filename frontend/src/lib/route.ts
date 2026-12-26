@@ -186,6 +186,8 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              'aitasks',
                              // Agentic testing sessions.
                              'sessions',
+                             // The rules that hold or refuse the agent's calls.
+                             'approval-rules',
                              'credentials', 'reports', 'ghosts',
                              'ghost-debug', 'import', 'settings',
                              // Shell sessions a Ghost caught. Scoped,
@@ -193,6 +195,8 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              'c2',
                              // Everything that happened, newest first.
                              'timeline',
+                             // Deleted targets, findings and reports.
+                             'trash',
                              // The agent's conversations filling a page.
                              // Not in the nav: it is reached from the
                              // panel's pop-out, which opens it in a window

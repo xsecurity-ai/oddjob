@@ -75,6 +75,8 @@ from .routers import (
     templates,
     timeline,
     toolcatalog,
+    trash,
+    validation,
     vulnfeeds,
     web,
 )
@@ -225,6 +227,14 @@ async def lifespan(app: FastAPI):
     # nothing it can honestly do. See app/agent/pocworker.py.
     from .agent.pocworker import worker as poc_worker
     poc_worker.start()
+
+    # Findings from tools and models are held until a proof has been run
+    # (app/holding.py), and the `auto_triage` standing order. Both inert
+    # without a model. `ODDJOB_VALIDATION_WORKER=0` / `ODDJOB_AI_TRIAGE=0`.
+    from .agent.validator import worker as finding_validator
+    finding_validator.start()
+    from .agent.triage import worker as ai_triage
+    ai_triage.start()
 
     # Automatic verification of secret findings (#541): every secret whose
     # kind has an allow-listed validator is checked once, serially and
@@ -409,6 +419,8 @@ async def lifespan(app: FastAPI):
     # Tasks held by a Ghost that will never report. See app/fleetsweep.py.
     from .fleetsweep import worker as fleet_sweep
     fleet_sweep.start()
+    from .trash import worker as trash_worker
+    trash_worker.start()
 
     # Whether each model server answers, without spending tokens. See
     # app/aihealth.py.
@@ -749,6 +761,7 @@ async def lifespan(app: FastAPI):
     if geoip_task is not None:
         geoip_task.cancel()
     await fleet_sweep.stop()
+    await trash_worker.stop()
     await ai_check.stop()
     nse_task.cancel()
     cloud_rotate_task.cancel()
@@ -767,6 +780,8 @@ async def lifespan(app: FastAPI):
     await repo_worker.stop()
     await review_worker.stop()
     await slack_digest.stop()
+    await finding_validator.stop()
+    await ai_triage.stop()
     # Last: everything above can still be audited on its way out, and a
     # queue thrown away at shutdown is a gap in the trail that nothing
     # explains.
@@ -932,7 +947,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           repositories.router,
           sourcechecks.router,
           explore.router, exploration.router, planner.router, actions.router,
-          settings.router, skills.router, facts.router, overview.router,
+          settings.router, trash.router, skills.router, facts.router, overview.router,
               toolcatalog.router,
           campaign.router, bulk.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
@@ -950,6 +965,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           exports.router,
           health.router, intel.router,
           logbook.router,
+          validation.router,
           decepticon.router,
           tags.router,
           categories.router,
@@ -1085,7 +1101,7 @@ if _DIST.is_dir():
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
-                  "settings", "health", "agent", "c2", "timeline", "software", "intel",
+                  "settings", "health", "agent", "c2", "timeline", "trash", "software", "intel",
                   "repositories",
                   "skills", "overview", "tools", "aitasks", "sessions", "approvals")
 

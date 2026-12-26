@@ -54,7 +54,9 @@ sizes are capped while unpacking. What was left out is counted on the page.
 | Secrets (trufflehog) | the copy, and earlier commits after a full pull | go to the usual secret handling and verification |
 | Vulnerable dependencies (OSV) | lock files and manifests | sends package names and versions to osv.dev; `repos.osv_lookup` turns it off |
 
-Findings carry file, line and commit, and go through normal triage. When a
+Findings carry file, line and commit, and go through normal triage. They are
+published without a script proof, because code has no host to run one against;
+leaked secrets are still checked with their issuer first. When a
 later pull changes the code under a finding that has a verdict, the verdict is
 kept and the finding is marked "code changed, check again". Routes, hosts and
 API descriptions found in the code are listed as **suggestions**. They can be
@@ -67,7 +69,9 @@ files, and size of one file. **A database backup does not contain them.** After
 restoring one, pull each repository again; uploaded archives have to be uploaded
 again. Copies are a client's source and often hold secrets, so treat that
 volume as you treat the database. Deleting a repository or its project deletes
-the copy. Findings are kept when only the repository is deleted.
+the copy at once: a repository does not go to the [trash](trash.md), because its
+copy and credential should not outlive the delete. Findings are kept when only
+the repository is deleted, and can be restored from the trash without it.
 
 **Scan repositories** is a standing order, off by default. Each pull is then
 followed by all three scans, and repositories that have been pulled once are

@@ -22,6 +22,7 @@ from app.agent.providers import Reply, Step
 from app.agent.tools import build
 from app.db import SessionLocal
 from app.models import (
+    Agent,
     AgentMission,
     AgentTask,
     LlmProfile,
@@ -31,6 +32,7 @@ from app.models import (
     RepositoryScan,
     Target,
     User,
+    Vuln,
     utcnow,
 )
 from app.repos import service
@@ -238,6 +240,33 @@ async def approvals(rid):
         check("...a delete is", mcp("delete_repository", repository_id=rid, confirm="shop")
               .get("approval_required") is True)
         check("...and its preview is not", mcp("delete_repository", repository_id=rid) == {"allow": True})
+        # A project whose findings are held: a model, and a Ghost with a sandbox.
+        s.add(Agent(project_id=pr.id, name="sandbox", callback_key_hash="x",
+                    status="online", tools='["script_sandbox"]'))
+        await s.commit()
+        code = Vuln(target_id=t.id, title="Injection in app.py", scanner="ai-source",
+                    severity="high", repository_id=row.id)
+        leak = Vuln(target_id=t.id, title="Key in app.py", scanner="trufflehog", severity="high")
+        s.add_all([code, leak])
+        await s.commit()
+        check("a flaw read from source is published, not sent to a host as a script",
+              code.validation_state == "not_validated" and "source code" in code.validation_reason,
+              (code.validation_state, code.validation_reason))
+        check("a leaked secret in source is still held", leak.validation_state == "candidate",
+              leak.validation_state)
+        vid, n = code.id, row.id
+        st, d = call(f"/api/vulns/{vid}", "DELETE", token=ADMIN)
+        check("a finding of a repository goes to the trash", st == 200, (st, d))
+        st, d = call(f"/api/repositories/{n}?confirm=portal", "DELETE", token=ADMIN)
+        check("a person deletes the repository itself", st == 200, (st, d))
+        st, d = call("/api/projects/RA/trash", token=ADMIN)
+        check("...which keeps nothing of it", [x["kind"] for x in d["items"]] == ["finding"], d)
+        st, d = call("/api/projects/RA/trash/restore", "POST",
+                     {"ids": [x["id"] for x in d["items"]]}, token=ADMIN)
+        s.expire_all()
+        back = await s.get(Vuln, vid)
+        check("...and the finding can still be restored without it", st == 200 and back is not None
+              and back.repository_id is None, (st, d))
         check("a repository nobody has asks nobody", mcp("pull_repository", repository_id=10**6)
               == {"allow": True})
 

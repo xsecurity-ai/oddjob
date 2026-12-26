@@ -63,6 +63,7 @@ from ..models import (
 )
 from ..scopegate import index_for
 from ..security import effective_role
+from ..tasking import NOT_TESTED
 from ..webtargets import web_service_clause
 from . import gate, missionctx, turnbudget
 
@@ -278,7 +279,7 @@ class _Seen:
         if status in _IN_FLIGHT or importing:
             self.busy = True
             return
-        if status not in ("done", "failed"):
+        if status not in ("done", "failed", NOT_TESTED):
             return                       # cancelled: neither run nor pending
         if kind in PORT_KINDS:
             self.gen = max(self.gen, task_id)
@@ -505,14 +506,18 @@ async def auto_approver(session: AsyncSession, project_id: int,
     return user.id if ROLE_ORDER.get(role or "", -1) >= ROLE_ORDER["user"] else None
 
 
-async def _start_denied(session: AsyncSession, pid: int, subject: str) -> ApprovalRule | None:
+#: Why a session waits although auto-approve is on.
+UNSURE = "approval rule '{}' could not be checked, so a person must approve it: {}"
+
+
+async def _start_ruling(session: AsyncSession, pid: int, subject: str) -> gate.Ruling:
+    """What the deny rules say about starting a session."""
     rules = (await session.execute(
         select(ApprovalRule).where(
             ApprovalRule.enabled.is_(True), ApprovalRule.effect == "deny",
             or_(ApprovalRule.project_id.is_(None), ApprovalRule.project_id == pid))
         .order_by(ApprovalRule.id))).scalars().all()
-    return next((r for r in rules if gate.rule_matches(
-        r.pattern_type, r.pattern, subject, [])), None)
+    return await asyncio.to_thread(gate.judge, rules, subject, [])
 
 
 async def _owner_refusal(session: AsyncSession, pr: Project) -> str | None:
@@ -572,8 +577,10 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
     service on the host (its id, and how it reads in text)."""
     now = _now()
     subject = start_subject(host, generation, service)
-    deny = await _start_denied(session, pid, subject)
-    approver = None if deny else await auto_approver(session, pid, target_id)
+    ruling = await _start_ruling(session, pid, subject)
+    deny = ruling.deny
+    rule = deny or ruling.unsure
+    approver = None if rule else await auto_approver(session, pid, target_id)
     shared = await is_shared(session, target_id)
     title = f"Session: {host}" + (f" ({service})" if service else "")
     thread = AgentSession(project_id=pid, opened_by_id=owner, last_at=now,
@@ -603,12 +610,14 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
             reason=(f"denied by approval rule '{deny.name}'" if deny else
                     IN_LINE if approver else
                     "another engagement also has this host, so a person "
-                    "must approve it" if shared else "waiting for approval"),
+                    "must approve it" if shared else
+                    UNSURE.format(ruling.unsure.name, ruling.why) if ruling.unsure
+                    else "waiting for approval"),
             finished_at=now if deny else None)
         session.add(m)
         session.add(Approval(
             project_id=pid, session_id=thread.id, tool_name=START_TOOL,
-            subject=subject, rule_id=deny.id if deny else None,
+            subject=subject, rule_id=rule.id if rule else None,
             subject_key=gate.subject_key(thread.id, START_TOOL, subject),
             status="denied" if deny else "approved" if approver else "pending",
             decided_by="rule" if deny else "auto" if approver else None,
@@ -784,28 +793,37 @@ async def sweep(session: AsyncSession) -> None:
             continue
         pr = await session.get(Project, m.project_id, populate_existing=True)
         before = m.status
+        a = (await session.execute(
+            select(Approval).where(Approval.session_id == m.session_id,
+                                   Approval.tool_name == START_TOOL)
+            .order_by(Approval.id.desc()).limit(1))).scalars().first()
+        ruling = (await _start_ruling(session, pr.id, a.subject) if a is not None
+                  else gate.Ruling())
         if over := await stop_reason(session, m, pr):
             await end(session, m, *over)
+        elif a is None:
+            await end(session, m, "stopped", "its approval record is gone")
         elif m.status == "proposed":
-            a = (await session.execute(
-                select(Approval).where(Approval.session_id == m.session_id,
-                                       Approval.tool_name == START_TOOL)
-                .order_by(Approval.id.desc()).limit(1))).scalars().first()
-            if a is None:
-                await end(session, m, "stopped", "its approval record is gone")
-            elif a.status == "denied":
+            if a.status == "denied":
                 await end(session, m, "denied", "starting it was denied")
             elif a.status == "approved":
                 m.status, m.reason = "queued", IN_LINE
-            elif approver := await auto_approver(session, pr.id, m.target_id):
+            elif not ruling.unsure and (
+                    approver := await auto_approver(session, pr.id, m.target_id)):
                 a.status, a.decided_by = "approved", "auto"
                 a.decided_by_user_id = approver
                 a.decided_at = a.ran_at = _now()
                 m.status, m.reason = "queued", IN_LINE
-        if m.status == "queued" and (target := await session.get(Target, m.target_id)) \
-                and (deny := await _start_denied(
-                    session, pr.id, start_subject(target.host, m.scan_gen))):
-            await end(session, m, "denied", f"denied by approval rule '{deny.name}'")
+        if m.status == "queued" and ruling.deny:
+            await end(session, m, "denied", f"denied by approval rule '{ruling.deny.name}'")
+        elif (m.status == "queued" and ruling.unsure and a is not None
+              and a.decided_by != "human"):
+            # Approved automatically before that rule stopped being readable.
+            a.status, a.decided_by, a.decided_by_user_id = "pending", None, None
+            a.decided_at = a.ran_at = None
+            a.rule_id = ruling.unsure.id
+            m.status = "proposed"
+            m.reason = UNSURE.format(ruling.unsure.name, ruling.why)
         if m.status == "queued" and await occupying(session, pr.id) < MAX_RUNNING:
             now = _now()
             m.status, m.reason = "running", None
