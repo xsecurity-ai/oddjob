@@ -3,6 +3,7 @@
 Run with ODDJOB_DATABASE_URL set and `uv run pytest tests/test_cvss.py`.
 Placeholder data only.
 """
+import json
 import os
 from uuid import uuid4
 
@@ -51,6 +52,7 @@ def test_vector_is_normalised_or_refused():
 if not os.environ.get("ODDJOB_DATABASE_URL"):
     pytest.skip("needs a PostgreSQL database", allow_module_level=True)
 
+from app import secretcrypto
 from app.agent import cvssworker, providers
 from app.db import DATABASE_URL, engine, get_session
 from app.main import app
@@ -293,3 +295,36 @@ async def test_bulk_vectors_keep_their_provenance(setup):
     assert await send(LOW, cvss_suggested=True) == (LOW, "model")
     assert await send(VECTOR) == (VECTOR, "person")
     assert await send(LOW, cvss_suggested=True) == (VECTOR, "person")
+
+
+async def test_an_unreadable_credential_stops_suggestions_for_its_host(setup, monkeypatch):
+    client, make_session, ids = setup
+    await _configure(make_session, ids)
+
+    def unreadable(row):
+        raise secretcrypto.SecretDecryptError("no key")
+
+    monkeypatch.setattr(secretcrypto, "reveal", unreadable)
+    seen: list[str] = []
+    _model(monkeypatch, VECTOR, seen)
+    assert await cvssworker._one() == cvssworker.UNREADABLE
+    assert seen == []
+    r = await client.get(f"/api/vulns/{ids['other']}")
+    assert r.json()["cvss_pending"] == cvssworker.UNREADABLE
+
+
+def test_no_dotted_name_survives_the_mask():
+    sent = cvssworker._mask("backup.acme.sh and files.acme.zip, login.php", [], [])
+    assert "acme" not in sent and "login" not in sent
+
+
+async def test_the_score_filters_as_a_number(setup):
+    client, _, ids = setup
+    await client.patch(f"/api/vulns/{ids['other']}", json={"cvss_vector": VECTOR})
+    for op, value, expected in ((">=", "7", 1), ("=", "9.8", 1), ("<", "9.8", 0),
+                                ("isAnyOf", ["9.8"], 1), ("isAnyOf", ["9"], 0),
+                                ("isNotEmpty", None, 1), ("isEmpty", None, 2)):
+        r = await client.get("/api/vulns", params={"project": "CVSS", "filters": json.dumps(
+            [{"field": "cvss_score", "op": op, "value": value}])})
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == expected, (op, value)

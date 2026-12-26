@@ -127,11 +127,11 @@ def _new_vuln(target_id: int, data: dict, **extra) -> Vuln:
 
 
 async def _lock_for_vector(session: AsyncSession, v: Vuln, data: dict) -> None:
-    """Re-read the row and hold it before `_amend_vuln` looks at who saved its
-    vector, so a person's save cannot land between the look and the write."""
+    """`bulk_import` locks the rows it read. This is for one another request
+    created since, which the upsert finds: re-read and hold it too."""
     if data.get("cvss_vector"):
         await session.flush()        # a refresh would drop unflushed changes
-        await session.refresh(v, with_for_update=True)
+        await session.refresh(v, with_for_update={"key_share": True})
 
 
 @router.post("", response_model=BulkResult)
@@ -350,7 +350,13 @@ async def bulk_import(payload: BulkPayload,
     rows = child_clean["vulns"]
     if rows:
         ids = [tid[h] for h, _ in rows if h in tid]
-        have = (await session.execute(select(Vuln).where(Vuln.target_id.in_(ids)))).scalars().all()
+        stmt = select(Vuln).where(Vuln.target_id.in_(ids)).order_by(Vuln.id)
+        if any(data.get("cvss_vector") for _, data in rows):
+            # Held before who saved each vector is looked at, so a person's
+            # save cannot land in between. All at once and in id order: locked
+            # one by one in payload order, two imports can deadlock.
+            stmt = stmt.with_for_update(key_share=True)
+        have = (await session.execute(stmt)).scalars().all()
         # Per target: the same scanner id on another host is another finding.
         by_ext = {(v.target_id, v.external_id): v for v in have if v.external_id}
         by_title = {(v.target_id, v.title): v for v in have}
@@ -397,7 +403,6 @@ async def bulk_import(payload: BulkPayload,
                 by_title[(t_id, data["title"])] = cur
                 created["vulns"] += 1
             else:
-                await _lock_for_vector(session, cur, data)
                 if _amend_vuln(cur, data):
                     updated["vulns"] += 1
                 else:

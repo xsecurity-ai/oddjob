@@ -11,7 +11,8 @@ replaces a vector -- a person's or its own.
 What the model is sent: title, severity, port and description, masked by
 `app/redact.py` and framed as data. Host names and addresses are taken out
 too. For a finding with a stored credential the description is withheld
-altogether.
+altogether. Where a stored credential of a project the host belongs to
+cannot be decrypted, it cannot be masked, so nothing about that host is sent.
 
 The model is the one the project's LLM profiles select, and the project's
 task budget applies.
@@ -53,6 +54,8 @@ ERROR_SLEEP = 60.0
 MAX_DESCRIPTION = 8000
 NO_MODEL = "no model is configured, so no CVSS vector can be suggested"
 OFF = "automatic CVSS suggestion is switched off"
+UNREADABLE = ("a stored credential cannot be decrypted, so evidence cannot be "
+              "masked and no suggestion is asked for")
 
 SYSTEM = """You assign CVSS 3.1 base vectors to confirmed penetration-test findings.
 
@@ -73,11 +76,6 @@ _AUTHORITY = re.compile(r"(://)[^/?#\s\"'<>)]+")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
 _IPV6 = re.compile(r"(?<![\w:])[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:.]*:[0-9A-Fa-f.]*(?![\w:])")
 _NAME = re.compile(r"(?<![\w-])(?:[\w-]+\.)+[A-Za-z]{2,}(?![\w-])")
-#: Dotted words that are file names, not host names. The finding's own host
-#: is removed by exact match whatever it ends in.
-_FILES = frozenset(
-    "asp aspx bak cgi conf config css dll do env exe html ini jar java js json "
-    "jsp log map md pdf php py rb sh so sql txt war xml yaml yml zip".split())
 
 
 def _pending():
@@ -138,6 +136,8 @@ async def why_pending(session: AsyncSession, vuln: Vuln,
         return f"no suggestion was accepted: {vuln.cvss_error or 'unknown error'}"
     if not (await load_all(session)).get("agent.auto_cvss", True):
         return OFF
+    if await _known_secrets(session, vuln.target_id) is None:
+        return UNREADABLE
     project = await session.get(Project, target.project_id)
     if project is None:
         return NO_MODEL
@@ -148,9 +148,11 @@ async def why_pending(session: AsyncSession, vuln: Vuln,
     return "waiting for the model to suggest one"
 
 
-async def _known_secrets(session: AsyncSession, target_id: int) -> list[str]:
+async def _known_secrets(session: AsyncSession,
+                         target_id: int) -> list[str] | None:
     """Every form the stored credentials and secrets of every project the
-    host belongs to can take: a shared host's evidence may hold either's."""
+    host belongs to can take: a shared host's evidence may hold either's.
+    None when one cannot be decrypted, because the mask would have a hole."""
     from . import missionscrub
 
     out: set[str] = set()
@@ -166,9 +168,7 @@ async def _known_secrets(session: AsyncSession, target_id: int) -> list[str]:
         try:
             out |= redact.forms(secretcrypto.reveal(row), kind="other")
         except secretcrypto.SecretDecryptError:
-            # It cannot be matched, and its own finding withholds its
-            # description whatever happens here.
-            continue
+            return None
     return redact.ordered(out)
 
 
@@ -190,9 +190,9 @@ def _mask(value: str, known: list[str], hosts: list[str]) -> str:
         value = re.sub(rf"(?<![\w-]){re.escape(host)}(?![\w-])", "[host]",
                        value, flags=re.IGNORECASE)
     value = _IPV6.sub(_address, _IPV4.sub(_address, value))
-    return _NAME.sub(
-        lambda m: m.group(0)
-        if m.group(0).rsplit(".", 1)[1].lower() in _FILES else "[host]", value)
+    # Every dotted name, file names included: `.sh` and `.zip` are also
+    # domains, and nothing in free text says which is meant.
+    return _NAME.sub("[name]", value)
 
 
 @dataclass(frozen=True)
@@ -200,7 +200,8 @@ class _Job:
     """Plain values only, so no session is held across the model call."""
     vuln_id: int
     project_id: int
-    project_code: str
+    #: Every project the host belongs to, to tell each that it changed.
+    codes: list[str]
     body: str
     model: _Model
 
@@ -228,16 +229,22 @@ async def _claim() -> str | _Job:
 
         rank = case({s: i for i, s in enumerate(SEVERITIES)},
                     value=Vuln.severity, else_=99)
-        row = (await session.execute(
-            _pending().where(
-                Target.project_id.in_(list(models)))  # holder only
-            .order_by(rank, Vuln.cvss_attempts, Vuln.id).limit(1))).first()
-        if row is None:
-            return "empty"
+        unmaskable: list[int] = []
+        while True:
+            row = (await session.execute(
+                _pending().add_columns(Vuln.target_id)
+                .where(Target.project_id.in_(list(models)),  # holder only
+                       Vuln.target_id.not_in(unmaskable))
+                .order_by(rank, Vuln.cvss_attempts, Vuln.id).limit(1))).first()
+            if row is None:
+                return UNREADABLE if unmaskable else "empty"
+            known = await _known_secrets(session, row.target_id)
+            if known is not None:
+                break
+            unmaskable.append(row.target_id)
         vuln = await session.get(Vuln, row.id)
         project, model = models[row.project_id]
 
-        known = await _known_secrets(session, vuln.target_id)
         target = await session.get(Target, vuln.target_id)
         hosts = [h for h in (target.host, *(a.address for a in target.addresses)) if h]
         has_secret = (await session.execute(
@@ -256,7 +263,10 @@ async def _claim() -> str | _Job:
             description,
         ])
         vuln.cvss_attempts += 1
-        job = _Job(vuln.id, project.id, project.code, untrusted.frame(body), model)
+        codes = list((await session.execute(
+            select(Project.code).where(Project.id.in_(
+                await projects_of(session, vuln.target_id))))).scalars())
+        job = _Job(vuln.id, project.id, codes, untrusted.frame(body), model)
         await session.commit()
         return job
 
@@ -340,8 +350,11 @@ async def _one() -> str:
         vuln.cvss_source = "model"
         vuln.cvss_error = None
         await session.commit()
-    await broker.publish("vulns", action="update", id=job.vuln_id,
-                         project=job.project_code)
+    # No content, so a member of a shared host's other project learns only
+    # that there is something to re-read.
+    for code in job.codes:
+        await broker.publish("vulns", action="update", id=job.vuln_id,
+                             project=code)
     return "done"
 
 

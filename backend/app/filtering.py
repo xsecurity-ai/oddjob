@@ -25,7 +25,7 @@ from collections.abc import Callable
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import Boolean, Integer, and_, func, not_, or_
+from sqlalchemy import Boolean, Float, Integer, Numeric, and_, func, not_, or_
 from sqlalchemy.sql.elements import ColumnElement
 
 #: Operators that need no value — everything else is skipped when its
@@ -49,7 +49,9 @@ def _as_number(v: Any, field: str) -> float:
 
 
 def _clause(col: ColumnElement, op: str, value: Any, field: str):
-    numeric = isinstance(getattr(col, "type", None), Integer)
+    whole = isinstance(getattr(col, "type", None), Integer)
+    # Neither is an `Integer`, and `Float` is not a `Numeric` in every release.
+    numeric = whole or isinstance(getattr(col, "type", None), (Float, Numeric))
     boolish = isinstance(getattr(col, "type", None), Boolean)
 
     if op == "isEmpty":
@@ -62,7 +64,8 @@ def _clause(col: ColumnElement, op: str, value: Any, field: str):
         if not vals:
             return None
         if numeric:
-            return col.in_([int(_as_number(v, field)) for v in vals])
+            numbers = [_as_number(v, field) for v in vals]
+            return col.in_([int(n) for n in numbers] if whole else numbers)
         if boolish:
             # Strings into a Boolean column are a database error (a 500
             # on Postgres), not an empty result.
