@@ -455,7 +455,8 @@ async def _switch(session: AsyncSession, pull: RepositoryPull, repo: Repository,
     # follows every pull. Scanners run only when somebody asked for them.
     for tool in ("map", *(x for x in (pull.then_scan or "").split(",") if x)):
         await queue_scan(session, repo, tool, by=pull.requested_by,
-                         changed_only=old is not None and tool in ("semgrep", "trufflehog"))
+                         changed_only=old is not None and tool in ("semgrep", "trufflehog"),
+                         history=tool == "trufflehog" and pull.full_history)
 
 
 def _near(repo: Repository, path: str, line: int | None) -> str | None:
