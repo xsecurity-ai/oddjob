@@ -1,19 +1,23 @@
 """Require Approval per tool, delete confirmations, and who asked for an approval
 
 Revision ID: c7a41e52d9b0
-Revises: 43e99600bb1a
+Revises: d946bb31294f
 Create Date: 2026-12-26
 """
 import sqlalchemy as sa
 from alembic import op
 
 revision = "c7a41e52d9b0"
-down_revision = "43e99600bb1a"
+down_revision = "d946bb31294f"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
+    # Off for every project, whatever its auto-approve says: that was switched
+    # on before a session could edit or delete anything.
+    op.add_column("projects", sa.Column("agentic_auto_edit", sa.Boolean(),
+                                        nullable=False, server_default="false"))
     op.create_table(
         "tool_policies",
         sa.Column("name", sa.String(128), primary_key=True),
@@ -59,6 +63,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_column("projects", "agentic_auto_edit")
     op.drop_column("api_keys", "bypass_approvals")
     op.drop_index("ix_agent_sessions_turbo_by_id", table_name="agent_sessions")
     op.drop_constraint("fk_agent_sessions_turbo_by_id", "agent_sessions",

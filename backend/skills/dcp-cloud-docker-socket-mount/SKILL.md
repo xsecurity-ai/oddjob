@@ -1,6 +1,8 @@
 ---
-name: "Docker / Containerd Socket Mount Escape"
-description: "Docker / containerd socket mounted into a container → host RCE. Common in CI runners, GitOps controllers (ArgoCD, Flux), and 'Docker-in-Docker' setups. Single-command escape via `docker run --rm --privileged -v /:/host alpine chroot /host`."
+name: Container runtime socket escape
+description: Reaches the host through a mounted Docker, containerd or CRI-O socket. Use when a container or CI runner has the runtime socket mounted.
+category: Cloud and containers
+keywords: [docker.sock, Docker-in-Docker, ArgoCD, Flux, GitOps, container escape]
 triggers:
   - "port:2375"
   - "port:2376"
@@ -10,7 +12,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Docker / Containerd Socket Mount Escape
+# Container runtime socket escape
 
 A container with `/var/run/docker.sock` or `/run/containerd/containerd.sock` mounted in is fully equivalent to root on the host. This is one of the most common findings in CI/CD environments.
 

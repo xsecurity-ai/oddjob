@@ -1,13 +1,15 @@
 ---
-name: "DNS Rebinding"
-description: "DNS rebinding attack to bypass browser same-origin policy and reach IMDS/localhost/internal services: TTL=0 rebind mechanics, rbndr.us/singularity tooling, browser DNS cache pinning, chaining into AWS/GCP/Azure IMDS credential pivot. Use when SSRF is blocked but a victim browser can be induced to make requests, or when a localhost service is exposed. Triggers on: 'dns rebinding', 'rebind', 'DNS TTL 0', 'singularity', 'rbndr', 'localhost bypass via browser', 'imds via browser', 'SSRF via DNS'."
+name: DNS rebinding
+description: Uses changing DNS answers to reach localhost, internal services or cloud metadata through a browser. Use when a local service trusts the caller's network.
+category: Web
+keywords: [IMDS, TTL, rbndr, singularity, SSRF, localhost bypass]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# DNS Rebinding
+# DNS rebinding
 
 DNS rebinding lets an attacker-controlled page make the victim's browser
 treat `attacker.com` as if it were `127.0.0.1` (or any internal IP).

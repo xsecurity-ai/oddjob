@@ -1,13 +1,15 @@
 ---
-name: "Mobile Operator Skill Catalog"
-description: "Use when the engagement target is an Android (APK / AAB) or iOS (IPA) application. Covers static analysis (jadx, apktool, class-dump), dynamic instrumentation via Frida and Objection, SSL-pinning bypass, root/jailbreak detection bypass, deep-link / URL-scheme abuse, exported-component attacks, IPC redirection, WebView vulnerabilities, and biometric / Face ID / Touch ID bypass."
+name: Mobile testing reference
+description: Summarizes Android and iOS techniques, from static triage to runtime hooks, in one workflow. Use first when an APK or IPA is in scope.
+category: Mobile
+keywords: [AAB, jadx, apktool, class-dump, Frida, Objection, SSL pinning, root detection, jailbreak detection, WebView, deep link, URL scheme, IPC, Face ID, Touch ID]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Mobile Operator Skill Catalog
+# Mobile testing reference
 
 Mobile is 40% of modern bug-bounty programs and is conspicuously absent
 from Strix and XBOW commercial. This catalog covers both platforms with

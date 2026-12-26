@@ -35,6 +35,7 @@ import logging
 import os
 import tarfile
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -310,8 +311,19 @@ async def locate_many(addresses) -> dict[str, Location]:
     return await asyncio.to_thread(lookup_many, want)
 
 
+#: One download at a time: the button and the timer write the same files.
+_refreshing = asyncio.Lock()
+
+
 async def refresh(account_id: str, license_key: str,
                   editions: str | None = None) -> dict[str, str]:
+    """Download the configured editions, waiting for a download in progress."""
+    async with _refreshing:
+        return await _refresh(account_id, license_key, editions)
+
+
+async def _refresh(account_id: str, license_key: str,
+                   editions: str | None = None) -> dict[str, str]:
     """Download the configured editions. Returns {edition: outcome}.
 
     Reports to the health page per edition rather than once for the
@@ -346,7 +358,8 @@ async def refresh(account_id: str, license_key: str,
                 out[ed] = msg
                 log.warning("geoip: %s failed: %s", ed, msg)
             except (httpx.HTTPError, OSError, tarfile.TarError) as e:
-                out[ed] = str(e)[:200]
+                # The type when there is no text: a timeout has none.
+                out[ed] = str(e)[:200] or type(e).__name__
                 log.warning("geoip: %s failed: %s", ed, e)
 
     good = [e for e, r in out.items() if r == "ok"]
@@ -363,10 +376,15 @@ async def _one(cli: httpx.AsyncClient, edition: str) -> str:
     r = await cli.get(DOWNLOAD.format(edition=edition),
                       params={"suffix": "tar.gz"})
     r.raise_for_status()
+    # In a thread: City is 27 MB to unpack and write.
+    await asyncio.to_thread(_unpack, r.content, edition)
+    return "ok"
 
+
+def _unpack(body: bytes, edition: str) -> None:
     # Unpacked to a temporary name and moved into place, so a reader
     # opening the file mid-download never sees a half-written database.
-    with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tar:
+    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
         member = next((m for m in tar.getmembers()
                        if m.isfile() and m.name.endswith(".mmdb")), None)
         if member is None:
@@ -377,7 +395,102 @@ async def _one(cli: httpx.AsyncClient, edition: str) -> str:
         tmp = DB_DIR / f".{edition}.mmdb.part"
         tmp.write_bytes(src.read())
     tmp.replace(DB_DIR / f"{edition}.mmdb")
-    return "ok"
+
+
+# ------------------------------------------------- keeping them current
+#
+# GeoLite2 is rebuilt twice a week, and an old database answers confidently
+# and wrongly. Nothing used to refresh it but a person pressing a button.
+
+#: A database older than this is downloaded again.
+REFRESH_AFTER = timedelta(days=7)
+#: Older than this, the refresh is not working and the health page says so.
+STALE_AFTER = timedelta(days=14)
+#: The wait after a failure, doubled each time up to the longest. MaxMind
+#: limits downloads per day, so a wrong key must not be retried in a loop.
+RETRY_FIRST = timedelta(hours=1)
+RETRY_LONGEST = timedelta(hours=24)
+CHECK_EVERY = 15 * 60
+WARMUP = 180
+
+
+def refresh_due(cfg: dict, on_disk: dict[str, dict], now: datetime, *,
+                last_error: datetime | None = None, last_ok: datetime | None = None,
+                failures: int = 0) -> tuple[bool, str]:
+    """-> (download now?, why or why not). No clock, disk or database.
+
+    `last_error` is the stored one, so a restart does not forget a failure
+    and try again at once.
+    """
+    if not cfg.get("geoip.enabled"):
+        return False, "geolocation is switched off"
+    if not (str(cfg.get("geoip.account_id") or "").strip()
+            and str(cfg.get("geoip.license_key") or "").strip()):
+        return False, "no account id and licence key are set"
+    wanted = parse_editions(cfg.get("geoip.editions"))
+    if not wanted:
+        return False, "no readable editions are configured"
+    missing = [e for e in wanted if e not in on_disk]
+    ages = [now - datetime.fromisoformat(on_disk[e]["built"])
+            for e in wanted if e in on_disk]
+    oldest = max(ages, default=timedelta(0))
+    if not missing and oldest < REFRESH_AFTER:
+        return False, f"up to date; the oldest is {oldest.days} day(s) old"
+    if last_error is not None and (last_ok is None or last_error > last_ok):
+        wait = min(RETRY_FIRST * 2 ** min(max(failures - 1, 0), 10), RETRY_LONGEST)
+        if now - last_error < wait:
+            return False, "the last download failed; waiting before another try"
+    return True, (f"{len(missing)} database(s) missing" if missing
+                  else f"the oldest is {oldest.days} days old")
+
+
+async def auto_refresh(failures: int = 0, now: datetime | None = None) -> tuple[bool | None, str]:
+    """Download if it is time to. -> (worked, or None when not tried; what happened)."""
+    from .db import SessionLocal
+    from .models import ServiceHealth
+    from .routers.settings import load_all
+
+    if _refreshing.locked():
+        return None, "a download is already running"
+    async with SessionLocal() as s:
+        cfg = await load_all(s)
+        row = await s.get(ServiceHealth, "maxmind")
+        err = servicehealth._aware(row.last_error_at) if row else None
+        ok = servicehealth._aware(row.last_ok_at) if row else None
+    due, why = refresh_due(cfg, await asyncio.to_thread(installed),
+                           now or datetime.now(UTC), last_error=err,
+                           last_ok=ok, failures=failures)
+    if not due:
+        return None, why
+    out = await refresh(str(cfg.get("geoip.account_id") or ""),
+                        str(cfg.get("geoip.license_key") or ""),
+                        cfg.get("geoip.editions"))
+    bad = [e for e, r in out.items() if r != "ok"]
+    if bad or not out:
+        return False, f"could not download {', '.join(bad) or 'anything'}"
+    return True, f"downloaded {len(out)} database(s): {why}"
+
+
+async def refresh_loop() -> None:
+    """Outlives any failure. Started from main.py; see app/workers.py."""
+    from . import workers
+    await asyncio.sleep(WARMUP)
+    failures = 0
+    while True:
+        try:
+            worked, said = await auto_refresh(failures)
+            if worked is not None:
+                failures = 0 if worked else failures + 1
+                log.info("geoip: %s", said)
+            # The failure itself is on the MaxMind card, from `note`.
+            workers.report("geoip", said)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                   # noqa: BLE001
+            failures += 1
+            log.exception("geoip: scheduled refresh failed")
+            workers.report("geoip", error=type(e).__name__)
+        await asyncio.sleep(CHECK_EVERY)
 
 
 def installed() -> dict[str, dict]:

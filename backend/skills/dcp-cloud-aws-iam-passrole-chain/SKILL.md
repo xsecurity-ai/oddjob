@@ -1,13 +1,15 @@
 ---
-name: "AWS IAM PassRole Chain"
-description: "AWS IAM privilege escalation via `iam:PassRole` chains — Lambda/Glue/Sagemaker/EC2/ECS PassRole to a higher-priv role, AssumeRole chains across accounts, sts:GetCallerIdentity recon, account hijack via legacy root-mfa-bypass."
+name: AWS IAM PassRole escalation
+description: "Escalates by passing a stronger role to Lambda, Glue, EC2 or SageMaker, or by assuming roles across accounts. Use when an identity holds iam:PassRole."
+category: Cloud and containers
+keywords: [ECS, AssumeRole, "sts:GetCallerIdentity", Pacu, privilege escalation]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# AWS IAM PassRole Chain
+# AWS IAM PassRole escalation
 
 You have AWS credentials (env vars, ~/.aws/credentials, EC2 IMDS, ECS task role, leaked GitHub keys). Find the path to higher privilege via PassRole.
 

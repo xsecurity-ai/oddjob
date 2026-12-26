@@ -1,13 +1,15 @@
 ---
-name: "Deauth / Disassoc + 802.11w (PMF) Posture"
-description: "Targeted and broadcast 802.11 deauthentication / disassociation, 802.11w/PMF posture detection, and action-frame attack variants. Reusable by wpa2-psk (handshake), wpa3-sae (downgrade), and evil-twin (roaming coercion)."
+name: Wi-Fi deauthentication and PMF checks
+description: Detects whether management frames are protected (802.11w) and tests client disconnection. Use when a Wi-Fi test needs a client to reconnect.
+category: Wireless
+keywords: [disassociation, "802.11"]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Deauth / Disassoc + 802.11w (PMF) Posture
+# Wi-Fi deauthentication and PMF checks
 
 > This is a shared-primitive skill. Most callers need it to coerce
 > a single client reconnect (handshake capture or evil-twin roaming).

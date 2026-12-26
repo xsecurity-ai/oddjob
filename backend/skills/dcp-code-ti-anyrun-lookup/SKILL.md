@@ -1,13 +1,15 @@
 ---
-name: "ANY.RUN TI Lookup"
-description: "ANY.RUN Threat Intelligence Lookup workflow — query hashes, domains, IPs, and behavioral indicators against ANY.RUN's sandbox corpus. Covers TI Lookup query syntax, search operators, free tier constraints, result correlation with engagement findings, and integration with sandbox analysis."
+name: ANY.RUN threat lookup
+description: Queries ANY.RUN sandbox data for hashes, domains, IPs and behavior, then matches it to findings. Use when an indicator needs context.
+category: Threat intelligence
+keywords: [threat intelligence, IOC]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# ANY.RUN TI Lookup
+# ANY.RUN threat lookup
 
 ANY.RUN's Threat Intelligence Lookup searches across sandbox analysis sessions to correlate IOCs, behavioral indicators, and detection signatures. Unlike static hash databases, results link directly to interactive sandbox sessions showing full execution traces.
 

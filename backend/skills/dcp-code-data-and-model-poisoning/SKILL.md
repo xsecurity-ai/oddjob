@@ -1,13 +1,15 @@
 ---
-name: "LLM Data and Model Poisoning (LLM04:2025)"
-description: "Hunt LLM training-data and model poisoning (OWASP LLM04:2025) — adversarial inputs that bias future model behaviour through fine-tuning, RLHF, or continuous-learning loops."
+name: LLM data poisoning (OWASP LLM04)
+description: Checks whether user input can shape training, fine-tuning or feedback data and change later answers. Use when a product learns from its users.
+category: AI and LLM
+keywords: ["LLM04:2025", RLHF, OWASP]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LLM Data and Model Poisoning (LLM04:2025)
+# LLM data poisoning (OWASP LLM04)
 
 Whenever a product writes user-influenced data back into a training,
 fine-tuning, or feedback pipeline, the attacker becomes a co-author of

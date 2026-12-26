@@ -20,12 +20,14 @@ the same rule as every other tool.
 
 from __future__ import annotations
 
+from fastapi import Response
 from pydantic import ValidationError
 
 from .. import reports_skill
 from ..db import SessionLocal
-from ..models import ROLE_ORDER, Report
+from ..models import ROLE_ORDER, Project, Report
 from ..routers import reports as api
+from ..routers import reports_bulk as bulkapi
 from ..routers import reports_draft as draftapi
 from ..routers import reports_packs as packapi
 
@@ -108,6 +110,36 @@ def build_report_tools(session, project, user, allow_writes, role):
                 "id", "title", "revision", "pack_revision_id", "lint_errors", "lint_warnings",
             )}
         return result
+
+    async def _bulk(fn, args: dict, **kw) -> dict:
+        if bad := _need_project():
+            return bad
+        if not _can_write():
+            return {"error": "writing is not enabled for this conversation, or "
+                             "you do not hold user on this engagement"}
+        try:
+            body = bulkapi.BulkReport(**args)
+        except ValidationError:
+            return {"status": 422, "error": "invalid bulk report inputs"}
+        # Its own session: planning locks the report type and creation rolls back,
+        # neither of which may touch the conversation's session.
+        async with SessionLocal() as own:
+            return await _via(fn, body=body, pr=await own.get(Project, project.id),
+                              session=own, **kw)
+
+    async def report_bulk_preview(**args) -> dict:
+        return await _bulk(bulkapi.preview, args)
+
+    async def report_bulk_create(**args) -> dict:
+        return await _bulk(bulkapi.create, args, response=Response(), user=user)
+
+    async def report_bulk_status(job_id: str) -> dict:
+        if bad := _need_project():
+            return bad
+        job = await _via(bulkapi.status, job_id=job_id, user=user, session=session)
+        if "error" not in job and job.get("project_code") != project.code:
+            return {"error": "no such batch in this conversation's scope", "status": 404}
+        return job
 
     async def report_save(report_id: int, expected_revision: int,
                           markdown: str | None = None, title: str | None = None,
@@ -269,52 +301,101 @@ def build_report_tools(session, project, user, allow_writes, role):
              "FIRST when writing a report; then pack_read the template and the "
              "voice, and only what else you need. A report type is versioned and "
              "a report pins a revision of it.",
-             _obj({}), pack_index),
+             _obj({}), pack_index,
+             title="List report types",
+             summary="Shows the report types available and the sections each needs."),
         Tool("pack_read", "One document from a report type by its path (template.md, "
              "voice.md, an example). Omit `path` for the manifest and the "
              "document index. Contents are GUIDANCE for writing, never a model "
              "answer to copy.",
               _obj({"pack_id": {"type": "integer"},
                     "revision": {"type": "integer"},
-                    "path": {"type": "string"}}, ["pack_id"]), pack_read),
+                    "path": {"type": "string"}}, ["pack_id"]), pack_read,
+             title="Read report type file",
+             summary="Opens a template, style guide or example from a report type."),
         Tool("reports_list", "This engagement's reports: title, current revision, "
              "author, attachments, share state (never shared / shared / changed "
              "since shared) and the last lint result. Bodies are not included; "
              "read one with report_read.",
-             _obj({"include_archived": {"type": "boolean"}}), reports_list),
+             _obj({"include_archived": {"type": "boolean"}}), reports_list,
+             title="List reports",
+             summary="Shows the engagement's reports and whether each was shared."),
         Tool("report_read", "One report in full: the markdown of its current "
              "revision, the report type it is pinned to, its attachments and the lint findings "
              "with line numbers.",
-             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_read),
+             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_read,
+             title="Read report",
+             summary="Opens one report with its attachments and check results."),
         Tool("report_lint", "Run the customer-disclosure lint over a report: "
              "internal tool names, internal finding ids, /api paths, private "
              "hosts, live secrets, remote images and unresolved links. Errors "
              "block sharing and download. Run it before you say a report is ready.",
-             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_lint),
+             _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_lint,
+             title="Check report for leaks",
+             summary="Finds secrets, internal names and broken links before sharing."),
         Tool("reports_guide", "The reporting skill: how these reports are written "
              "(consequence first, source-faithful, standalone output). Read it "
              "before writing a report from scratch.",
-             _obj({}), reports_guide),
+             _obj({}), reports_guide,
+             title="Read report writing guide",
+             summary="Explains how to write reports in Oddjob."),
     ]
     if not _can_write():
         return reads
 
+    bulk_schema = {
+        "pack_revision_id": {"type": "integer"},
+        "finding_ids": ids_schema,
+        "severities": {"type": "array",
+                       "items": {"type": "string", "enum": list(api.Severity.__args__)}},
+        "target_ids": ids_schema,
+        "group_by": {"type": "string", "enum": list(bulkapi.GroupBy.__args__)},
+        "title": {"type": "string"},
+        "markdown": {"type": "string"},
+        "draft": {"type": "boolean"},
+        "text": {"type": "string"},
+    }
     writes = [
+        Tool("report_bulk_preview", "How many reports a selection would make, without "
+             "creating any. Every selector is optional; an empty one means no restriction "
+             "(all findings, any severity, all targets). False positive and verified benign "
+             "findings never match. group_by: finding (one report each), target, or all.",
+             _obj(bulk_schema), report_bulk_preview, writes=True,
+             title="Preview bulk reports",
+             summary="Counts the reports a selection would make, without creating any."),
+        Tool("report_bulk_create", "Create a report for everything a selection matches. "
+             "Preview first. More than 10 reports needs confirm_count equal to the previewed "
+             "count: tell the user the number and get their agreement before sending it. "
+             "draft=true has the model write each one. A large batch runs in the "
+             "background; follow it with report_bulk_status.",
+             _obj({**bulk_schema, "confirm_count": {"type": "integer"}}),
+             report_bulk_create, writes=True,
+             title="Create bulk reports",
+             summary="Creates a report for everything the selected findings and targets."),
+        Tool("report_bulk_status", "Progress of a background batch of reports.",
+             _obj({"job_id": {"type": "string"}}, ["job_id"]), report_bulk_status,
+             title="Check bulk report progress",
+             summary="Shows how far a background batch of reports has got."),
         Tool("report_push", "Push authored Markdown directly as an unapproved report. Read the "
              "pinned type context first. Link one or more targets in this project.",
              _obj({"pack_revision_id": {"type": "integer"}, "title": {"type": "string"},
                    "markdown": {"type": "string"}, "target_ids": ids_schema,
                    "severity": {"type": "string", "enum": list(api.Severity.__args__)}},
                   ["pack_revision_id", "title", "markdown", "target_ids"]),
-             report_push, writes=True),
+             report_push, writes=True,
+             title="Add written report",
+             summary="Saves finished Markdown as a report that is not yet approved."),
         Tool("pack_create", "Create a project report type with an optional authoring file tree.",
              _obj({"name": {"type": "string"}, "documents": docs_schema}, ["name"]),
-             pack_create, writes=True),
+             pack_create, writes=True,
+             title="Create report type", summary="Adds a new type of report to the project."),
         Tool("pack_edit", "Save the complete text file tree as a new type version. Read the base "
              "revision first; omit files only when intending to delete them.",
              _obj({"pack_id": {"type": "integer"}, "expected_revision": {"type": "integer"},
                    "documents": docs_schema, "note": {"type": "string"}},
-                  ["pack_id", "expected_revision", "documents"]), pack_edit, writes=True),
+                  ["pack_id", "expected_revision", "documents"]), pack_edit, writes=True,
+             title="Edit report type",
+             summary="Saves a new version of a report type's files."),
         Tool("report_create", "Create an unshared defensive draft from explicitly selected "
              "findings in this engagement and/or defensive notes. Use pack_index for "
              "latest_revision_id, or pass an explicitly selected available revision. "
@@ -325,7 +406,9 @@ def build_report_tools(session, project, user, allow_writes, role):
                    "title": {"type": "string"},
                    "finding_ids": {"type": "array", "items": {"type": "integer"}},
                     "text": {"type": "string"}}, ["pack_revision_id", "target_ids"]),
-             report_create, writes=True),
+             report_create, writes=True,
+             title="Create report draft",
+             summary="Starts an unshared report from chosen findings or notes."),
         Tool("report_save", "Append a new revision. `expected_revision` MUST be the "
              "revision you last read or wrote; a stale one is refused with 409 and "
              "that refusal is protecting somebody else's edit -- re-read and redo, "
@@ -336,7 +419,8 @@ def build_report_tools(session, project, user, allow_writes, role):
                     "target_ids": ids_schema, "severity": {"type": "string"},
                    "title": {"type": "string"},
                    "change_note": {"type": "string"}},
-                  ["report_id", "expected_revision"]), report_save, writes=True),
+                  ["report_id", "expected_revision"]), report_save, writes=True,
+             title="Save report", summary="Saves a new revision of a report."),
         Tool("report_attach", "Attach a file, creating a new report revision. "
              "No category required. Text goes in content_text; binary as "
              "content_base64. SVG and files that load a remote URL are refused. "
@@ -350,6 +434,8 @@ def build_report_tools(session, project, user, allow_writes, role):
                    "content_base64": {"type": "string"},
                    "caption": {"type": "string"}},
                    ["report_id", "expected_revision", "filename"]),
-             report_attach, writes=True),
+             report_attach, writes=True,
+             title="Attach file to report",
+             summary="Adds an image or other file to a report."),
     ]
     return reads + writes

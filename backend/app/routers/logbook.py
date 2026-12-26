@@ -30,6 +30,7 @@ from .. import audit, logbook
 from ..db import get_session
 from ..events import broker
 from ..models import ROLE_ORDER, LogbookEntry, Project, Target, User
+from ..query import parse_when
 from ..security import effective_role, get_current_user, require_project
 from ..targetshare import in_project, projects_of
 from .targets import _find
@@ -76,12 +77,24 @@ def _who(request: Request, user: User) -> tuple[str, str]:
     return "manual", user.username
 
 
+def _window(stmt, since: str | None, until: str | None):
+    """`since` inclusive, `until` exclusive, on when the entry was made."""
+    start, end = parse_when("since", since), parse_when("until", until)
+    if start is not None:
+        stmt = stmt.where(LogbookEntry.created_at >= start)
+    if end is not None:
+        stmt = stmt.where(LogbookEntry.created_at < end)
+    return stmt
+
+
 @router.get("/api/targets/{project}/{host}/logbook")
 async def target_logbook(project: str, host: str, request: Request,
                          outcome: str | None = None, source: str | None = None,
                          technique: str | None = None, q: str | None = None,
                          limit: int = Query(100, ge=1, le=1000),
                          offset: int = Query(0, ge=0),
+                         since: str | None = None,
+                         until: str | None = None,
                          pr: Project = Depends(require_project("readonly")),
                          user: User = Depends(get_current_user),
                          session: AsyncSession = Depends(get_session)):
@@ -89,6 +102,7 @@ async def target_logbook(project: str, host: str, request: Request,
     t = await _find(session, project, host)
     stmt = logbook.filtered(select(LogbookEntry).where(LogbookEntry.target_id == t.id),
                             outcome=outcome, source=source, technique=technique, q=q)
+    stmt = _window(stmt, since, until)
     total = int((await session.execute(
         select(func.count()).select_from(stmt.subquery()))).scalar_one())
     rows = (await session.execute(
@@ -164,6 +178,8 @@ async def project_logbook(request: Request,
                           q: str | None = None,
                           limit: int = Query(100, ge=1, le=1000),
                           offset: int = Query(0, ge=0),
+                          since: str | None = None,
+                          until: str | None = None,
                           pr: Project = Depends(require_project("readonly")),
                           user: User = Depends(get_current_user),
                           session: AsyncSession = Depends(get_session)):
@@ -180,6 +196,7 @@ async def project_logbook(request: Request,
         stmt = stmt.where(Target.host.ilike(f"%{host.strip().lower()}%"))
     stmt = logbook.filtered(stmt, outcome=outcome, source=source,
                             technique=technique, q=q)
+    stmt = _window(stmt, since, until)
     total = int((await session.execute(
         select(func.count()).select_from(stmt.subquery()))).scalar_one())
     rows = (await session.execute(

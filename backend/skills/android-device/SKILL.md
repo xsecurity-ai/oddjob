@@ -1,6 +1,7 @@
 ---
-name: "Android dynamic testing"
-description: "Exercise an Android app on a test device: storage, exported components and traffic."
+name: Android app testing on a device
+description: Runs an Android app on a test device to check storage, exported components, logs and traffic. Use after static reading leaves questions open.
+category: Mobile
 triggers:
   - fingerprint:apk
   - fingerprint:android
@@ -8,7 +9,7 @@ roe_tier: operator-go
 version: "1.0.0"
 ---
 
-# Android dynamic testing
+# Android app testing on a device
 
 ## When to use
 Static reading raised questions that need a running app, and a test device or emulator is available.

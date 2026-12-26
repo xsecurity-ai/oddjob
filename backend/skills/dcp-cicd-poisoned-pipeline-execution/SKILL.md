@@ -1,13 +1,15 @@
 ---
-name: "Poisoned Pipeline Execution (PPE)"
-description: "Poisoned Pipeline Execution (PPE) — direct + indirect: inject commands via attacker-controllable build files (Makefile, package.json scripts, build.gradle, Dangerfile, .pre-commit-config.yaml), abuse pull_request_target / fork-PR triggers, and ride dependency / test-script execution on CI."
+name: Poisoned pipeline execution
+description: Runs code in a CI job by changing the pipeline file or a build file it calls. Use when a pipeline builds pull requests or branches you can edit.
+category: CI/CD
+keywords: [PPE, Makefile, package.json, build.gradle, Dangerfile, pre-commit, "pull_request_target", fork]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Poisoned Pipeline Execution (PPE)
+# Poisoned pipeline execution
 
 PPE = run attacker code inside the target's CI job by editing files the pipeline already executes. Two flavors (Palawan / CIDER taxonomy):
 

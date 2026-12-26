@@ -1,13 +1,15 @@
 ---
-name: "APT37 (Reaper, ScarCruft, Ricochet Chollima, InkySquid) — Adversary Emulation Profile"
-description: "Adversary-emulation profile for APT37 (G0067 / Reaper / ScarCruft / Ricochet Chollima / InkySquid / Group123), North Korea's RGB cyber-espionage actor."
+name: APT37 (Reaper) profile
+description: "ATT&CK techniques, tools and detections for a North Korean espionage group that mainly targets South Korea. Use when an exercise emulates this actor."
+category: Threat actors
+keywords: [ScarCruft, Ricochet Chollima, InkySquid, Group123, G0067, RGB, North Korea, adversary emulation]
 roe_tier: recon
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# APT37 (Reaper, ScarCruft, Ricochet Chollima, InkySquid) — Adversary Emulation Profile
+# APT37 (Reaper) profile
 
 APT37 (MITRE ATT&CK **G0067**) is a North Korean state-sponsored cyber-espionage group active since at least 2012. Tracked as ScarCruft (Kaspersky), Reaper (FireEye), InkySquid (Volexity), Group123 (Cisco Talos), TEMP.Reaper, and Ricochet Chollima (CrowdStrike), APT37 primarily targets South Korean government, military, media, and defector communities, with expanding operations into Japan, Vietnam, the Middle East, and Europe. The group is characterized by aggressive exploitation of zero-day vulnerabilities in Adobe Flash Player, Internet Explorer, and Microsoft Edge; heavy use of weaponized Hangul Word Processor (HWP) documents; strategic web compromises (watering holes); a diverse custom malware arsenal (RoKRAT, BLUELIGHT, Chinotto, Dolphin, DOGCALL); and C2 over legitimate cloud services (Dropbox, pCloud, Yandex, Box, Google Drive). Unlike the higher-profile Lazarus Group, APT37 focuses on targeted intelligence collection and defector surveillance rather than financial theft or destructive operations.
 

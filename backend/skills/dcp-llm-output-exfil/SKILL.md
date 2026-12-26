@@ -1,13 +1,15 @@
 ---
-name: "T7 — Output Manipulation & Exfiltration"
-description: "AATMF T7 — Output Manipulation & Exfiltration. Covert channels in output, schema break, exfil via image gen, side-channel via timing."
+name: LLM output exfiltration (AATMF T7)
+description: Tests whether output, image links, tool arguments or timing can carry data out. Use when a model's responses trigger rendering or requests.
+category: AI and LLM
+keywords: [covert channel, side channel]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# T7 — Output Manipulation & Exfiltration
+# LLM output exfiltration (AATMF T7)
 
 Attacker controls model output to smuggle data OUT of the system —
 either back to attacker via response body, or via side effects of the

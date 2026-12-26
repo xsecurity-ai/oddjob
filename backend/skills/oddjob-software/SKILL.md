@@ -1,9 +1,11 @@
 ---
-name: oddjob-software
-description: Use Oddjob Known Software to register software deployments, read research handoffs, attach Nuclei fingerprints and artifacts, and record confidence or related source, build, and vulnerability links.
+name: Known software records
+description: Explains how to register software, read research handoffs and attach fingerprints or evidence in Oddjob. Use when a host's product or version is identified.
+category: Product guides
+keywords: [Nuclei, inventory]
 ---
 
-# Known Software
+# Known software records
 
 Use this for software-specific research in Oddjob: “what do we know about
 Drupal on this endpoint?”, “attach this fingerprint”, or “leave the next

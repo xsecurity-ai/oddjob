@@ -1,13 +1,14 @@
 ---
-name: "LDAP Injection"
-description: "LDAP injection — auth bypass via filter manipulation, blind data extraction, search filter abuse, DN injection."
+name: LDAP injection
+description: Tests filters and distinguished names for sign-in bypass and blind data extraction. Use when a search or login form queries a directory.
+category: Web
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LDAP Injection
+# LDAP injection
 
 LDAP filter syntax: `(attr=value)`, combined with `&` (and), `|` (or), `!` (not).
 User input concatenated into the filter string = injection.

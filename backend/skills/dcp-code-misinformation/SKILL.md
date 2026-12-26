@@ -1,13 +1,15 @@
 ---
-name: "LLM Misinformation and Overreliance (LLM09:2025)"
-description: "Hunt LLM misinformation / overreliance (OWASP LLM09:2025) — confident-but-wrong outputs that flow into downstream automated decisions, compliance reports, customer communications, or autonomous code commits without verification."
+name: LLM misinformation (OWASP LLM09)
+description: Checks whether unverified model answers drive decisions, reports, code or package installs. Use when a product acts on model output without review.
+category: AI and LLM
+keywords: ["LLM09:2025", overreliance, hallucination]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# LLM Misinformation and Overreliance (LLM09:2025)
+# LLM misinformation (OWASP LLM09)
 
 LLMs are confident liars by default. The vuln class is not "models
 hallucinate" — that's a behaviour. The finding is "the product takes

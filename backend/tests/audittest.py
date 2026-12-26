@@ -594,7 +594,7 @@ check("the database is reachable and says how fast",
       and "latency_ms" in (h or {}).get("database", {}),
       str((h or {}).get("database"))[:140])
 
-# Three states, never two. A subsystem nothing has ever used is not
+# Never just two states. A subsystem nothing has ever used is not
 # healthy and is not broken, and reporting it as either is how a page
 # earns the habit of being ignored.
 check("a subsystem that has never run says so, rather than reading green",
@@ -683,7 +683,7 @@ check("and how much of the fleet does", _f["matching_server"] == 2, str(_f))
 # outage, and calling them failing is how a page teaches people to
 # stop looking at it.
 check("a split fleet is flagged without being called failing",
-      _f["state"] == "idle", str(_f["state"]))
+      _f["state"] == "attention", str(_f["state"]))
 check("one version, every ghost reporting, is ok",
       _fv(["0.1.0", "0.1.0"])["state"] == "ok", str(_fv(["0.1.0", "0.1.0"])))
 check("no ghosts at all is 'never used', not 'ok'",

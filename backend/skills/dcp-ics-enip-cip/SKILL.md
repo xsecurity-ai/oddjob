@@ -1,6 +1,8 @@
 ---
-name: "EtherNet/IP + CIP Attack Playbook (TCP 44818 / UDP 2222)"
-description: "EtherNet/IP + CIP (TCP 44818 / UDP 2222) attack playbook — List Identity broadcast, pylogix tag-database dump, tag read/write on Allen-Bradley ControlLogix/CompactLogix, CIP Forward Open, PLC mode change (Stop/Run), and historical Rockwell auth-bypass CVEs. North American ICS dominant protocol."
+name: EtherNet/IP and CIP testing
+description: "Finds Rockwell controllers, reads their tags and covers write and mode-change risks. Use on TCP 44818 or UDP 2222; writes need explicit approval."
+category: Industrial control systems
+keywords: [Allen-Bradley, ControlLogix, CompactLogix, List Identity, Forward Open, pylogix, PLC, OT]
 triggers:
   - "port:44818"
 roe_tier: operator-go
@@ -9,7 +11,7 @@ version: "1.0.0"
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# EtherNet/IP + CIP Attack Playbook (TCP 44818 / UDP 2222)
+# EtherNet/IP and CIP testing
 
 EtherNet/IP is the dominant North American ICS protocol — every Allen-Bradley ControlLogix, CompactLogix, and MicroLogix ships with it enabled by default. CIP (Common Industrial Protocol) rides on top. Most deployments have no authentication at the CIP layer: if you can reach TCP 44818, you can read the full tag database and, in scope, write to process variables or change PLC execution state.
 

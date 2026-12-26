@@ -1,13 +1,15 @@
 ---
-name: "Packer Unpacking Playbook"
-description: "Identify and unpack common binary packers — UPX, ASPack, Themida, VMProtect, MPRESS, PECompact, Enigma."
+name: Packed binary unpacking
+description: Identifies packers such as UPX, ASPack and MPRESS and recovers the original code. Use when high entropy or few imports suggest packing.
+category: Reverse engineering
+keywords: [Themida, VMProtect, PECompact, Enigma]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Packer Unpacking Playbook
+# Packed binary unpacking
 
 Packers compress and/or obfuscate binaries to defeat static analysis.
 The first job: identify which packer, then dispatch the right unpacker

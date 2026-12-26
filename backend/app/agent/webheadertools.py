@@ -64,7 +64,9 @@ def build_webheader_tools(session, tscoped):
     return [
         Tool("get_web_headers", GET_DOC,
              _obj({"web_id": {"type": "integer"}}, ["web_id"]),
-             get_web_headers),
+             get_web_headers,
+             title="Read web headers",
+             summary="Shows the headers of one captured request and response."),
         Tool("search_web_headers", SEARCH_DOC,
              _obj({"name": {"type": "string",
                             "description": "header name, e.g. WWW-Authenticate"},
@@ -74,5 +76,7 @@ def build_webheader_tools(session, tscoped):
                    "host": {"type": "string"},
                    "limit": {"type": "integer", "description": "max 200"},
                    "offset": {"type": "integer"}}),
-             search_web_headers),
+             search_web_headers,
+             title="Search response headers",
+             summary="Finds captured responses by header name or value."),
     ]

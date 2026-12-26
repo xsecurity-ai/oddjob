@@ -1,13 +1,15 @@
 ---
-name: "Entra ID / M365 Enumeration"
-description: "Entra ID / M365 reconnaissance — unauthenticated tenant discovery via OpenID config, GetUserRealm, autodiscover; user enumeration via login response codes and OneDrive; federation/MFA/CA posture; authenticated enumeration with ROADtools (roadrecon), AADInternals, MSGraph."
+name: Entra ID and Microsoft 365 enumeration
+description: Maps a Microsoft tenant, its users, federation and MFA posture, first without sign-in and then with a token. Use when a domain uses Microsoft 365.
+category: Cloud and containers
+keywords: [Azure AD, M365, OpenID, GetUserRealm, autodiscover, OneDrive, ROADtools, AADInternals, Graph]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Entra ID / M365 Enumeration
+# Entra ID and Microsoft 365 enumeration
 
 You have a target domain (e.g. `<TARGET>`) and want to map the Entra ID tenant before any auth attempt. Tenant ID, validated users, federation type, MFA/CA posture — all reachable unauth. Then layer authenticated recon once you have a token.
 
@@ -45,6 +47,8 @@ echo "$TENANT"   # GUID
 ## Phase 1: User enumeration (unauth)
 
 ### o365creeper — login endpoint response codes
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 ```bash
 # AADSTS50053 = locked, AADSTS50034 = user doesn't exist, AADSTS50126 = wrong pw (= valid user)
 curl -s -X POST "https://login.microsoftonline.com/common/oauth2/token" \
@@ -129,7 +133,7 @@ curl -s -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/beta/poli
 ```
 
 ## Chains
-- **Tenant discovery → user spray → password-spray** (rate-limited; pair with `entra-conditional-access-bypass` for legacy-auth endpoints).
+- **Tenant discovery → user spray → password-spray** (person only) (rate-limited; pair with `entra-conditional-access-bypass` for legacy-auth endpoints).
 - **Federation discovery → ADFS target** (Golden SAML — see `entra-privesc`).
 - **OneDrive enum (silent) → device-code phish** (see `entra-device-code-phishing`).
 - **`onPremisesSyncEnabled=true` → hybrid identity hunt** → AAD Connect server.
@@ -137,8 +141,8 @@ curl -s -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/beta/poli
 ## Tools
 - **ROADtools / roadrecon** — primary authenticated enum (Dirk-jan Mollema).
 - **AADInternals** — PowerShell, deep AAD internals, both unauth + auth modes.
-- **o365creeper / MailSniper / MSOLSpray** — user enumeration + spray.
-- **TeamFiltration** — combined enum/spray/exfil from M365.
+- **o365creeper / MailSniper / MSOLSpray** — user enumeration + spray. (person only)
+- **TeamFiltration** — combined enum/spray/exfil from M365. (person only)
 - **GraphRunner** — auth Graph operator UI.
 
 ## Detection signatures
@@ -150,4 +154,4 @@ curl -s -H "Authorization: Bearer $TOKEN" "https://graph.microsoft.com/beta/poli
 - Federation == Federated → pivot to ADFS / IdP attacks; Golden SAML viable if you own the IdP host.
 - Federation == Managed and CA blocks legacy → escalate to device-code phishing.
 - `onPremisesSyncEnabled=true` on most users → hybrid env → hunt AAD Connect / `azure-managed-identity` MSOL extraction.
-- No CA on legacy auth → spray IMAP/POP/SMTP-AUTH (see `entra-conditional-access-bypass`).
+- No CA on legacy auth → spray IMAP/POP/SMTP-AUTH (person only) (see `entra-conditional-access-bypass`).

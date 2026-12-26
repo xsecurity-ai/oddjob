@@ -72,10 +72,16 @@ class Op:
 
     @property
     def unattended(self) -> bool:
-        """Whether a mission or an agentic session gets it, once its
-        auto-approve is on: what is recorded about targets, and nothing that
-        decides what may be tested, by whom or from where."""
+        """Whether a mission or an agentic session gets it, once a person let it
+        edit records (`Project.agentic_auto_edit`): what is recorded about
+        targets, and nothing that decides what may be tested, by whom or from
+        where."""
         return self.writes and self.entity in _RECORDS and self.key != "host"
+
+    @property
+    def short(self) -> str:
+        """The first sentence, which is what the Tools page lists."""
+        return self.summary.split(". ")[0].rstrip(".") + "."
 
     @property
     def description(self) -> str:
@@ -194,11 +200,11 @@ OPS: tuple[Op, ...] = (
         P("asset_url"), P("path"), P("line", "integer")),
        entity="finding", key="finding_id"),
     # --------------------------------------------------------------- pocs
-    _agent_read("get_poc", "Read PoC", "One proof of concept: its script, "
+    _agent_read("get_poc", "Check proof of concept", "One proof of concept: its script, "
                 "approval state and last run.", "/api/pocs/{poc_id}",
                 (P("poc_id", "integer", required=True, where="path"),),
                 mcp_name="poc_status", entity="poc", key="poc_id"),
-    Op("create_poc", "Create PoC",
+    Op("create_poc", "Add proof of concept",
        "Record a proof script on a host. It is stored unconfirmed, and a "
        "python or bash one does not run until a person approves it.",
        "create", "POST", "/api/pocs",
@@ -208,7 +214,7 @@ OPS: tuple[Op, ...] = (
         P("vuln_id", "integer", "The finding it proves"), P("notes")),
        fixed={"status": "unconfirmed"}, entity="target", key="host",
        mcp=False, mcp_name="create_poc"),
-    Op("edit_poc", "Edit PoC",
+    Op("edit_poc", "Edit proof of concept",
        "Change a proof's script, title or notes. A changed script "
        "needs a person's approval again before it runs.",
        "update", "PATCH", "/api/pocs/{poc_id}",
@@ -216,19 +222,19 @@ OPS: tuple[Op, ...] = (
         P("template"), P("language", enum=("nuclei", "python", "bash")),
         P("target_url"), P("notes")),
        entity="poc", key="poc_id", mcp=False, mcp_name="edit_poc"),
-    Op("request_poc", "Request PoC",
+    Op("request_poc", "Request proof of concept",
        "Ask Oddjob's proof worker to write and run a PoC for one finding.",
        "create", "POST", "/api/vulns/{finding_id}/poc",
        (P("finding_id", "integer", required=True, where="path"),
         P("url", desc="Where to aim it, if not the finding's own")),
        entity="finding", key="finding_id"),
-    Op("run_poc", "Run PoC",
+    Op("run_poc", "Run proof of concept",
        "Run a stored proof on a Ghost. A script must have been approved by a "
        "person first.",
        "create", "POST", "/api/pocs/{poc_id}/run",
        (P("poc_id", "integer", required=True, where="path"), P("url")),
        entity="poc", key="poc_id"),
-    _delete("delete_pocs", "Delete PoCs", "Delete proof-of-concept records.",
+    _delete("delete_pocs", "Delete proofs of concept", "Delete proof-of-concept records.",
             "/api/pocs/{id}", "poc", what="PoC"),
     # ------------------------------------------- log book, timeline, facts
     Op("edit_logbook_entry", "Edit log book entry",
@@ -262,8 +268,8 @@ OPS: tuple[Op, ...] = (
             "/api/facts/{id}", "fact"),
     # -------------------------------------------------------------- scope
     Op("edit_scope_entry", "Edit scope entry",
-       "Change a scope entry: whether it is included or excluded, whether an "
-       "FQDN covers its subdomains, its country and notes.",
+       "Change a scope entry. Sets whether it is included or excluded, whether "
+       "an FQDN covers its subdomains, its country and notes.",
        "update", "PATCH", "/api/projects/{project}/scope/{entry_id}",
        (P("entry_id", "integer", required=True, where="path"),
         P("included", "boolean", "false makes it an exclusion"),
@@ -397,13 +403,13 @@ OPS: tuple[Op, ...] = (
        (P("name", required=True), P("description"), P("body", "object",
           "The preset; read an existing one for its shape"))),
     Op("edit_engagement_template", "Edit engagement template",
-       "Change a preset. `body` replaces the whole preset.",
+       "Change an engagement preset. `body` replaces the whole preset.",
        "update", "PATCH", "/api/templates/{template_id}",
        (P("template_id", "integer", required=True, where="path"),
         P("name"), P("description"), P("body", "object")),
        entity="engagement template", key="template_id"),
     _delete("delete_engagement_templates", "Delete engagement templates",
-            "Delete presets. Projects made from them are not changed.",
+            "Delete engagement presets. Projects made from them are not changed.",
             "/api/templates/{id}", "engagement template"),
     _read("list_contacts", "List contacts",
           "The customer's points of contact on this engagement.",
@@ -493,11 +499,11 @@ OPS: tuple[Op, ...] = (
        "update", "POST", "/api/ghosts/cloud/{agent_id}/terminate",
        (P("agent_id", "integer", required=True, where="path"),),
        entity="ghost", key="agent_id", role="admin"),
-    _agent_read("cloud_status", "Cloud status",
+    _agent_read("cloud_status", "Check cloud setup",
                 "Whether this project can launch cloud Ghosts, on which "
                 "account, and what is running.", "/api/ghosts/cloud/effective",
                 CLOUD),
-    _agent_read("cloud_regions", "Cloud regions",
+    _agent_read("cloud_regions", "List cloud regions",
                 "Regions cloud Ghosts can launch in.",
                 "/api/ghosts/cloud/regions", CLOUD, role="admin"),
     Op("deploy_cloud_ghosts", "Deploy cloud Ghosts",
@@ -505,7 +511,7 @@ OPS: tuple[Op, ...] = (
        "create", "POST", "/api/ghosts/cloud/provision",
        (P("count", "integer", required=True), P("region"), *CLOUD),
        role="admin", mcp=False, mcp_name="deploy_cloud_ghosts"),
-    Op("cycle_ghost_ip", "Change Ghost IP",
+    Op("cycle_ghost_ip", "Change Ghost IP address",
        "Give a cloud Ghost a new public address.",
        "update", "POST", "/api/ghosts/cloud/{agent_id}/cycle",
        (P("agent_id", "integer", required=True, where="path"),),
@@ -519,7 +525,7 @@ OPS: tuple[Op, ...] = (
         P("max", "integer"), P("regions", "[string]"), P("instance_type"),
         *CLOUD),
        role="admin", mcp=False, mcp_name="set_cloud_autoscale"),
-    Op("set_cloud_ghost_memory_limit", "Set cloud Ghost memory limit",
+    Op("set_cloud_ghost_memory_limit", "Set cloud Ghost memory",
        "Limit the memory of cloud Ghosts launched from now on.",
        "update", "PUT", "/api/ghosts/cloud/memory-limit",
        (P("memory_limit_mib", "integer", required=True,
@@ -549,19 +555,19 @@ OPS: tuple[Op, ...] = (
             "hidden.", "/api/skills/{id}", "skill", "site",
             key=P("slug", desc="The skill's id", required=True)),
     # ------------------------------------------------- reads MCP had alone
-    _agent_read("overview", "Dashboard overview",
+    _agent_read("overview", "Show dashboard",
                 "Dashboard numbers: findings by severity, coverage, recent "
                 "work.", "/api/overview"),
-    _agent_read("usage_series", "Model usage",
+    _agent_read("usage_series", "Show model usage",
                 "Model tokens and calls over time.", "/api/overview/usage",
                 (P("bucket", enum=("hour", "day", "week"), where="query"),)),
-    _agent_read("list_missions", "List missions",
+    _agent_read("list_missions", "List AI Tasks",
                 "Unattended agent missions and their state.",
                 "/api/agent/missions", (LIMIT,)),
-    _agent_read("get_mission", "Read mission", "One mission and its report.",
+    _agent_read("get_mission", "Get AI Task", "One mission and its report.",
                 "/api/agent/missions/{mission_id}",
                 (P("mission_id", "integer", required=True, where="path"),)),
-    Op("stop_mission", "Stop mission",
+    Op("stop_mission", "Stop AI Task",
        "Stop an unattended mission and cancel its queued tasks.",
        "update", "POST", "/api/agent/missions/{mission_id}/stop",
        (P("mission_id", "integer", required=True, where="path"),),
@@ -569,7 +575,7 @@ OPS: tuple[Op, ...] = (
     _agent_read("list_agentic_sessions", "List agentic sessions",
                 "Agentic testing sessions and what each waits for.",
                 "/api/agentic-sessions", (LIMIT,)),
-    _agent_read("get_agentic_session", "Read agentic session",
+    _agent_read("get_agentic_session", "Get agentic session",
                 "One agentic session: its report and approvals.",
                 "/api/agentic-sessions/{session_id}",
                 (P("session_id", "integer", required=True, where="path"),)),
@@ -589,13 +595,13 @@ OPS: tuple[Op, ...] = (
                  P("since", desc="ISO time", where="query"),
                  P("until", desc="ISO time", where="query"), LIMIT),
                 role="admin"),
-    _agent_read("traffic_targets", "Proxy traffic by host",
+    _agent_read("traffic_targets", "Summarize proxy traffic",
                 "Hosts reached through Ghost proxies, with counts.",
                 "/api/ghosts/traffic/targets",
                 (P("agent_id", "integer", where="query"),
                  P("since", desc="ISO time", where="query"), LIMIT),
                 role="admin"),
-    _agent_read("traffic_get", "Read proxy connection",
+    _agent_read("traffic_get", "Get proxy connection",
                 "One proxied connection's metadata.",
                 "/api/ghosts/traffic/{connection_id}",
                 (P("connection_id", "integer", required=True, where="path"),),

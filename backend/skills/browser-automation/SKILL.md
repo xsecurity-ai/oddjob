@@ -1,6 +1,7 @@
 ---
-name: "Browser-driven testing"
-description: "Drive a real browser to sign in, walk a workflow and capture traffic."
+name: Browser-driven workflow testing
+description: Drives a real browser to sign in, walk each role's workflows and capture traffic. Use when a crawler cannot follow scripts or multi-step flows.
+category: Web
 triggers:
   - fingerprint:react
   - fingerprint:angular
@@ -9,7 +10,7 @@ roe_tier: active
 version: "1.0.0"
 ---
 
-# Browser-driven testing
+# Browser-driven workflow testing
 
 ## When to use
 The application needs scripts to render or has multi-step flows a crawler cannot follow.

@@ -1,13 +1,15 @@
 ---
-name: "WPA3-SAE"
-description: "WPA3-SAE transition-mode downgrade (DragonShift), SSID Confusion CVE-2023-52424, Dragonblood side-channels, and SAE captive-portal credential recovery against WPA3-Personal networks."
+name: WPA3-SAE testing
+description: Tests transition-mode downgrade, SSID confusion and Dragonblood side channels. Use when a Wi-Fi network offers WPA3-Personal.
+category: Wireless
+keywords: [DragonShift, CVE-2023-52424]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# WPA3-SAE
+# WPA3-SAE testing
 
 > SAE is an online-only protocol — there is no PMKID or 4-way
 > handshake hash to crack offline. The headline deliverable when the

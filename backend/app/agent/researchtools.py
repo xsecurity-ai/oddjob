@@ -50,5 +50,7 @@ def build_research_tools(session, project, user, allow_writes, scope_ids, role):
                              "description": "results to return, 1-10; "
                                             "defaults to the site setting"}},
                   ["query"]),
-             web_research),
+             web_research,
+             title="Search the web",
+             summary="Looks up current advisories, exploits and vendor information."),
     ]

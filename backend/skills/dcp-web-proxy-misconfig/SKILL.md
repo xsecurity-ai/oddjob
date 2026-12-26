@@ -1,13 +1,15 @@
 ---
-name: "Reverse Proxy Misconfigurations"
-description: "Reverse proxy misconfigurations — nginx alias traversal, Apache mod_rewrite SSRF, Spring Boot Actuator exposure, Tomcat manager, IIS short-name disclosure."
+name: Reverse proxy and server misconfiguration
+description: Checks nginx, Apache, Tomcat, IIS and Spring Boot Actuator for exposed paths and rewrites. Use when a proxy or default server is identified.
+category: Web
+keywords: [alias traversal, "mod_rewrite", SSRF, short name]
 roe_tier: operator-go
 version: "1.0.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
 
-# Reverse Proxy Misconfigurations
+# Reverse proxy and server misconfiguration
 
 ## 1. Nginx alias traversal
 Nginx `alias` directive (vs `root`) is dangerous when URL pattern is
@@ -54,6 +56,8 @@ curl $TARGET/heapdump
 ```
 
 ## 4. Tomcat Manager
+
+PERSON ONLY: this step is done by a person, and only where the engagement's rules explicitly allow it. The agent never runs it.
 ```bash
 curl -u tomcat:tomcat $TARGET/manager/text/list
 # Default creds:
