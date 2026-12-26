@@ -25,11 +25,11 @@ from __future__ import annotations
 
 import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, clouds, holding
+from .. import addresses, clouds, holding, trash
 from ..db import get_session
 from ..events import broker
 from ..hosts import InvalidHost, canonical_ip, validate_host
@@ -62,7 +62,7 @@ from ..schemas import (
 from ..scope import BARRED
 from ..scopegate import index_for
 from ..security import effective_role, get_current_user, is_site_admin_member
-from ..targetshare import in_project
+from ..targetshare import in_project, leave
 from ..vulnquery import operator_sets, scanner_says, upsert_vuln
 
 router = APIRouter(prefix="/api/bulk", tags=["bulk"])
@@ -543,15 +543,34 @@ async def _authorised(session: AsyncSession, user: User, kind: str, rows: list):
 
 
 @router.post("/delete", response_model=BulkOpResult)
-async def bulk_delete(body: BulkIds, user: User = Depends(get_current_user),
+async def bulk_delete(body: BulkIds, request: Request,
+                      user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
-    """Delete many rows by id. Deleting a target cascades to its children."""
+    """Delete many rows by id. Deleting a target takes everything on it along.
+
+    Targets and findings go to their project's trash, if it keeps one; the
+    other kinds are deleted for good. A target another project also has is
+    only taken out of this one.
+    """
     Model = _MODELS[body.kind]
     rows = (await session.execute(select(Model).where(Model.id.in_(body.ids)))).scalars().all()
     ok, bad, codes = await _authorised(session, user, body.kind, rows)
-    for r in ok:
-        await session.delete(r)
+    deleted: dict[int, trash.Deleted] = {}
+    if body.kind in ("targets", "vulns"):
+        roots = {}
+        for r in ok:
+            pid = await _project_of(session, body.kind, r)
+            if body.kind == "vulns" or await leave(session, r, pid) == "sole":
+                roots[r.id] = pid
+        deleted = await trash.delete(
+            session, {"targets": "target", "vulns": "finding"}[body.kind], roots,
+            user=user, via=trash.channel(request), reason=body.reason)
+    else:
+        for r in ok:
+            await session.delete(r)
     await session.commit()
+    if deleted:
+        trash.worker.wake()
     missing = len(body.ids) - len(rows)
     errors = [f"id {i}: {why}" for i, why in bad[:20]]
     if missing:
@@ -560,8 +579,12 @@ async def bulk_delete(body: BulkIds, user: User = Depends(get_current_user),
         for code in sorted(codes):
             await broker.publish(body.kind, action="bulk_delete",
                                  count=len(ok), project=code)
+            if deleted:
+                await broker.publish("trash", action="put", project=code)
     return BulkOpResult(kind=body.kind, requested=len(body.ids), changed=len(ok),
-                        skipped=len(body.ids) - len(ok), errors=errors)
+                        skipped=len(body.ids) - len(ok), errors=errors,
+                        trash_ids=[i for d in deleted.values() for i in d.items],
+                        permanent=not deleted or not all(d.days for d in deleted.values()))
 
 
 @router.post("/patch", response_model=BulkOpResult)

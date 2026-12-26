@@ -54,6 +54,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     false,
+    func,
     text,
     true,
 )
@@ -392,6 +393,9 @@ class Project(Base, TimestampMixin):
     auto_triage: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true())
 
+    #: Days a deleted target, finding or report can be restored. NULL follows
+    #: the site setting, 0 keeps nothing. Written by one route: app/routers/trash.py.
+    trash_retention_days: Mapped[int | None] = mapped_column(Integer)
     #: Start an agentic testing session on each target once its
     #: deterministic testing has finished (app/agentic.py). Off by default,
     #: and deliberately not part of `kitchen_sink`.
@@ -6563,6 +6567,11 @@ class ExplorationNode(Base, TimestampMixin):
     __table_args__ = (
         Index("ix_expl_nodes_project_type", "project_id", "node_type"),
         Index("ix_expl_nodes_session", "session_id"),
+        # Trashing a finding or log book entry takes the nodes that mirror it.
+        Index("ix_expl_nodes_vuln", "vuln_id",
+              postgresql_where=text("vuln_id IS NOT NULL")),
+        Index("ix_expl_nodes_logbook", "logbook_id",
+              postgresql_where=text("logbook_id IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -7234,6 +7243,86 @@ class SkillCall(Base):
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True)
+
+
+#: What `TrashItem.kind` may be, and the table its record came from.
+TRASH_KINDS = {"target": "targets", "finding": "vulns", "report": "reports"}
+
+
+class TrashItem(Base):
+    """One deleted target, finding or report, until it is restored or purged.
+
+    The record itself is not in its own table any more. Its rows are in
+    `trash_rows`, where nothing that reads targets, findings or reports can
+    find them. Only `app/trash.py` touches either table.
+    """
+    __tablename__ = "trash_items"
+    __table_args__ = (
+        UniqueConstraint("kind", "root_id", name="uq_trash_items_kind_root"),
+        Index("ix_trash_items_project_deleted", "project_id", "deleted_at"),
+        Index("ix_trash_items_state_deleted", "state", "deleted_at"),
+        Index("ix_trash_items_parent", "parent_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"))
+    #: A key of TRASH_KINDS.
+    kind: Mapped[str] = mapped_column(String(16))
+    #: The id the record had, and gets back.
+    root_id: Mapped[int] = mapped_column(Integer)
+    #: Host name or title.
+    name: Mapped[str] = mapped_column(Text)
+    #: A finding's target, followed when that target is merged into another.
+    parent_id: Mapped[int | None] = mapped_column(Integer)
+    parent_name: Mapped[str | None] = mapped_column(Text)
+    #: trashed, or being worked on: moving | discarding | restoring | purging.
+    state: Mapped[str] = mapped_column(
+        String(12), default="trashed", server_default="trashed")
+    deleted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now())
+    deleted_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    deleted_by: Mapped[str | None] = mapped_column(String(128))
+    #: person | chat | session | mcp | api_key, and which one.
+    via: Mapped[str] = mapped_column(String(16))
+    via_detail: Mapped[str | None] = mapped_column(String(200))
+    reason: Mapped[str | None] = mapped_column(Text)
+    #: The project was closed out: it goes at the next purge.
+    closed_out: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false())
+    #: For the worker: why it is purged, or who is restoring it.
+    note: Mapped[str | None] = mapped_column(String(300))
+    #: {table: rows} held, and what a restore could not put back.
+    counts: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    lost: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    #: Why the last background attempt at it failed.
+    error: Mapped[str | None] = mapped_column(Text)
+
+    @property
+    def target_id(self) -> int | None:
+        """The host it is about, for a conversation held to one host."""
+        return self.root_id if self.kind == "target" else self.parent_id
+
+
+class TrashRow(Base):
+    """One row of a trashed record, as the database wrote it.
+
+    Sealed columns are still sealed, and a secret stored in the clear is in
+    the clear here too. Never returned by any route.
+    """
+    __tablename__ = "trash_rows"
+    __table_args__ = (Index("ix_trash_rows_item", "item_id", "tbl", "pk"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    item_id: Mapped[int] = mapped_column(
+        ForeignKey("trash_items.id", ondelete="CASCADE"))
+    #: Its table, or `~table.column` for a reference from a row that stayed.
+    tbl: Mapped[str] = mapped_column(String(80))
+    pk: Mapped[int] = mapped_column(BigInteger)
+    data: Mapped[dict] = mapped_column(JSON)
+
 
 
 # Findings are held until validated. Installed with the models, so there

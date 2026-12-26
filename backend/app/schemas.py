@@ -152,6 +152,8 @@ class ProjectUpdate(BaseModel):
     client: str | None = None
     description: str | None = None
     status: str | None = None
+    #: Closing a project (complete, archived) removes what is in its trash.
+    confirm_trash: bool = False
     # Empty string means "leave it alone", same rule as site settings;
     # clearing is an explicit DELETE.
     slack_token: str | None = None
@@ -2232,10 +2234,25 @@ class CredentialOut(CredentialBase):
 
 
 # ------------------------------------------------------- bulk edit/delete
+class DeletedOut(BaseModel):
+    """What became of a deleted target, finding or report."""
+    #: Its id in the trash, to undo with. Empty when it is gone for good.
+    trash_ids: list[int] = []
+    retention_days: int = 0
+    permanent: bool = False
+    #: A big target is still being moved, and is listed until that is done.
+    moving: bool = False
+    restorable_until: datetime | None = None
+    #: Another project has the target too: it was only taken out of this one.
+    kept_elsewhere: bool = False
+
+
 class BulkIds(BaseModel):
     """Operate on many rows by id. `kind` names the table."""
     kind: Literal["targets", "services", "vulns", "pocs", "credentials"]
     ids: list[int] = Field(min_length=1, max_length=10000)
+    #: Kept with a deleted target or finding in the trash.
+    reason: str | None = Field(None, max_length=1000)
 
 
 class BulkPatch(BulkIds):
@@ -2250,6 +2267,9 @@ class BulkOpResult(BaseModel):
     changed: int
     skipped: int
     errors: list[str]
+    #: A delete's items in the trash, and whether any of it is gone for good.
+    trash_ids: list[int] = []
+    permanent: bool = False
 
 
 # ------------------------------------------------- project scope/contacts

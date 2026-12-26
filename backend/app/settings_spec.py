@@ -289,6 +289,15 @@ SPEC = [
              "their output is the only account of how they failed. Swept at "
              "startup and once a day. 0 or less is treated as the default "
              "(14) rather than 'keep nothing'."},
+    {"key": "trash.retention_days", "group": "Site",
+     "label": "Trash retention (days)", "type": "number", "default": 30,
+     "min": 0, "max": 365,
+     "help": "How long a deleted target, finding or report can be restored, "
+             "from 0 to 365 days. A project can set its own. 0 keeps nothing: "
+             "a delete is permanent at once. Lowering it removes what is now "
+             "too old at the next hourly purge, after you confirm. The items "
+             "hold everything the record held, secrets and captured traffic "
+             "included."},
     {"key": "events.retain_days", "group": "Site",
      "label": "Activity event retention (days)", "type": "number",
      "default": 0,
@@ -659,6 +668,7 @@ BY_KEY = {s["key"]: s for s in SPEC}
 #: signed in to the UI changes these.
 PERSON_ONLY = {"agent.allow_writes", "agent.egress_enforce",
                "slack.chat_write_projects", "audit.retain_days",
-               "agent.poc_approval", "agent.poc_approval_days"}
+               "agent.poc_approval", "agent.poc_approval_days",
+               "trash.retention_days"}
 SECRET_KEYS = {s["key"] for s in SPEC if s["type"] == "secret"}
 GROUPS = list(dict.fromkeys(s["group"] for s in SPEC))

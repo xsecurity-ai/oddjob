@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · **MCP setup and usage** |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -133,6 +133,7 @@ replay_status("ACME", 4211)
 | **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_failure_summary` `get_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
+| **Trash** | `list_trash` `restore_from_trash` |
 | **Tags** | `list_tags` `tagged_items` `tag_items` `untag_items` |
 | **Exploits** | `search_exploits` `service_leads` `exploit_leads` `get_cve` `feed_status` `web_research` |
 | **Deployment** | `site_health` |
@@ -172,6 +173,9 @@ a file, use [`scripts/collect_tasks.py`](../scripts/collect_tasks.py).
   `feed_status` before you believe an empty one.
 - **`get_test_session`** submits a real sign-in. See
   [Test accounts](credentials-recorder.md).
+- **Deletes** of targets, findings and reports go to the project's
+  [trash](trash.md), or are permanent where it keeps none; the preview says which.
+  `restore_from_trash` undoes one. Deleting from the trash is for a person.
 - **Proxy and traffic tools** need the admin role.
 - **Cloud Ghosts.** `deploy_cloud_ghosts`, `cycle_ghost_ip` and
   `set_cloud_autoscale` use an account a person configured, and cannot raise its

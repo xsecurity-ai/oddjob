@@ -244,6 +244,9 @@ SUITES = [
     "tests/scopetest.py",
     "tests/collateraltest.py",
     "tests/mergetest.py",
+    # In this process, on the suite's database: what a delete takes along,
+    # that no table keeps any of it, and what a restore brings back.
+    "tests/trashtest.py",
     # #495: no `targets` row lock held across an import, and automatic
     # merges that give up on a busy row instead of queueing behind it.
     # Postgres locks, asserted against Postgres.
@@ -372,6 +375,8 @@ SUITE_ENV = {
     # server's database. The server's own import worker would race it to
     # drain the `pending` task, so it is left unstarted here.
     "tests/importworktest.py": {"ODDJOB_IMPORT_WORKER": "0"},
+    # The suite runs the passes itself.
+    "tests/trashtest.py": {"ODDJOB_TRASH_WORKER": "0"},
     "tests/missionstest.py": {"ODDJOB_MISSION_WORKER": "0"},
     "tests/agenticsessiontest.py": {"ODDJOB_MISSION_WORKER": "0",
                                     "ODDJOB_STANDING_ORDERS": "0"},

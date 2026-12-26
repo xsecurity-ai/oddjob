@@ -1115,6 +1115,43 @@ export interface Action {
 
 export interface BulkOpResult {
   kind: string; requested: number; changed: number; skipped: number; errors: string[]
+  /** For a delete: its items in the trash, and whether some is gone for good. */
+  trash_ids: number[]; permanent: boolean
+}
+
+/** What became of a deleted target, finding or report. */
+export interface Deleted {
+  trash_ids: number[]; retention_days: number; permanent: boolean
+  moving: boolean; restorable_until: string | null; kept_elsewhere: boolean
+}
+export type TrashKind = 'target' | 'finding' | 'report'
+export interface TrashItem {
+  id: number; kind: TrashKind; record_id: number; name: string; host: string | null
+  state: 'trashed' | 'moving' | 'restoring'
+  deleted_at: string; deleted_by: string | null
+  via: 'person' | 'chat' | 'session' | 'mcp' | 'api_key'; via_detail: string | null
+  reason: string | null; purge_at: string; closed_out: boolean
+  size_bytes: number; contents: Record<string, number>
+  /** A live target with the same name. */
+  found_again: number | null; error: string | null
+}
+export interface TrashPage {
+  total: number; size_bytes: number; retention_days: number; follows_site: boolean
+  next_purge_at: string; items: TrashItem[]
+}
+export interface TrashRestore {
+  restored: { id: number; kind: TrashKind; name: string; record_id: number
+              state: 'restored' | 'restoring' | 'merged'
+              not_restored: Record<string, number> }[]
+  failed: { id: number; error: string; merge_into?: string | null }[]
+}
+export interface TrashRetention {
+  /** What applies; 0 keeps nothing. */
+  days: number; site_days: number; project_days: number | null; max_days: number
+}
+export interface TrashImpact {
+  days: number; current_days: number; lowers: boolean; in_trash: number
+  removed_at_next_purge: number; warning: string
 }
 
 export type EntityKind = 'targets' | 'services' | 'vulns' | 'pocs' | 'credentials'
@@ -3440,7 +3477,7 @@ export const api = {
   moveReport: (id: number, position: number) => req<Report>(`/api/reports/${id}/move`,
     { method: 'POST', body: JSON.stringify({ position }) }),
   /** Archived reports only: revisions and files go with it. */
-  deleteReport: (id: number) => req<void>(`/api/reports/${id}`, { method: 'DELETE' }),
+  deleteReport: (id: number) => req<Deleted>(`/api/reports/${id}`, { method: 'DELETE' }),
   editTimelineEntry: (project: string, id: number, body: { summary: string; detail: string | null }) =>
     req<unknown>(`/api/timeline/entries/${id}` + qs({ project }),
       { method: 'PATCH', body: JSON.stringify(body) }),
@@ -3960,9 +3997,10 @@ export const api = {
   /** The handful of site settings any signed-in user may see. */
   settingsDefaults: () => req<PublicDefaults>('/api/settings/defaults'),
   saveSettings: (values: Record<string, unknown>,
-                 tokens: Record<string, string> = {}) =>
+                 tokens: Record<string, string> = {}, confirmTrash = false) =>
     req<SettingsBundle>('/api/settings', {
-      method: 'PATCH', body: JSON.stringify({ values, test_tokens: tokens }),
+      method: 'PATCH', body: JSON.stringify({
+        values, test_tokens: tokens, confirm_trash: confirmTrash }),
     }),
   clearSetting: (key: string) =>
     req<void>(`/api/settings/${encodeURIComponent(key)}`, { method: 'DELETE' }),
@@ -4225,7 +4263,29 @@ export const api = {
    *  caller's role against the target and cascades to secrets;
    *  proofs are kept (SET NULL) as evidence it was real. */
   deleteVuln: (vulnId: number) =>
-    req<void>(`/api/vulns/${vulnId}`, { method: 'DELETE' }),
+    req<Deleted>(`/api/vulns/${vulnId}`, { method: 'DELETE' }),
+
+  // ---- trash (backend/app/routers/trash.py) ----
+  trashPage: (project: string, o: { q?: string; kind?: string; sort?: string
+                                    order?: 'asc' | 'desc'; limit?: number; offset?: number }) =>
+    req<TrashPage>(`/api/projects/${encodeURIComponent(project)}/trash` + qs(o)),
+  trashRestore: (project: string, ids: number[], merge = false) =>
+    req<TrashRestore>(`/api/projects/${encodeURIComponent(project)}/trash/restore`,
+      { method: 'POST', body: JSON.stringify({ ids, merge }) }),
+  /** For good. Without `ids`, everything in it, and `confirm` is the project's code. */
+  trashPurge: (project: string, ids: number[] | null, confirm = '') =>
+    req<{ deleted: number }>(`/api/projects/${encodeURIComponent(project)}/trash/purge`,
+      { method: 'POST', body: JSON.stringify({ ids, confirm }) }),
+  trashRetention: (project: string) =>
+    req<TrashRetention>(`/api/projects/${encodeURIComponent(project)}/trash/retention`),
+  setTrashRetention: (project: string, days: number | null, confirm = false) =>
+    req<TrashRetention>(`/api/projects/${encodeURIComponent(project)}/trash/retention`,
+      { method: 'PUT', body: JSON.stringify({ days, confirm }) }),
+  /** What a value would remove. `days` null is the site's; no project, the site itself. */
+  trashImpact: (project: string | null, days: number | null) =>
+    req<TrashImpact>((project
+      ? `/api/projects/${encodeURIComponent(project)}/trash/retention/preview`
+      : '/api/settings/trash/preview') + qs({ days })),
 
   /** Change the severity of one finding. A person's judgement about
    *  how bad it is, independent of what the scanner reported. */
@@ -4674,7 +4734,7 @@ export const api = {
   /** What deleting a project would destroy. Counted, not estimated. */
   deletionPreview: (project: string) => req<{
     code: string; targets: number; services: number; vulns: number
-    pocs: number; credentials: number; agents: number
+    pocs: number; credentials: number; agents: number; trash: number
     /** Non-empty when agents would go with it — the one consequence
      *  that reaches outside this database. */
     agent_warning: string
@@ -4724,6 +4784,8 @@ export const api = {
   updateProject: (project: string, body: {
     name?: string; client?: string | null; codename?: string | null
     description?: string | null; status?: string
+    /** Closing a project removes what is in its trash. */
+    confirm_trash?: boolean
     /** Standing orders. Admin only — the server answers 403 to anyone
      *  else, which is why the UI does not offer them to a plain user. */
     auto_amass?: boolean; auto_resolve_ips?: boolean
@@ -5112,6 +5174,7 @@ export interface AuditPage {
 /** The violation report, shared by the read and the apply. */
 export interface ScopeApplyResult {
   project: string
+  trash_ids: number[]
   scope_defined: boolean
   violations: Array<{
     id: number

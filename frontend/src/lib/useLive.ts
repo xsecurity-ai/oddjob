@@ -87,6 +87,7 @@ const KIND_KEYS: Record<string, string[]> = {
   // A log book write also lands on the target's timeline (DATA).
   logbook: [...DATA, 'exploration-coverage', 'logbook'],
   actions: ['actions', 'audit'],
+  trash: ['trash'],
   users: ['users', 'groups', 'acl', 'me', 'api-keys'],
   acl: ['acl', 'users', 'groups', 'project', 'me', 'intel', 'exploration-coverage'],
   settings: ['settings', 'site-health', 'slack-bot-status', 'project-slack',
