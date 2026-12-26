@@ -1319,6 +1319,33 @@ The HTTP routes behind some of them, all with the same bearer key:
 
 Cloud credentials are write-only over HTTP and absent from MCP.
 
+### Paging the task list and other lists
+
+`GET /api/ghosts/tasks?project=` returns a bare list, newest first, with
+`X-Has-More` and `X-Next-Cursor` headers. `GET /api/ghosts/tasks/page` takes the
+same parameters and returns `{items, total, has_more, next_cursor}`, which is
+what the `list_ghost_tasks` tool uses. To read everything, pass `next_cursor`
+back as `cursor`, with the same filters, until `has_more` is false. The cursor
+is keyed on the task id, so tasks queued while you page neither repeat nor shift
+rows. `limit` is at most 5,000 a page.
+
+| Parameter | |
+|---|---|
+| `since`, `until` | ISO 8601 with a timezone (encode `+` as `%2B`); `since` inclusive, `until` exclusive |
+| `time_field` | which time they apply to: `created` (default), `started`, `finished`. A task with no such time is outside the window |
+| `state`, `status`, `kind`, `agent_id` | readable state, stored status, task kind, one Ghost |
+| `order` | `desc` (default) or `asc` |
+
+`GET /api/ghosts/tasks/summary` (tool `ghost_task_summary`) takes the same
+filters and returns `total`, `by_state`, `by_status` and `by_kind`, counted in
+SQL. Use it for report figures instead of paging.
+
+The log book routes and `GET /api/timeline` also take `since` and `until`. The
+MCP tools for targets, findings, PoCs, ports, services, web addresses and URLs,
+credentials, actions, the log book and both timelines take `offset`, and answer
+with `has_more` and `next_offset`. Offset pages can shift if rows are added while
+you read them; for the log book and project timeline, fix `until` to prevent it.
+
 ## Tests
 
 ```bash

@@ -5681,7 +5681,14 @@ class AgentTask(Base, TimestampMixin):
     same queue cannot both take the same task.
     """
     __tablename__ = "agent_tasks"
-    __table_args__ = (Index("ix_agent_tasks_agent_status", "agent_id", "status"),)
+    __table_args__ = (
+        Index("ix_agent_tasks_agent_status", "agent_id", "status"),
+        # The engagement's task list: keyset pages, and date windows.
+        Index("ix_agent_tasks_project_id_id", "project_id", "id"),
+        Index("ix_agent_tasks_project_created", "project_id", "created_at"),
+        Index("ix_agent_tasks_project_started", "project_id", "started_at"),
+        Index("ix_agent_tasks_project_finished", "project_id", "finished_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     #: Null while the task is waiting for the project's routing policy

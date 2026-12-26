@@ -195,6 +195,8 @@ SUITES = [
     # per-project verbosity) and the pure verbosity-filter matrix.
     "tests/slackcmdtest.py",
     "tests/agenttest.py",
+    # Server + DB: task paging past 5,000 rows, date windows and counts.
+    "tests/taskpagingtest.py",
     # Server + DB: the Ghost egress-IP interval log, driven both through
     # record_rotation directly and through the real register path.
     "tests/ghostiptest.py",

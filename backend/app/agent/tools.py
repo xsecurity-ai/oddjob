@@ -1614,13 +1614,30 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         from ..routers.agents import required_tools
         return await _via(required_tools, _=user)
 
-    async def list_ghost_tasks(limit: int = 100) -> dict:
-        from ..routers.agents import list_project_tasks
+    async def list_ghost_tasks(limit: int = 100, cursor: str = "", since: str = "",
+                               until: str = "", time_field: str = "created",
+                               state: str = "", kind: str = "",
+                               agent_id: int = 0) -> dict:
+        from ..routers.agents import task_page
         if (bad := _need_project()):
             return bad
-        return {"tasks": await _via(
-            list_project_tasks, limit=max(1, min(int(limit), 5000)),
-            pr=project, _=user, session=session)}
+        page = await _via(
+            task_page, session=session, user=user, pr=project,
+            limit=max(1, min(int(limit), 5000)), cursor=cursor or None,
+            since=since or None, until=until or None, time_field=time_field or "created",
+            state=state or None, kind=kind or None, agent_id=agent_id or None)
+        if "error" in page:
+            return page
+        return {"tasks": page.pop("items"), **page}
+
+    async def ghost_task_summary(since: str = "", until: str = "",
+                                 time_field: str = "created") -> dict:
+        from ..routers.agents import task_summary
+        if (bad := _need_project()):
+            return bad
+        return await _via(task_summary, session=session, pr=project,
+                          since=since or None, until=until or None,
+                          time_field=time_field or "created")
 
     async def feed_status() -> dict:
         from ..routers.vulnfeeds import feed_status as _fs
@@ -2303,9 +2320,29 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "tool each needs installed, and per-kind `options` such as "
              "nmap's `scripts` mode (curated | none | banner).",
              _obj({}), ghost_task_kinds),
-        Tool("list_ghost_tasks", "Every task on this engagement, newest "
-             "first. Use for 'what is happening' and 'what failed'.",
-             _obj({"limit": {"type": "integer"}}), list_ghost_tasks),
+        Tool("list_ghost_tasks",
+             "Tasks on this engagement, newest first, one page at a time. The "
+             "answer carries `total`, `has_more` and `next_cursor`: while "
+             "`has_more` is true, call again with the same filters and "
+             "`cursor=next_cursor`, or say the list is partial. `since` "
+             "(inclusive) and `until` (exclusive) are ISO 8601 with a timezone "
+             "and apply to `time_field` (created, started or finished). For "
+             "counts, use ghost_task_summary instead of paging.",
+             _obj({"limit": {"type": "integer"}, "cursor": {"type": "string"},
+                   "since": {"type": "string"}, "until": {"type": "string"},
+                   "time_field": {"type": "string",
+                                  "enum": ["created", "started", "finished"]},
+                   "state": {"type": "string"}, "kind": {"type": "string"},
+                   "agent_id": {"type": "integer"}}), list_ghost_tasks),
+        Tool("ghost_task_summary",
+             "How many tasks there are, total and by state, status and kind, "
+             "over all of them or a window: `since` (inclusive) and `until` "
+             "(exclusive), ISO 8601 with a timezone, on `time_field` (created, "
+             "started or finished).",
+             _obj({"since": {"type": "string"}, "until": {"type": "string"},
+                   "time_field": {"type": "string",
+                                  "enum": ["created", "started", "finished"]}}),
+             ghost_task_summary),
         Tool("feed_status", "Whether the exploit and CVE feeds have synced, "
              "and when. A feed that never synced means a lookup returning "
              "nothing is 'not held', NOT 'does not exist'.",
