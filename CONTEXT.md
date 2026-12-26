@@ -57,6 +57,7 @@ flowchart LR
 | Startup, middleware, workers | `main.py`, `db.py` |
 | Tables, API shapes, settings | `models.py`, `schemas.py`, `settings_spec.py` |
 | HTTP routes | `routers/` |
+| Reading many tasks, failure reasons, bulk limits | `routers/taskbulk.py`, `taskfailures.py`, `bulkops.py` |
 | Access | `gatekeeper.py` (is there a session), `security.py` (roles), `targetshare.py` (shared targets) |
 | May this happen | `scopegate.py`, `scope.py`, `countrygate.py`, `roe.py`, `agent/gate.py` |
 | Reading tool output | `importers/`, `importwork.py` |

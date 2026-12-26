@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · **Cloud Ghosts** |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -37,8 +37,8 @@ connected".
 ## What you can do with it
 
 - **Cycle its address** on demand, when a target blocks it, or on a schedule.
-- **Autoscale** between a floor and a ceiling, per provider and project, under
-  the account's instance cap. Autoscaled Ghosts that fall a minor release behind
+- **Autoscale** between a floor and a ceiling, over one or several clouds, under
+  each account's instance cap. See [Autoscaling](#autoscaling). Autoscaled Ghosts that fall a minor release behind
   are replaced, unless you turn that off.
 - **Kill it.** That terminates the instance and releases its address.
 - **Run your own commands after launch**, as root on the instance, with the
@@ -48,6 +48,32 @@ connected".
 
 A Ghost keeps the account and region it was launched with, so changing an account
 later does not strand it.
+
+## Autoscaling
+
+**Ghosts → Autoscaling** has one policy for the project's whole fleet: minimum,
+maximum, hours of work, and which clouds to use. Site config has a default for
+projects with neither a policy nor a cloud account of their own. Each cloud uses
+the project's account, else the site's, and can have its own cap, regions and
+instance type.
+
+- **Automatic** picks a cloud for each launch: one that serves a region the
+  queued work names (region routing only), else the one with the fewest Ghosts,
+  then the lower estimated price, then the most free addresses. A cloud whose
+  launch failed is left alone for 5 minutes, doubling up to an hour.
+- **Manual split** follows percentages that sum to 100, set with the markers on
+  one bar. What a cloud cannot take goes to the others in proportion, and comes
+  back as Ghosts are launched and replaced. No Ghost is stopped to match a new
+  split. Scale-down and recycling take idle Ghosts of the cloud furthest over its
+  share first.
+
+Each decision is listed with its reason. A policy never raises an account's
+instance cap or passes its address quota. Prices are estimates from the table in
+`backend/app/fleets/prices.py`.
+
+Until you save a policy, each account keeps its own autoscale settings, so an
+upgrade changes no fleet. A cloud account added later shows as "available, not
+enabled" and launches nothing until you enable it.
 
 ## What Oddjob creates
 

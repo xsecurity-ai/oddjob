@@ -72,6 +72,10 @@ COVERED = {
     "POST /api/ghosts/{agent_id}/tasks": "task_ghost",
     "POST /api/ghosts/tasks": "task_ghost",
     "POST /api/ghosts/tasks/bulk": "enumerate_ghosts",
+    # Reads: a POST because the list of ids goes in the body.
+    "POST /api/ghosts/tasks/detail": "get_ghost_tasks",
+    # The agent's tool uses the older one-cloud route, which follows this policy.
+    "PUT /api/ghosts/cloud/autoscale-policy": "set_cloud_autoscale",
     "PUT /api/ghosts/routing": "set_ghost_routing",
     "DELETE /api/ghosts/tasks/{task_id}": "cancel_ghost_task",
     "POST /api/ghosts/tasks/{task_id}/cancel": "cancel_ghost_task",
@@ -179,6 +183,9 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "PUT /api/projects/{project}/trash/retention"),
     "Limits on proxied traffic for the whole site, set by its operator": (
         "PUT /api/ghosts/traffic/policy",),
+    "Which clouds may spend money by default, and going back to that default": (
+        "PUT /api/site/cloud/autoscale-policy", "DELETE /api/site/cloud/autoscale-policy",
+        "DELETE /api/ghosts/cloud/autoscale-policy"),
 }
 
 def _shape(path: str) -> str:

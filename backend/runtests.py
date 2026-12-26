@@ -200,6 +200,9 @@ SUITES = [
     "tests/agenttest.py",
     # Server + DB: task paging past 5,000 rows, date windows and counts.
     "tests/taskpagingtest.py",
+    # Server + DB: many tasks a request, failures by reason, and the example
+    # collector.
+    "tests/taskbulktest.py",
     # Server + DB: the Ghost egress-IP interval log, driven both through
     # record_rotation directly and through the real register path.
     "tests/ghostiptest.py",
@@ -331,6 +334,8 @@ SUITES = [
     # no AWS account, no network.
     "tests/cloudtest.py",
     # The DigitalOcean, Google Cloud and Azure fleets over fake HTTP APIs.
+    # One autoscaled fleet over several clouds, on fake fleets.
+    "tests/fleetscaletest.py",
     "tests/multicloudtest.py",
     # The deferred-import lock and worker: drives both in-process against
     # the server's database, with the server's own import worker off.

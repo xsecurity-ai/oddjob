@@ -4,7 +4,7 @@ Two new tables, one nullable column and two partial indexes. Nothing existing
 is rewritten; the indexes are built CONCURRENTLY.
 
 Revision ID: a7c3e91f5d20
-Revises: 0c66d6e78b2c
+Revises: b21f21e08e03
 """
 from collections.abc import Sequence
 
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "a7c3e91f5d20"
-down_revision: str | Sequence[str] | None = "0c66d6e78b2c"
+down_revision: str | Sequence[str] | None = "b21f21e08e03"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
