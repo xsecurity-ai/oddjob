@@ -2127,6 +2127,10 @@ class ActionOut(BaseModel):
     error: str | None = None
     created_at: datetime
     finished_at: datetime | None = None
+    #: In a listing.
+    host: str | None = None
+    port: int | None = None
+    project_code: str | None = None
 
 
 class ActionRequest(BaseModel):

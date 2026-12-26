@@ -764,6 +764,10 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
                     return _error(status, now)
                 body = {p.name: now[p.name] for p in op.params if p.where == "body"
                         and (now or {}).get(p.name) is not None} | body
+            paged = op.kind == "read" and any(p.name == "offset" for p in op.params)
+            if paged:
+                size = max(1, min(int(args.get("limit", 100)), 200))
+                query |= {"limit": size + 1, "offset": max(0, args.get("offset", 0))}
             sends = op.method in ("POST", "PUT", "PATCH")
             status, answer = await request(caller, op.method, path, query,
                                            body if sends else None)
@@ -781,6 +785,12 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
                 out = {"ok": True, "result": _clean(redact.for_model(answer))}
             else:
                 out = _clean(redact.for_model(answer))
+                if paged:
+                    more, out = len(out) > size, out[:size]
+                    end = query["offset"] + len(out)
+                    out = {"items": out, "returned": len(out),
+                           "total": None if more else end, "has_more": more,
+                           "next_offset": end if more else None}
                 out = out if isinstance(out, dict) else {
                     "items": out, "total": len(out) if isinstance(out, list) else None}
     except Refused as e:

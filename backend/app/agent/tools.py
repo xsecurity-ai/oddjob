@@ -133,17 +133,31 @@ def _obj(props: dict, required: list[str] | None = None) -> dict:
     return {"type": "object", "properties": props, "required": required or []}
 
 
-def _rows(items: list[dict], limit: int, total: int) -> dict:
+def _more(page: dict, offset: int = 0, returned: int | None = None) -> dict:
+    """Whether rows come after these, and what to pass as `offset` for them.
+    The same two names the MCP server uses."""
+    if "error" in page:
+        return page
+    returned = len(page["items"]) if returned is None else returned
+    end = max(0, int(offset or page.get("offset") or 0)) + returned
+    more = bool(returned) and end < page["total"]
+    return {**page, "returned": returned, "has_more": more,
+            "next_offset": end if more else None}
+
+
+def _rows(items: list[dict], limit: int, total: int, offset: int = 0) -> dict:
     """Always say how much was left out. A model shown 50 of 6,000 findings
     and not told so will answer as though it saw all of them."""
-    out: dict[str, Any] = {"items": items, "returned": len(items), "total": total}
+    out = _more({"items": items, "returned": len(items), "total": total}, offset)
     if total > len(items):
         out["truncated"] = (f"showing {len(items)} of {total}; narrow with "
-                            f"`search` or raise `limit` (max {limit})")
+                            f"`search`, raise `limit` (max {limit}) or pass "
+                            f"`offset`")
     return out
 
 
 MAX_ROWS = 200
+_OFFSET = {"type": "integer", "description": "next_offset of the last page"}
 log = logging.getLogger("oddjob.tools")
 
 #: How a caller says "unset this" to a tool whose numeric/boolean
@@ -493,7 +507,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
 
     async def list_targets(search: str = "", only_alive: bool = False,
                            only_compromised: bool = False, color: str = "",
-                           limit: int = 50) -> dict:
+                           limit: int = 50, offset: int = 0) -> dict:
         stmt = select(Target).where(tscoped())
         if color:
             # The operator's workflow color on the target -- the first-class
@@ -521,10 +535,11 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
-        rows = (await session.execute(stmt.order_by(Target.host).limit(n))).scalars().all()
+        rows = (await session.execute(stmt.order_by(Target.host, Target.id)
+            .limit(n).offset(max(0, int(offset))))).scalars().all()
         return _rows([{"host": t.host, "ip": t.ip_address, "ips": t.ip_addresses,
                       "alive": t.alive, "color": t.color,
-                       "compromised": t.hacked, "os": t.os} for t in rows], MAX_ROWS, total)
+                       "compromised": t.hacked, "os": t.os} for t in rows], MAX_ROWS, total, offset)
 
     # ------------------------------------------------------- WAF evidence
     #: The default and ceiling for one WAF evidence listing. A host can
@@ -1153,7 +1168,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                 "feeds": await vulnfeed.status(session)}
 
     async def list_findings(severity: str = "", search: str = "",
-                            host: str = "", limit: int = 50) -> dict:
+                            host: str = "", limit: int = 50, offset: int = 0) -> dict:
         stmt = (select(Vuln, Target.host).join(Target, Target.id == Vuln.target_id)
                 .where(tscoped()))
         if severity:
@@ -1166,17 +1181,18 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
-        rows = (await session.execute(stmt.limit(n))).all()
+        rows = (await session.execute(stmt.order_by(Vuln.id)
+            .limit(n).offset(max(0, int(offset))))).all()
         return _rows([{"id": v.id, "host": h, "title": v.title, "severity": v.severity,
                        "status": v.status, "port": v.port,
                        "external_id": v.external_id,
                        "cvss_vector": v.cvss_vector, "cvss_score": v.cvss_score,
                        "cvss_source": v.cvss_source,
                        "description": (v.description or "")[:1500]}
-                      for v, h in rows], MAX_ROWS, total)
+                      for v, h in rows], MAX_ROWS, total, offset)
 
     async def list_pocs(host: str = "", status: str = "",
-                        limit: int = 50) -> dict:
+                        limit: int = 50, offset: int = 0) -> dict:
         stmt = (select(Poc, Target.host)
                 .join(Target, Target.id == Poc.target_id)
                 .where(tscoped()))
@@ -1187,16 +1203,17 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
-        rows = (await session.execute(stmt.limit(n))).all()
+        rows = (await session.execute(stmt.order_by(Poc.id)
+            .limit(n).offset(max(0, int(offset))))).all()
         return _rows([{"id": p.id, "host": h, "title": p.title, "status": p.status,
                        # 0 reproduced | 1 not reproduced | 2 could not
                        # test. Three answers, and the third is not the
                        # second: "could not test" is a gap, not a pass.
                        "exit_code": p.exit_code, "path": p.path,
                        "notes": (p.notes or "")[:1000]}
-                      for p, h in rows], MAX_ROWS, total)
+                      for p, h in rows], MAX_ROWS, total, offset)
 
-    async def list_actions(kind: str = "", limit: int = 50) -> dict:
+    async def list_actions(kind: str = "", limit: int = 50, offset: int = 0) -> dict:
         stmt = (select(Action, Target.host)
                 .join(Service, Service.id == Action.service_id)
                 .join(Target, Target.id == Service.target_id)
@@ -1207,13 +1224,13 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
-        rows = (await session.execute(stmt.limit(n))).all()
+        rows = (await session.execute(stmt.limit(n).offset(max(0, int(offset))))).all()
         return _rows([{"host": h, "kind": a.kind, "status": a.status,
                        "at": str(a.created_at)}
-                      for a, h in rows], MAX_ROWS, total)
+                      for a, h in rows], MAX_ROWS, total, offset)
 
     async def list_services(port: int = 0, service: str = "",
-                            only_unknown: bool = False, limit: int = 50) -> dict:
+                            only_unknown: bool = False, limit: int = 50, offset: int = 0) -> dict:
         stmt = (select(Service, Target.host).join(Target, Target.id == Service.target_id)
                 .where(tscoped()))
         if port:
@@ -1225,12 +1242,13 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
-        rows = (await session.execute(stmt.order_by(Service.port).limit(n))).all()
+        rows = (await session.execute(stmt.order_by(Service.port, Service.id)
+            .limit(n).offset(max(0, int(offset))))).all()
         return _rows([{"id": s.id, "host": h, "port": s.port, "protocol": s.protocol,
                        "state": s.state, "service": s.name, "banner": s.banner}
-                      for s, h in rows], MAX_ROWS, total)
+                      for s, h in rows], MAX_ROWS, total, offset)
 
-    async def list_web(search: str = "", status_code: int = 0, limit: int = 50,
+    async def list_web(search: str = "", status_code: int = 0, limit: int = 50, offset: int = 0,
                        login: bool | None = None) -> dict:
         stmt = (select(WebAddress, Target.host)
                 .join(Target, Target.id == WebAddress.target_id)
@@ -1247,11 +1265,12 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
-        rows = (await session.execute(stmt.order_by(WebAddress.url).limit(n))).all()
+        rows = (await session.execute(stmt.order_by(WebAddress.url, WebAddress.id)
+            .limit(n).offset(max(0, int(offset))))).all()
         return _rows([{"id": w.id, "host": h, "url": w.url, "status": w.status_code,
                        "title": w.title, "sources": w.sources,
                        "has_login": w.has_login} for w, h in rows],
-                     MAX_ROWS, total)
+                     MAX_ROWS, total, offset)
 
     # ---------------------------------------------------- static assets
     #
@@ -1346,7 +1365,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
     async def list_web_assets(search: str = "", contains: str = "",
                               third_party: bool | None = None,
                               fetched_only: bool = False,
-                              limit: int = 50) -> dict:
+                              limit: int = 50, offset: int = 0) -> dict:
         stmt = select(WebAsset).where(scoped(WebAsset.project_id))
         if search:
             like = f"%{search}%"
@@ -1368,8 +1387,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(
-            stmt.order_by(WebAsset.third_party.desc(), WebAsset.seen_on.desc())
-            .limit(n))).scalars().all()
+            stmt.order_by(WebAsset.third_party.desc(), WebAsset.seen_on.desc(),
+                          WebAsset.id)
+            .limit(n).offset(max(0, int(offset))))).scalars().all()
         return _rows([{
             "asset_id": a.id, "url": a.url, "host": a.host, "kind": a.kind,
             "name": a.name,
@@ -1380,7 +1400,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             "third_party": a.third_party, "bytes": a.bytes,
             "on_pages": a.seen_on,
             "body_fetched": a.body is not None,
-        } for a in rows], MAX_ROWS, total)
+        } for a in rows], MAX_ROWS, total, offset)
 
     async def get_web_asset(asset_id: int = 0, url: str = "",
                             offset: int = 0, length: int = 8000) -> dict:
@@ -1466,7 +1486,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                 "request": (w_request or "")[:20000],
                 "response": (w_response or "")[:60000]}
 
-    async def list_scope(search: str = "", limit: int = 100) -> dict:
+    async def list_scope(search: str = "", limit: int = 100, offset: int = 0) -> dict:
         """What this engagement is authorised against."""
         stmt = select(ProjectScope).where(scoped(ProjectScope.project_id))
         if search:
@@ -1476,16 +1496,17 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(
             stmt.order_by(ProjectScope.included.desc(), ProjectScope.kind,
-                          ProjectScope.value).limit(n))).scalars().all()
+                          ProjectScope.value, ProjectScope.id)
+            .limit(n).offset(max(0, int(offset))))).scalars().all()
         return _rows([{
             "id": r.id, "value": r.value, "kind": r.kind,
             # Exclusions live in the same list and out always trumps
             # in. Flattening them to one boolean per row is why they
             # are shown rather than filtered out.
             "included": r.included,
-        } for r in rows], MAX_ROWS, total)
+        } for r in rows], MAX_ROWS, total, offset)
 
-    async def scan_coverage(host: str = "", limit: int = 50) -> dict:
+    async def scan_coverage(host: str = "", limit: int = 50, offset: int = 0) -> dict:
         """Which port-scan techniques have actually been run where.
 
         syn < connect < version: a host swept with -sS has NOT been
@@ -1502,15 +1523,15 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
         rows = (await session.execute(
-            stmt.order_by(Target.host, PortScanCoverage.port_lo)
-            .limit(n))).all()
+            stmt.order_by(Target.host, PortScanCoverage.port_lo, PortScanCoverage.id)
+            .limit(n).offset(max(0, int(offset))))).all()
         return _rows([{
             "host": h, "technique": c.technique, "protocol": c.protocol,
             "ports": (f"{c.port_lo}-{c.port_hi}" if c.port_hi != c.port_lo
                       else str(c.port_lo)),
             "scanned_at": c.scanned_at.isoformat() if c.scanned_at else None,
             "source": c.source,
-        } for c, h in rows], MAX_ROWS, total)
+        } for c, h in rows], MAX_ROWS, total, offset)
 
     # ------------------------------------------------- parity with MCP
     #
@@ -1549,17 +1570,17 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         return await _via(me, user=user, session=session)
 
     async def list_ports(search: str = "", host: str = "",
-                         limit: int = 100) -> dict:
+                         limit: int = 100, offset: int = 0) -> dict:
         from ..routers.services import list_ports as _lp
         if (bad := _confined()):
             return bad
-        return await _via(_lp, project=project.code if project else None,
+        return _more(await _via(_lp, project=project.code if project else None,
                           q=search or None, host=host or None,
                           sort="host", order="asc",
-                          limit=max(1, min(int(limit), MAX_ROWS)), offset=0,
-                          user=user, session=session)
+                          limit=max(1, min(int(limit), MAX_ROWS)), offset=max(0, int(offset)),
+                          user=user, session=session))
 
-    async def list_web_urls(search: str = "", limit: int = 100,
+    async def list_web_urls(search: str = "", limit: int = 100, offset: int = 0,
                             has_params: bool | None = None,
                             param: str = "", login: bool | None = None) -> dict:
         """One row per URL rather than per captured exchange."""
@@ -1569,15 +1590,15 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         # Every Query-defaulted parameter is passed explicitly: called
         # in-process, an omitted one would arrive as the `Query(...)`
         # object itself, which is truthy.
-        return await _via(list_web_grouped,
+        return _more(await _via(list_web_grouped,
                           project=project.code if project else None,
                           host=None, q=search or None, status_code=None,
                           status_in=None, scheme=None, crawled=None,
                           found_by=None, has_params=has_params,
                           param=param or None, login=login, filters=None,
                           logic="and", sort="url", order="asc",
-                          limit=max(1, min(int(limit), 500)), offset=0,
-                          user=user, session=session)
+                          limit=max(1, min(int(limit), 500)), offset=max(0, int(offset)),
+                          user=user, session=session))
 
     async def explore(dimension: str, value: str,
                       protocol: str = "") -> dict:
@@ -1614,19 +1635,19 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                           state=state or None, root=root or None,
                           pr=project, session=session)
 
-    async def list_collateral(kind: str = "", limit: int = 100) -> dict:
+    async def list_collateral(kind: str = "", limit: int = 100, offset: int = 0) -> dict:
         from ..routers.collateral import list_collateral as _lc
         if (bad := _need_project()):
             return bad
         # Called in-process, not through FastAPI, so every query param
         # has to be passed a real value: an unpassed `Query(...)` default
         # would arrive as the FieldInfo object, not its value.
-        return await _via(_lc, project=project.code, q=None,
+        return _more(await _via(_lc, project=project.code, q=None,
                           kind=kind or None, sort="last_seen", order="desc",
-                          limit=max(1, min(int(limit), MAX_ROWS)), offset=0,
-                          pr=project, user=user, session=session)
+                          limit=max(1, min(int(limit), MAX_ROWS)), offset=max(0, int(offset)),
+                          pr=project, user=user, session=session))
 
-    async def ghost_queue(limit: int = 100) -> dict:
+    async def ghost_queue(limit: int = 100, offset: int = 0) -> dict:
         from ..routers.agents import list_queue, queue_summary
         if (bad := _need_project()):
             return bad
@@ -1639,15 +1660,15 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             return summary
         want = max(1, int(limit))
         applied = min(want, 1000)
-        rows = await _via(list_queue, limit=applied, pr=project, _=user,
-                          session=session)
+        rows = await _via(list_queue, limit=applied, offset=max(0, int(offset)),
+                          pr=project, _=user, session=session)
         if isinstance(rows, dict) and "error" in rows:
             return rows
         total = max(int(summary.get("total", 0)), len(rows))
-        out = {"queued": rows, "total": total, "returned": len(rows),
-               "truncated": len(rows) < total,
-               "pooled": summary.get("pooled"),
-               "by_kind": summary.get("by_kind", {})}
+        out = _more({"queued": rows, "total": total, "returned": len(rows),
+                     "truncated": len(rows) < total,
+                     "pooled": summary.get("pooled"),
+                     "by_kind": summary.get("by_kind", {})}, offset, len(rows))
         if applied != want:
             out["limit_applied"] = applied
         return out
@@ -1739,7 +1760,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             out["occurrences_truncated"] = (f"showing {MAX_ROWS} of {len(occ)}")
         return out
 
-    async def list_credentials(search: str = "", limit: int = 50) -> dict:
+    async def list_credentials(search: str = "", limit: int = 50, offset: int = 0) -> dict:
         stmt = select(Credential).where(scoped(Credential.project_id))
         if search:
             like = f"%{search}%"
@@ -1749,7 +1770,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         total = int((await session.execute(
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         n = max(1, min(int(limit), MAX_ROWS))
-        rows = (await session.execute(stmt.limit(n))).scalars().all()
+        rows = (await session.execute(stmt.order_by(Credential.id)
+            .limit(n).offset(max(0, int(offset))))).scalars().all()
         # The secret is deliberately not returned. The agent can reason about
         # which accounts were captured without the plaintext passing through
         # a third-party model.
@@ -1757,14 +1779,14 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                        "kind": c.kind,
                        "service": c.service, "port": c.port,
                        "validated": c.validated, "secret_captured": bool(c.secret)}
-                      for c in rows], MAX_ROWS, total)
+                      for c in rows], MAX_ROWS, total, offset)
 
     # The provisioned test accounts, NOT the captured store above: these
     # are accounts on the client's own application, recorded once and
     # replayed for a session. `app/credaccounts.py` owns every rule, and
     # `routers/accounts.py` calls the same functions, so a model and the
     # Credentials tab cannot disagree about what may be replayed.
-    async def list_test_accounts(search: str = "", limit: int = 100,
+    async def list_test_accounts(search: str = "", limit: int = 100, offset: int = 0,
                                  origin: str = "") -> dict:
         from .. import credaccounts
         if project is None:
@@ -1782,7 +1804,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             items = [a for a in items
                      if (a.get("origin") or "").lower().rstrip("/") == want]
         n = max(1, min(int(limit or 100), MAX_ROWS))
-        return _rows(items[:n], MAX_ROWS, len(items))
+        return _rows(items[max(0, int(offset)):][:n], MAX_ROWS, len(items), offset)
 
     async def get_test_session(account_id: int, visit_path: str | None = None,
                                agent_id: int | None = None) -> dict:
@@ -1820,7 +1842,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                           visit_path=visit_path, user=user, pr=project, session=session)
 
     # Shared agent surfaces have metadata and constrained writes, not raw traces.
-    async def list_test_recordings(origin: str = "", limit: int = 50) -> dict:
+    async def list_test_recordings(origin: str = "", limit: int = 50, offset: int = 0) -> dict:
         from .. import credaccounts
         if project is None:
             return {"error": "recordings are per engagement; pick a "
@@ -1830,7 +1852,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                     "status": 403}
         got = await credaccounts.list_recordings(session, project.id,
                                                  origin or None,
-                                                 max(1, min(int(limit or 50), MAX_ROWS)))
+                                                 max(1, min(int(limit or 50), MAX_ROWS)),
+                                                offset=max(0, int(offset)))
         if focus is not None:
             # A metadata row names an origin, so it is scoped too: a
             # target-bound conversation should not even learn that another
@@ -1839,6 +1862,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                             if all(focus.allows(h)
                                    for h in task_hosts({"url": r.get("origin") or ""}))]
         return {"recordings": got["items"], "returned": len(got["items"]),
+                "has_more": got["next_offset"] is not None,
+                "next_offset": got["next_offset"],
                 "note": ("metadata only; use Credentials review or an authorized "
                          "private MCP client for the evidence. "
                          "A recording whose validation is "
@@ -1905,20 +1930,26 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             out["error"] = task_note(t.status, t.error)
         return out
 
-    async def timeline(host: str, limit: int = 40) -> dict:
+    async def timeline(host: str, limit: int = 40, offset: int = 0) -> dict:
         t = await _target(host)
         if t is None:
             return {"error": f"no target {host!r}"}
         from ..models import Event
+        n, start = max(1, min(int(limit), MAX_ROWS)), max(0, int(offset))
+        total = int((await session.execute(
+            select(func.count(Event.id)).where(Event.target_id == t.id))).scalar_one())
         rows = (await session.execute(
             select(Event).where(Event.target_id == t.id)
-            .order_by(Event.at.desc()).limit(max(1, min(int(limit), MAX_ROWS))))).scalars().all()
-        return {"host": t.host, "entries": [
+            .order_by(Event.at.desc(), Event.id.desc())
+            .limit(n).offset(start))).scalars().all()
+        return _more({"host": t.host, "total": total, "entries": [
             {"id": e.id, "at": e.at.isoformat() if e.at else None, "kind": e.kind,
              "summary": summary, "actor": e.actor, "detail": (detail or "")[:800]}
-            for e in rows for summary, detail in [logbook.shown_event(e.summary, e.detail)]]}
+            for e in rows for summary, detail in [logbook.shown_event(e.summary, e.detail)]]},
+            start, len(rows))
 
-    async def project_timeline(kinds: str = "", q: str = "", limit: int = 50) -> dict:
+    async def project_timeline(kinds: str = "", q: str = "", limit: int = 50,
+                               offset: int = 0) -> dict:
         import json as _json
 
         from ..routers.timeline import timeline as _tl
@@ -1927,9 +1958,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         ks = [k.strip() for k in kinds.replace(",", " ").split() if k.strip()]
         filters = (_json.dumps([{"field": "kind", "op": "isAnyOf", "value": ks}])
                    if ks else None)
-        return await _via(_tl, pr=project, q=q or None, filters=filters, logic="and",
+        return _more(await _via(_tl, pr=project, q=q or None, filters=filters, logic="and",
                           order="desc", limit=max(1, min(int(limit), MAX_ROWS)),
-                          offset=0, _=user, session=session)
+                          offset=max(0, int(offset)), _=user, session=session))
 
     async def port_summary(top: int = 20, protocol: str | None = None) -> dict:
         """Counts per port, computed in SQL over the whole project.
@@ -2131,7 +2162,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "color": {"type": "string", "description": "keep only targets "
                              "with this workflow color (a palette key: red, "
                              "green, blue, ...)"},
-                   "limit": {"type": "integer", "description": f"max {MAX_ROWS}"}}),
+                   "limit": {"type": "integer", "description": f"max {MAX_ROWS}"},
+                   "offset": _OFFSET}),
              list_targets),
         Tool("get_host", "Host details: services, findings, web addresses, a compact "
              "target intel brief (use intel_ls/read for more), and its log book digest -- "
@@ -2179,7 +2211,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},
                    "search": {"type": "string"}, "host": {"type": "string"},
-                   "limit": {"type": "integer"}}), list_findings),
+                   "limit": {"type": "integer"}, "offset": _OFFSET}), list_findings),
         Tool("list_pocs", "Proof-of-concept records: what was actually "
              "DEMONSTRATED, as opposed to what a scanner reported. "
              "`exit_code` is 0 reproduced, 1 not reproduced, 2 could not "
@@ -2188,17 +2220,18 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "status": {"type": "string",
                               "enum": ["confirmed", "unconfirmed",
                                        "not_reproduced"]},
-                   "limit": {"type": "integer"}}), list_pocs),
+                   "limit": {"type": "integer"}, "offset": _OFFSET}), list_pocs),
         Tool("list_actions", "Active probes requested against this "
              "engagement's services, newest first. The record of the WORK "
              "rather than of its results -- this is how you answer "
              "'has anybody looked at this yet'.",
              _obj({"kind": {"type": "string"},
-                   "limit": {"type": "integer"}}), list_actions),
+                   "limit": {"type": "integer"}, "offset": _OFFSET}), list_actions),
         Tool("list_services", "Search services and open ports. `only_unknown` "
              "finds open ports whose service could not be identified.",
              _obj({"port": {"type": "integer"}, "service": {"type": "string"},
-                   "only_unknown": {"type": "boolean"}, "limit": {"type": "integer"}}),
+                   "only_unknown": {"type": "boolean"}, "limit": {"type": "integer"},
+                   "offset": _OFFSET}),
              list_services),
         Tool("port_summary", "How many services on each port, across the WHOLE "
              "project. Use this for 'most common ports' and any other counting "
@@ -2212,7 +2245,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"search": {"type": "string"}, "status_code": {"type": "integer"},
                    "login": {"type": "boolean",
                              "description": "only pages with a login form"},
-                   "limit": {"type": "integer"}}), list_web),
+                   "limit": {"type": "integer"}, "offset": _OFFSET}), list_web),
         # The files the pages LOAD. `list_web_addresses` holds URLs
         # and titles and no file content at all, so without these a
         # question about hardcoded keys has nowhere to look.
@@ -2250,7 +2283,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                 "description": "matches the file content"},
                    "third_party": {"type": "boolean"},
                    "fetched_only": {"type": "boolean"},
-                   "limit": {"type": "integer"}}),
+                   "limit": {"type": "integer"}, "offset": _OFFSET}),
              list_web_assets),
         Tool("get_web_asset",
              "Read one static file, by `asset_id` or exact `url`. Returns "
@@ -2276,21 +2309,21 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "in the same list with `included` false, and an exclusion "
              "always beats an inclusion. Use it before saying whether "
              "something is in scope.",
-             _obj({"search": {"type": "string"}, "limit": {"type": "integer"}}),
+             _obj({"search": {"type": "string"}, "limit": {"type": "integer"}, "offset": _OFFSET}),
              list_scope),
         Tool("scan_coverage",
              "Which port-scan techniques have run against which ports. "
              "syn < connect < version: a host swept with -sS has NOT been "
              "version-detected. Use for 'what have we actually scanned' "
              "and before claiming a host is finished.",
-             _obj({"host": {"type": "string"}, "limit": {"type": "integer"}}),
+             _obj({"host": {"type": "string"}, "limit": {"type": "integer"}, "offset": _OFFSET}),
              scan_coverage),
         Tool("whoami", "Who the assistant is acting as, and what it may do.",
              _obj({}), whoami),
         Tool("list_ports", "Open ports as a flat list, one row per port. "
              "`port_summary` counts them; this one shows them.",
              _obj({"search": {"type": "string"}, "host": {"type": "string"},
-                   "limit": {"type": "integer"}}), list_ports),
+                   "limit": {"type": "integer"}, "offset": _OFFSET}), list_ports),
         Tool("list_web_urls",
              "URLs, one row each, with the methods and statuses seen. The "
              "inventory view. `list_web_addresses` is one row per captured "
@@ -2299,7 +2332,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "string -- the DAST candidates -- and `param` narrows to one "
              "parameter name. `login=true` keeps only pages that show a "
              "login form.",
-             _obj({"search": {"type": "string"}, "limit": {"type": "integer"},
+             _obj({"search": {"type": "string"}, "limit": {"type": "integer"}, "offset": _OFFSET,
                    "has_params": {"type": "boolean"},
                    "param": {"type": "string"},
                    "login": {"type": "boolean",
@@ -2337,14 +2370,15 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "fqdn|ip|cloud.",
              _obj({"kind": {"type": "string",
                             "description": "fqdn | ip | cloud"},
-                   "limit": {"type": "integer"}}),
+                   "limit": {"type": "integer"}, "offset": _OFFSET}),
              list_collateral),
         Tool("ghost_queue", "Work waiting to run on this engagement, in the "
              "order it will go out — by priority band, then the project "
              "pool and each agent's own queue in dispatch order. "
              "`total` is the real depth and `by_kind` counts it; at most "
              "1,000 rows are listed, and `truncated` says when more wait.",
-             _obj({"limit": {"type": "integer"}}), ghost_queue),
+             _obj({"limit": {"type": "integer"},
+                   "offset": _OFFSET}), ghost_queue),
         Tool("ghost_routing", "Which agents are eligible for this project's "
              "work, and how much is waiting for one.",
              _obj({}), ghost_routing),
@@ -2376,7 +2410,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({}), site_health),
         Tool("list_credentials", "Captured credentials. Usernames and metadata "
              "only — the secrets themselves are never returned.",
-             _obj({"search": {"type": "string"}, "limit": {"type": "integer"}}),
+             _obj({"search": {"type": "string"}, "limit": {"type": "integer"}, "offset": _OFFSET}),
              list_credentials),
         Tool("list_test_accounts",
              "Provisioned test accounts on this engagement's own "
@@ -2387,7 +2421,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "get_test_session.",
              _obj({"search": {"type": "string",
                               "description": "matches label and origin"},
-                   "limit": {"type": "integer"},
+                   "limit": {"type": "integer"}, "offset": _OFFSET,
                    "origin": {"type": "string",
                               "description": "only accounts on this origin, "
                                              "e.g. https://app.acme.example"}}),
@@ -2398,7 +2432,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"task_id": {"type": "integer"}}, ["task_id"]),
              ghost_task_status),
         Tool("host_timeline", "What was found and done to one host, newest first.",
-             _obj({"host": {"type": "string"}, "limit": {"type": "integer"}}, ["host"]),
+             _obj({"host": {"type": "string"}, "limit": {"type": "integer"},
+                   "offset": _OFFSET}, ["host"]),
              timeline),
         Tool("project_timeline",
              "Everything that happened on the engagement, newest first, in UTC: "
@@ -2407,7 +2442,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "(scan, finding, host, credential, proof, shell, report, event); "
              "`q` searches titles and hosts. A scan's `ref` is its task id.",
              _obj({"kinds": {"type": "string"}, "q": {"type": "string"},
-                   "limit": {"type": "integer"}}),
+                   "limit": {"type": "integer"}, "offset": _OFFSET}),
              project_timeline),
         Tool("target_dossier",
              "Everything recorded about one host in one size-bounded text: log "
@@ -2537,7 +2572,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "private MCP session to inspect evidence.",
              _obj({"origin": {"type": "string",
                               "description": "only recordings on this origin"},
-                   "limit": {"type": "integer"}}),
+                   "limit": {"type": "integer"}, "offset": _OFFSET}),
              list_test_recordings),
     ]
     from .softwaretools import build_software_tools

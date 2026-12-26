@@ -146,6 +146,7 @@ def _agent_read(name: str, title: str, summary: str, path: str,
 
 HOST = P("host", desc="The target's host name", required=True, where="path")
 LIMIT = P("limit", "integer", where="query")
+OFFSET = P("offset", "integer", "next_offset of the last page", where="query")
 CONTACT = (P("email"), P("phone"), P("title", desc="Job title"),
            P("primary_contact", "boolean"), P("notes"))
 CREDENTIAL = (P("host"), P("service"), P("port", "integer"), P("username"),
@@ -581,7 +582,7 @@ OPS: tuple[Op, ...] = (
                 (P("bucket", enum=("hour", "day", "week"), where="query"),)),
     _agent_read("list_missions", "List missions",
                 "Unattended agent missions and their state.",
-                "/api/agent/missions", (LIMIT,)),
+                "/api/agent/missions", (LIMIT, OFFSET)),
     _agent_read("get_mission", "Read mission", "One mission and its report.",
                 "/api/agent/missions/{mission_id}",
                 (P("mission_id", "integer", required=True, where="path"),)),
@@ -592,7 +593,7 @@ OPS: tuple[Op, ...] = (
        mcp=False, mcp_name="stop_mission"),
     _agent_read("list_agentic_sessions", "List agentic sessions",
                 "Agentic testing sessions and what each waits for.",
-                "/api/agentic-sessions", (LIMIT,)),
+                "/api/agentic-sessions", (LIMIT, OFFSET)),
     _agent_read("get_agentic_session", "Read agentic session",
                 "One agentic session: its report and approvals.",
                 "/api/agentic-sessions/{session_id}",
@@ -604,7 +605,7 @@ OPS: tuple[Op, ...] = (
        mcp=False, mcp_name="stop_agentic_session"),
     _agent_read("list_waiting_approvals", "List waiting approvals",
                 "What waits for a person to approve. Read only: no tool can "
-                "approve anything.", "/api/agentic-sessions/waiting", (LIMIT,)),
+                "approve anything.", "/api/agentic-sessions/waiting", (LIMIT, OFFSET)),
     _agent_read("traffic_search", "Search proxy traffic",
                 "Connections carried by Ghost proxies: metadata, not content.",
                 "/api/ghosts/traffic",

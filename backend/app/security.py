@@ -241,6 +241,16 @@ async def is_site_admin_member(session: AsyncSession, user_id: int) -> bool:
                Group.name == SITE_ADMIN_GROUP))).first() is not None
 
 
+async def visible_project(session: AsyncSession, user: User, code: str) -> Project:
+    """The project of an optional `?project=`, or 404: a filter nobody applied
+    would answer with every project's rows."""
+    pr = (await session.execute(select(Project).where(
+        Project.code == code.strip().upper()))).scalar_one_or_none()
+    if pr is None or await effective_role(session, user, pr.id) is None:
+        raise HTTPException(404, f"no project {code!r}")
+    return pr
+
+
 async def effective_role(session: AsyncSession, user: User, project_id: int) -> str | None:
     """Highest role the user holds on the project, or None for no access."""
     # Site admins bypass every per-project ACL. The membership comes from

@@ -386,10 +386,17 @@ async def waiting(limit: int = Query(500, ge=1, le=2000),
                   user: User = Depends(get_current_user),
                   session: AsyncSession = Depends(get_session)):
     """Everything waiting for a person, oldest first."""
+    return await waiting_rows(session, user, limit)
+
+
+async def waiting_rows(session: AsyncSession, user: User, limit: int, offset: int = 0,
+                       project: Project | None = None) -> list[WaitingOut]:
     ids = await visible_project_ids(session, user)
+    q = select(Approval).where(*_visible(ids, user))
+    if project is not None:
+        q = q.where(Approval.project_id == project.id)
     rows = (await session.execute(
-        select(Approval).where(*_visible(ids, user))
-        .order_by(Approval.id).limit(limit))).scalars().all()
+        q.order_by(Approval.id).limit(limit).offset(offset))).scalars().all()
     if not rows:
         return []
     pids = {a.project_id for a in rows if a.project_id is not None}

@@ -336,8 +336,10 @@ AGENT_ONLY: dict[str, str] = {
 
 @tool(agent_equivalent="list_test_accounts")
 async def list_test_accounts(project: str, search: str = "", limit: int = 100,
-                             origin: str = "") -> Any:
+                             origin: str = "", offset: int = 0) -> Any:
     """List project provisioned-account metadata, never saved values or cookies.
+
+    When `has_more`, call again with `offset=next_offset`.
 
     Use get_test_session to queue verification, renewal or a scoped page visit.
     """
@@ -348,31 +350,28 @@ async def list_test_accounts(project: str, search: str = "", limit: int = 100,
     if origin:
         want = origin.strip().lower().rstrip("/")
         rows = [row for row in rows if (row.get("origin") or "").lower().rstrip("/") == want]
-    return _bare(rows, None, max(1, min(int(limit), 200)))
+    return _bare(rows, None, max(1, min(int(limit), 200)), max(0, offset))
 
 
 @tool(agent_equivalent="list_test_recordings")
-async def list_test_recordings(project: str, origin: str = "", limit: int = 50) -> Any:
+async def list_test_recordings(project: str, origin: str = "", limit: int = 50,
+                               offset: int = 0) -> Any:
     """List recordings on this engagement: origin, signup/signin, trace size, validation.
 
     Metadata only -- no trace, value or cookie. Read ONE with
     get_test_recording (project `user`; it holds application traffic).
+    When `has_more`, call again with `offset=next_offset`.
     """
     got = await _req("GET", "/api/credentials/accounts/recordings",
-                     params={"project": project,
-                             "q": origin or None,
-                             "limit": max(1, min(int(limit), 200))})
+                     params={"project": project, "q": origin or None,
+                             "limit": max(1, min(int(limit), 200)),
+                             "offset": max(0, offset)})
     if _failed(got):
         return got
-    rows = (got or {}).get("items") if isinstance(got, dict) else None
-    pages = _bare(rows, None, max(1, min(int(limit), 200)))
-    # `_bare` counts what the API returned, not everything; the API already
-    # capped at `limit`, so a full page may be truncation. Said plainly.
-    if isinstance(pages, dict) and pages.get("truncated"):
-        pages["truncated"] = False
-        pages["note"] = ("the API returned its limit; there may be older "
-                         "recordings not shown. Narrow with `origin`.")
-    return pages
+    rows, after = got["items"], got["next_offset"]
+    return {"total": None if after else max(0, offset) + len(rows),
+            "returned": len(rows), "truncated": after is not None,
+            "has_more": after is not None, "next_offset": after, "items": rows}
 
 
 @tool()
@@ -953,18 +952,19 @@ async def reports_guide() -> Any:
 
 # ================================================================== activity
 @tool(agent_equivalent="list_actions")
-async def list_actions(project: str | None = None, limit: int = 100) -> Any:
-    """What has been DONE on an engagement, newest first.
+async def list_actions(project: str | None = None, limit: int = 100, offset: int = 0) -> Any:
+    """Probes asked for against services, such as a banner grab, newest first:
+    which host and port, and how each went.
 
-    The audit trail as the UI shows it: who ran what, against which
-    host, and when. Distinct from the findings -- this is the record
-    of the work, not of its results, and it is how you answer "has
-    anybody looked at this yet".
+    For what people did, read the log book (list_logbook) or project_timeline.
+    When `has_more`, call again with `offset=next_offset`.
     """
     return _rows(await _req("GET", "/api/actions",
-                            params={"project": project, "limit": limit}),
-                 ("at", "actor", "action", "project_code", "host", "detail"),
-                 limit)
+                            params={"project": project, "limit": limit,
+                                    "offset": max(0, offset)}),
+                 ("id", "kind", "status", "project_code", "host", "port",
+                  "result", "error", "created_at", "finished_at"),
+                 limit, max(0, offset))
 
 
 #: One reason for all four SOCKS tools, because it is one decision.
@@ -1154,25 +1154,32 @@ def _failed(x: Any) -> bool:
     return isinstance(x, dict) and "error" in x
 
 
-def _rows(page: Any, fields: tuple[str, ...], limit: int) -> Any:
+def _rows(page: Any, fields: tuple[str, ...], limit: int, offset: int = 0) -> Any:
     """Trim a paginated response to the fields that matter.
 
     A raw dump of 1,600 targets with every column is tens of thousands of
     tokens and mostly nulls; the model asked for an inventory, not a database
-    export. `total` is always reported so truncation is never silent.
+    export. `total` is always reported so truncation is never silent, and
+    `next_offset` is what to pass as `offset` for the rows after these.
     """
     if _failed(page):
         return page
     items = page.get("items", [])
+    keep = items[:max(0, limit)]
+    total = page.get("total", len(items))
+    end = offset + len(keep)
+    more = len(items) > len(keep) or end < total
     return {
-        "total": page.get("total", len(items)),
-        "returned": min(len(items), limit),
-        "truncated": len(items) > limit,
-        "items": [{k: r.get(k) for k in fields} for r in items[:limit]],
+        "total": total,
+        "returned": len(keep),
+        "truncated": more,
+        "has_more": more,
+        "next_offset": end if more and keep else None,
+        "items": [{k: r.get(k) for k in fields} for r in keep],
     }
 
 
-def _bare(rows: Any, fields: tuple[str, ...] | None, limit: int) -> Any:
+def _bare(rows: Any, fields: tuple[str, ...] | None, limit: int, offset: int = 0) -> Any:
     """Same, for the routes that answer with a plain JSON array.
 
     Several routers return `list[X]` rather than `Page[X]` — the agents
@@ -1185,26 +1192,47 @@ def _bare(rows: Any, fields: tuple[str, ...] | None, limit: int) -> Any:
         return rows
     if not isinstance(rows, list):
         return rows
-    keep = rows[:limit]
+    keep = rows[offset:offset + limit]
+    more = offset + len(keep) < len(rows)
     return {
         "total": len(rows),
         "returned": len(keep),
-        "truncated": len(rows) > limit,
+        "truncated": more,
+        "has_more": more,
+        "next_offset": offset + len(keep) if more and keep else None,
         "items": [({k: r.get(k) for k in fields} if fields and isinstance(r, dict)
                    else r) for r in keep],
     }
+
+
+def _page(rows: Any, limit: int, offset: int) -> Any:
+    """A page of a route with no count: `rows` is one more than `limit`, if
+    there is one more. `total` is known on the last page only."""
+    if not isinstance(rows, list):
+        return rows
+    more = len(rows) > limit
+    keep = rows[:limit]
+    end = offset + len(keep)
+    return {"total": None if more else end, "returned": len(keep),
+            "truncated": more, "has_more": more,
+            "next_offset": end if more else None, "items": keep}
 
 
 # ----------------------------------------------------------- agentic testing
 # No tool here approves or denies anything, and none switches auto-approval on:
 # an MCP client is a model, and a model must not approve what a model does.
 @tool(agent_equivalent="list_agentic_sessions")
-async def list_agentic_sessions(project: str | None = None, limit: int = 200) -> Any:
+async def list_agentic_sessions(project: str | None = None, limit: int = 200,
+                                offset: int = 0) -> Any:
     """Agentic testing sessions: Oddjob's own agent testing one host through a
     Ghost. Status `proposed` is waiting for a person to approve its start;
-    `waiting` and `paused` say why in `reason`."""
-    return await _req("GET", "/api/agentic-sessions",
-                      params={"project": project, "limit": limit})
+    `waiting` and `paused` say why in `reason`.
+
+    When `has_more`, call again with `offset=next_offset`."""
+    limit = max(1, min(int(limit), 999))
+    return _page(await _req("GET", "/api/agentic-sessions",
+                            params={"project": project, "limit": limit + 1,
+                                    "offset": max(0, offset)}), limit, max(0, offset))
 
 
 @tool(agent_equivalent="get_agentic_session")
@@ -1216,12 +1244,17 @@ async def get_agentic_session(project: str, session_id: int) -> Any:
 
 
 @tool(agent_equivalent="list_waiting_approvals")
-async def list_waiting_approvals(project: str | None = None, limit: int = 200) -> Any:
+async def list_waiting_approvals(project: str | None = None, limit: int = 200,
+                                 offset: int = 0) -> Any:
     """What is waiting for a person to approve or deny, oldest first. Read
     only: a person decides in the UI (AI, Waiting Approvals) or with their own
-    REST call. Do not try to get round an approval you are waiting on."""
-    return await _req("GET", "/api/agentic-sessions/waiting",
-                      params={"project": project, "limit": limit})
+    REST call. Do not try to get round an approval you are waiting on.
+
+    When `has_more`, call again with `offset=next_offset`."""
+    limit = max(1, min(int(limit), 1999))
+    return _page(await _req("GET", "/api/agentic-sessions/waiting",
+                            params={"project": project, "limit": limit + 1,
+                                    "offset": max(0, offset)}), limit, max(0, offset))
 
 
 @tool(writes=True)
@@ -4402,20 +4435,23 @@ async def usage_series(bucket: str = "day", project: str | None = None) -> Any:
 
 
 @tool(agent_equivalent="list_missions")
-async def list_missions(project: str, limit: int = 20) -> Any:
+async def list_missions(project: str, limit: int = 20, offset: int = 0) -> Any:
     """AI Tasks (missions): goals the in-product agent works at unattended,
     newest first, with status and budget spent. `warnings` names project
     automation and shared targets that act on a mission's results without
     a person asking. Starting one is a person's decision, made in the UI:
-    no tool here does it.
+    no tool here does it. When `has_more`, call again with `offset=next_offset`.
     """
+    limit = max(1, min(int(limit), 200))
     rows = await _req("GET", "/api/agent/missions",
-                      params={"project": project, "limit": limit})
+                      params={"project": project, "limit": limit + 1,
+                              "offset": max(0, offset)})
     if _failed(rows):
         return rows
     warnings = await _req("GET", "/api/agent/missions/warnings",
                           params={"project": project})
-    return {"missions": rows, "warnings": warnings}
+    page = _page(rows, limit, max(0, offset))
+    return {"missions": page.pop("items"), "warnings": warnings, **page}
 
 
 @tool(agent_equivalent="get_mission")

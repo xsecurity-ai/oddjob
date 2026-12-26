@@ -29,7 +29,7 @@ def build_logbook_tools(session, project, user, allow_writes, role, find_target,
     from .tools import MAX_ROWS, Tool, _obj, _rows
 
     async def list_logbook(host: str = "", outcome: str = "", technique: str = "",
-                           q: str = "", limit: int = 50) -> dict:
+                           q: str = "", limit: int = 50, offset: int = 0) -> dict:
         n = max(1, min(int(limit or 50), MAX_ROWS))
         stmt = select(LogbookEntry, Target.host).join(
             Target, Target.id == LogbookEntry.target_id)
@@ -46,9 +46,9 @@ def build_logbook_tools(session, project, user, allow_writes, role, find_target,
             select(func.count()).select_from(stmt.subquery()))).scalar_one())
         rows = (await session.execute(
             stmt.order_by(LogbookEntry.created_at.desc(), LogbookEntry.id.desc())
-            .limit(n))).all()
+            .limit(n).offset(max(0, int(offset))))).all()
         return _rows([{"id": e.id, "host": h, **logbook.line(e)} for e, h in rows],
-                     MAX_ROWS, total)
+                     MAX_ROWS, total, offset)
 
     async def logbook_check(host: str, technique: str = "", q: str = "") -> dict:
         t = await find_target(host)
