@@ -49,7 +49,7 @@ import os
 import re
 import resource
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 log = logging.getLogger("oddjob.assetscan")
 
@@ -206,6 +206,31 @@ _RULES_BY_EXT = {
     ".css": ("generic",),
     ".html": ("html", "javascript"),
     ".py": ("python",),
+    # Server-side languages. Nothing a browser loads, so these only ever
+    # match in a pulled repository (app/repos/).
+    ".java": ("java",),
+    ".kt": ("kotlin", "java"),
+    ".scala": ("scala",),
+    ".go": ("go",),
+    ".rb": ("ruby",),
+    ".php": ("php",),
+    ".cs": ("csharp",),
+    ".rs": ("rust",),
+    ".ex": ("elixir",),
+    ".exs": ("elixir",),
+    ".c": ("c",),
+    ".h": ("c",),
+    ".cc": ("c",),
+    ".cpp": ("c",),
+    ".hpp": ("c",),
+    ".swift": ("swift",),
+    ".sol": ("solidity",),
+    ".sh": ("bash",),
+    ".bash": ("bash",),
+    ".tf": ("terraform",),
+    ".yml": ("yaml", "generic"),
+    ".yaml": ("yaml", "generic"),
+    ".dockerfile": ("dockerfile",),
 }
 
 #: When the extension says nothing. `generic` is the language-less
@@ -267,6 +292,9 @@ class Finding:
     verified: bool = False
     #: Byte offsets of the match in the scanned file, where the scanner says.
     span: tuple[int, int] | None = None
+    #: The code it matched, normalized (app/fileidentity.py). Compared and
+    #: hashed, never stored or shown: it can hold a credential.
+    matched: tuple[str, ...] = field(default=(), repr=False)
 
 
 #: detect-secrets findings that are entropy rather than a named

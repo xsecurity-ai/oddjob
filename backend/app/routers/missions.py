@@ -100,6 +100,9 @@ AUTOMATION = (
     ("auto_vhost", "virtual-host discovery"), ("auto_httpx", "HTTP probing"),
     ("auto_version_confirm", "version confirmation"), ("auto_poc", "automatic proofs"),
     ("validate_secrets", "secret checking"),
+    ("auto_params", "hidden parameter discovery"), ("auto_graphql", "GraphQL checks"),
+    ("auto_shares", "file share listing"), ("auto_xss", "cross-site scripting checks"),
+    ("auto_jwt", "JSON Web Token checks"),
 )
 
 #: How many tasks and findings one mission's page carries.

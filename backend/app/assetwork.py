@@ -42,7 +42,7 @@ import logging
 import os
 import re
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Protocol
 from urllib.parse import urlparse
@@ -804,7 +804,7 @@ async def scan_project(session: AsyncSession, project_id: int, *,
         tid = place.target_id
         if ok:
             swept.add(tid)
-        for fi in findings:
+        for fi in fileidentity.per_file(findings):
             # A library's own code, wherever it is served from. Its
             # sinks and test fixtures are the library's; whether the
             # VERSION is vulnerable is the CVE matcher's question.
@@ -850,7 +850,11 @@ async def scan_project(session: AsyncSession, project_id: int, *,
     return out
 
 
-async def scan_batch(items: list[tuple[int, str, str]]
+ALL_TOOLS = frozenset({"opengrep", "trufflehog", "detect-secrets"})
+
+
+async def scan_batch(items: list[tuple[int, str, str]],
+                     tools: frozenset[str] = ALL_TOOLS,
                      ) -> tuple[dict[int, list[assetscan.Finding]], bool]:
     """Scan many files in ONE invocation of each scanner.
 
@@ -914,7 +918,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
                 if r not in rules:
                     rules.append(r)
 
-        if have.get("opengrep") and rules:
+        if "opengrep" in tools and have.get("opengrep") and rules:
             argv = [assetscan.OPENGREP, "scan", "--json",
                     f"--max-memory={assetscan.MAX_MEMORY_MB}",
                     f"--jobs={assetscan.JOBS}"]
@@ -927,11 +931,15 @@ async def scan_batch(items: list[tuple[int, str, str]]
                 log.warning("assetwork: opengrep rc=%s (%s): %s",
                             rc, "TIMED OUT" if rc == -1 else "failed",
                             se[-200:])
+            raw: dict[int, bytes] = {}
             for f in assetscan.parse_opengrep(so, ""):
                 fid = owner(f.path)
                 if fid is not None and not assetscan.public_token_match(
                         f, bodies[fid]):
-                    out[fid].append(_reseat(f, real[fid]))
+                    if fid not in raw:
+                        raw[fid] = bodies[fid].encode("utf-8", "replace")
+                    out[fid].append(replace(_reseat(f, real[fid]),
+                                            matched=fileidentity.matched(raw[fid], f.span)))
 
         # trufflehog over the whole directory, one invocation like
         # opengrep. `filesystem` walks it; `--no-update` keeps a
@@ -944,7 +952,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
         # and can confirm a live one with the provider. Running both
         # and deduplicating on fingerprint costs one subprocess and
         # catches what either alone would miss.
-        if have.get("trufflehog"):
+        if "trufflehog" in tools and have.get("trufflehog"):
             rc, so, se = await assetscan._run(
                 [assetscan.TRUFFLEHOG, "filesystem", d,
                  "--json", "--no-update"], b"",
@@ -995,7 +1003,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
         # A file the worker could not scan (timeout, crash, a raise)
         # comes back None and fails the batch's `ok`: the batch stays
         # queued, exactly as for an opengrep timeout. Never clean.
-        if have.get("detect-secrets"):
+        if "detect-secrets" in tools and have.get("detect-secrets"):
             on_disk = {fid: name for name, fid in by_name.items()}
             for fid, fpath, _ in items:
                 got = await dsworker.worker.scan(
@@ -1161,7 +1169,16 @@ async def _file_vuln(session: AsyncSession, target_id: int,
                      f: assetscan.Finding, asset_url: str,
                      asset_id: int | None = None, *, key: str | None = None,
                      sha256: str | None = None) -> bool:
-    """Record one finding. -> True if it is new.
+    """`file_finding`, for a caller that only counts. -> True if new."""
+    return (await file_finding(session, target_id, f, asset_url, asset_id,
+                               key=key, sha256=sha256))[1]
+
+
+async def file_finding(session: AsyncSession, target_id: int,
+                       f: assetscan.Finding, asset_url: str,
+                       asset_id: int | None = None, *, key: str | None = None,
+                       sha256: str | None = None) -> tuple[Vuln, bool]:
+    """Record one finding. -> (the row, whether it is new).
 
     Keyed on the scanner fingerprint via `external_id`, which is the
     project's existing upsert key for vulns. Re-running a sweep over
@@ -1169,10 +1186,13 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     copy of every finding.
     """
     eid = f"{f.scanner}:{f.fingerprint}"[:128]
-    # A rule on a line says nothing without the file, `key`. A credential is
-    # the same one wherever it is (app/fileidentity.py).
+    # A rule on a line is one finding or several, by the code it matched. A
+    # credential is the same one wherever it is, and a repository's findings
+    # have ids of their own: no `key` (app/fileidentity.py).
+    spot = None
     if key and (f.scanner == "opengrep" or (f.scanner == "trufflehog" and not f.secret)):
-        eid = await fileidentity.settle(session, target_id, eid, key, sha256)
+        spot = await fileidentity.settle(session, target_id, eid, key, f, sha256)
+        eid = spot.external_id
 
     async def _keep_secret(vuln_id: int) -> None:
         """Store the credential beside the finding, never inside it.
@@ -1233,7 +1253,7 @@ async def _file_vuln(session: AsyncSession, target_id: int,
                 WebAsset.url.contains(f"/{base}", autoescape=True)).limit(1))
         repair = had.title if held is not None else None
 
-    def _amend(v: Vuln) -> None:
+    def _move(v: Vuln) -> None:
         # One finding can be seen in many files (a secret is keyed on its
         # value), so the title, URL, file and line all move together to the
         # latest sighting. Only the exact title generated for the previous
@@ -1248,7 +1268,13 @@ async def _file_vuln(session: AsyncSession, target_id: int,
                 or (previous and v.title == f"{prefix}{previous}"[:1000])):
             v.title = f.title
         v.description = body[:8000]
+        v.asset_id = asset_id
         v.file_path, v.line_number = where["file_path"], where["line_number"]
+
+    def _amend(v: Vuln) -> None:
+        # Another file of a finding that lists its files leaves it where it is.
+        if spot is None or spot.main:
+            _move(v)
         # An operator's severity stands (#526).
         scanner_says(v, _severity_floor(f.severity))
         v.last_seen_at = now
@@ -1257,7 +1283,6 @@ async def _file_vuln(session: AsyncSession, target_id: int,
         if not v.scanner:
             v.scanner = f.scanner[:64]
         v.found_by_manifest = manifest.build(f.scanner)[0]
-        v.asset_id = asset_id
 
     def _build() -> Vuln:
         return Vuln(
@@ -1276,10 +1301,12 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     # existing row instead of racing past the check and duplicating it;
     # the returned vuln is flushed, so its id is ready for the secret.
     v, created = await upsert_vuln(session, target_id, eid, _build, _amend)
+    if spot:
+        await fileidentity.note(session, v, spot, asset_url, f, asset_id)
     await _keep_secret(v.id)
     if f.secret and f.verified:
         await _record_tool_verified(session, v, f)
-    return created
+    return v, created
 
 
 async def _record_tool_verified(session: AsyncSession, v: Vuln,
@@ -1633,7 +1660,7 @@ async def scan_pages(session: AsyncSession, project_id: int, *,
         out.scanned += 1
         if ok:
             w.scanned_at = assetfetch.now()
-        for fi in (found.get(w.id) or []):
+        for fi in fileidentity.per_file(found.get(w.id) or []):
             # Entropy is not a finding on a page.
             #
             # `assetscan` already says why for a bundle -- "a

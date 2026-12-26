@@ -61,14 +61,14 @@ flowchart LR
 | Access | `gatekeeper.py` (is there a session), `security.py` (roles), `targetshare.py` (shared targets) |
 | May this happen | `scopegate.py`, `scope.py`, `countrygate.py`, `roe.py`, `agent/gate.py` |
 | Reading tool output | `importers/`, `importwork.py` |
-| Ghost queue and follow-up work | `routers/agents.py`, `taskqueue.py`, `tasking.py`, `automation.py` |
+| Ghost queue and follow-up work | `routers/agents.py`, `taskqueue.py`, `tasking.py`, `ipv6.py`, `automation.py` |
 | Ghost trust | `agentcrypto.py` (identity), `agentseal.py` (encryption) |
 | Cloud Ghosts | `clouds.py`, `fleets/`, `cloudaws.py`, `autoscale.py` |
 | Ghost proxy | `proxyserver.py`, `proxyhub.py`, `socks.py`, `proxypolicy.py` |
 | Software and CVEs | `software*.py`, `assetversions.py`, `fingerprints/`, `versionmatch.py`, `vulnfeed.py` |
 | Which target a name or address means | `targetlookup.py`, `hosts.py`, `addresses.py` |
 | Seen, but not being tested | `collateral.py` |
-| Which file a finding is in | `fileidentity.py` |
+| Which files a code finding is in | `fileidentity.py` |
 | Knowledge | `intel/`, `logbook.py`, `dossier.py`, `lineage.py` |
 | The AI | `agent/`: `tools.py`, `providers.py`, `missions.py`, `sessions.py` |
 | Slack | `slack.py`, `slackchat.py`, `slackcmd.py` |

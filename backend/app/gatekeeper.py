@@ -112,7 +112,8 @@ PUBLIC_PREFIX = (
 # it was assigned (`routers/accounts.py`), and both seal their reply. Named
 # here rather than opened as a prefix, for the reason above.
 PUBLIC_AGENT_ROUTE = re.compile(
-    r"^/api/ghosts/tasks/\d+/(start|result|secret|plan|browser-session)$"
+    r"^/api/ghosts/tasks/\d+/(start|result|secret|plan|browser-session"
+    r"|repository|repository/part)$"
     r"|^/api/ghosts/tasks/\d+/session/\d+$")
 
 

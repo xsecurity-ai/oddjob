@@ -322,7 +322,7 @@ def build_report_tools(session, project, user, allow_writes, role):
              summary="Shows the engagement's reports and whether each was shared."),
         Tool("report_read", "One report in full: the markdown of its current "
              "revision, the report type it is pinned to, its attachments and the lint findings "
-             "with line numbers.",
+             "with line numbers. For the text of several, use get_records with kind reports.",
              _obj({"report_id": {"type": "integer"}}, ["report_id"]), report_read,
              title="Read report",
              summary="Opens one report with its attachments and check results."),

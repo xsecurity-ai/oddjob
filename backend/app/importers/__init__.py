@@ -11,10 +11,12 @@ gets pointed at the wrong file.
 from __future__ import annotations
 
 from . import (
+    bbot,
     burp,
     burphistory,
     c2,
     crawl,
+    ghostcheck,
     gobuster,
     httpx_json,
     masscan,
@@ -67,12 +69,16 @@ __all__ = [
 #: name -> (label, parse(text) -> ParsedScan)
 REGISTRY = {
     "nmap":        ("nmap XML (-oX)", nmap.parse),
+    #: Asked early: `scope_distance` is in every BBOT event and in nothing else.
+    "bbot":        ("BBOT JSON events (-om json)", bbot.parse),
     "masscan":     ("masscan XML/JSON/list", masscan.parse),
     "nessus":      ("Nessus .nessus (v2)", nessus.parse),
     "metasploit":  ("Metasploit db_export -f xml", metasploit.parse),
     "burphistory": ("Burp proxy HTTP history (Save items)", burphistory.parse),
     "burp":        ("Burp Suite issue XML", burp.parse),
     "nuclei":      ("Nuclei JSONL (-jsonl)", nuclei.parse),
+    #: Named by a key of its own, so it cannot be mistaken for the others.
+    "ghostcheck":  ("Ghost checks (params, XSS, JWT, GraphQL, SMB) JSON", ghostcheck.parse),
     #: Before crawl/vhost/gobuster: testssl objects carry `tls-` finding
     #: ids and `reachable`+`protocols` keys none of those write, so its
     #: sniffer is unambiguous and goes first among the JSON-object formats.
@@ -121,12 +127,14 @@ def detect(text: str) -> str | None:
 
 _DETECTORS = {
     "nmap": nmap.looks_like,
+    "bbot": bbot.looks_like,
     "masscan": masscan.looks_like,
     "nessus": nessus.looks_like,
     "metasploit": metasploit.looks_like,
     "burphistory": burphistory.looks_like,
     "burp": burp.looks_like,
     "nuclei": nuclei.looks_like,
+    "ghostcheck": ghostcheck.looks_like,
     "testssl": testssl.looks_like,
     "httpx": httpx_json.looks_like,
     "crawl": crawl.looks_like,

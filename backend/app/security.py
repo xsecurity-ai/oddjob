@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import secrets
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
@@ -30,7 +31,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import holding
+from . import holding, toolstats
 from .db import get_session
 from .models import (
     ROLE_ORDER,
@@ -189,6 +190,8 @@ async def get_current_user(request: Request,
                 # than only the person who minted the key.
                 request.state.api_key_name = k.name
                 request.state.api_key_bypass = k.bypass_approvals
+                if why := toolstats.from_mcp(request.headers):
+                    raise HTTPException(403, why)
                 return u
             break
         raise HTTPException(401, "invalid or revoked api key")
@@ -280,6 +283,26 @@ async def effective_role(session: AsyncSession, user: User, project_id: int) -> 
     if not roles:
         return None
     return max(roles, key=lambda r: ROLE_ORDER.get(r, -1))
+
+
+async def roles_on(session: AsyncSession, user: User,
+                   project_ids: Iterable[int]) -> dict[int, str]:
+    """`effective_role` for many projects at once. No access: not in it."""
+    ids = list(project_ids)
+    if not ids:
+        return {}
+    if await is_site_admin_member(session, user.id):
+        return dict.fromkeys(ids, "admin")
+    conds = [ProjectACL.user_id == user.id]
+    if gids := [g.id for g in user.groups]:
+        conds.append(ProjectACL.group_id.in_(gids))
+    out: dict[int, str] = {}
+    for pid, role in await session.execute(
+            select(ProjectACL.project_id, ProjectACL.role).where(
+                ProjectACL.project_id.in_(ids), or_(*conds))):
+        if pid not in out or ROLE_ORDER.get(role, -1) > ROLE_ORDER.get(out[pid], -1):
+            out[pid] = role
+    return out
 
 
 async def visible_project_ids(session: AsyncSession, user: User) -> list[int] | None:

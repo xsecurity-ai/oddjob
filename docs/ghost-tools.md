@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · **Scanners and tools** · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -17,7 +17,7 @@ You set them in the task dialog, in `task_ghost`'s `args` or over the API.
 
 | Runs as a program | Built into the Ghost |
 |---|---|
-| nmap, masscan, nuclei, Chromium | amass, httpx, katana, gobuster, dnsx, virtual-host discovery, TLS checks, DNS and reverse lookups |
+| nmap, masscan, nuclei, Chromium | amass, httpx, katana, gobuster, dnsx, virtual-host discovery, TLS checks, DNS and reverse lookups, [Oddjob's own checks](#oddjobs-own-checks) |
 
 A Ghost installs missing programs at startup, from a fixed list that the server
 checks too. It tells Oddjob what it could not get, and is not offered work that
@@ -44,6 +44,21 @@ refused.
   that off with `nmap_aggressive`.
 - A `udp` task without `ports` scans the 100 most common UDP ports.
 
+## IPv6 targets
+
+Write an address as `2001:db8::1`, `[2001:db8::1]:8443` or
+`https://[2001:db8::1]/`. A Ghost [without working IPv6](ghosts.md#ipv6) leaves
+such targets out and lists them as `NOT TESTED`; if nothing is left, the task
+fails.
+
+| Tool | |
+|---|---|
+| nmap | IPv6 targets run as a second scan, with `-6` |
+| masscan | It sends IPv4 only. IPv6 targets get a connect scan at the same rate: no UDP, and no large ranges |
+| vhost | An IPv6 address needs `domain` |
+| Script proofs | The network limits cover both families. `POC_HOST` has no brackets, so build an address from `POC_URL` |
+| Callbacks | `{{callback_host}}` is the Ghost's IPv6 address when every target is one |
+
 ## httpx
 
 It records everything one exchange can show: status, title, server, technologies,
@@ -57,10 +72,25 @@ hashes, certificate, CDN and redirects, with the request and response.
 | `pipeline`, `vhost` | `false` | More traffic |
 | `max_body`, `body_budget` | 1 MB, 32 MB | Per response, and per task |
 | `threads`, `rate`, `timeout_s` | `50`, `150` a second, `10` | |
-| `extra` | | More httpx flags. An unsupported one fails the task. |
+| `extra` | | More httpx flags, from the list below. Another one is refused when you queue the task. |
 
 Options that contact third parties, or every name in a certificate, are never on
 by default.
+
+Flags `extra` takes:
+
+- **Which answers to keep:** `-mc`, `-fc` (status), `-ml`, `-fl` (length), `-ms`,
+  `-fs` (text), `-mr`, `-fe` (regex). The task says how many answers they removed.
+- **What to ask:** `-ports`, `-path`, `-x`, `-sni`, `-vhost`, `-pipeline`, `-pa`,
+  `-tls-probe`, `-csp-probe`, `-asn`, `-nf`, `-nfs`, `-ldp`.
+- **How:** `-threads`, `-rl`, `-timeout`, `-retries`, `-maxr`, `-maxhr`, `-fr`.
+- **What to take out:** `-er`, `-ep`, `-hash`.
+
+Flags for output that is always on, such as `-title`, are accepted and change
+nothing. Headers go in `headers`, not `-H`.
+
+A task names every target it got no answer from, and why. One that ends with no
+result and nothing filtered out is `failed`, not `done`.
 
 ## gobuster and virtual hosts
 
@@ -123,6 +153,59 @@ does not install a browser, so a host without one is not offered these tasks.
 - A browser runs the page's JavaScript, so this counts as **state-changing** and
   a read-only project refuses it. The same goes for `nmap`, `nuclei` and `katana`.
 - Allow 512 MB for each task.
+
+## Oddjob's own checks
+
+| Kind | What it checks | What it sends |
+|---|---|---|
+| `params` | Parameters a page accepts that nothing links to | Up to 150 GET requests a page |
+| `xss` | Whether a parameter's value runs as script | GET requests with a harmless marker, then the page in a browser |
+| `jwt` | What a captured JSON Web Token says of itself: algorithm, expiry, missing claims | Nothing |
+| `jwt_active` | Whether the page the token was used on checks its signature | Read-only requests with unsigned copies of it |
+| `graphql` | Schema, field suggestions, batching, alias and depth limits | A few small queries, never a mutation |
+| `smb_shares` | File shares a sign-in without a user name can list | One SMB 2 or 3 session a host. SMB 1 is not supported. |
+
+Each target ends as found, not found or could not test, with the reason. The
+timeline keeps the three apart. A finding is filed only when the check saw it
+happen.
+
+| Argument | For | |
+|---|---|---|
+| `targets` | all | Full URLs. `smb_shares` takes a host or `host:port`. |
+| `rps` | all but `jwt` | Requests a second, at most `10`. Default: the project's noise profile. |
+| `max_requests` | all but `jwt` | For each target |
+| `web_id` | `jwt`, `jwt_active` | The captured request that holds the token. Its URL is the one target. |
+
+- **Tokens are not stored on a task.** A token in the arguments is refused.
+  Oddjob reads it from the captured request when a Ghost takes the task.
+- **Certificates are checked first.** If a host's certificate is not valid, the
+  other checks go on without the project's stored sign-in and headers, and the
+  result says so. `jwt_active` stops there: it never sends a token to a host that
+  cannot prove its name.
+- **`xss` needs a direct connection.** On a Ghost that goes out through
+  `HTTP_PROXY` or `HTTPS_PROXY`, its browser would show another source address,
+  so the Ghost is not offered the kind. The other web checks use that proxy.
+- `xss` lets its browser reach the page's own origin only, by GET and HEAD.
+- None of them guesses a password or a key, opens a file or writes.
+
+### Run them as things are found
+
+Five standing orders queue these checks. All are off by default. The kitchen sink
+does not turn them on.
+
+| Order | Field | Runs when |
+|---|---|---|
+| **Find hidden parameters** | `auto_params` | a crawl finds a page |
+| **Check GraphQL endpoints** | `auto_graphql` | a GraphQL address is seen |
+| **List Windows file shares** | `auto_shares` | port 445 is open |
+| **Confirm script injection** | `auto_xss` | a page has parameters |
+| **Check web tokens** | `auto_jwt`: `off`, `passive`, `active` | a captured request or answer holds a token. `passive` runs `jwt`; `active` adds `jwt_active`. |
+
+- The same page, endpoint, kind of token or host is checked once. A page that
+  gains a parameter is checked for script injection again.
+- At most 50 tasks of a kind wait, and 500 start in a day, for each project.
+- All but `jwt` need an impact ceiling of **state-changing** or higher.
+- A target that could not be tested is not tried again by itself.
 
 ## The live browser
 

@@ -155,6 +155,17 @@ def _can_validate(session: Session, target_id: int) -> bool:
     return cache[pid]
 
 
+def _source_only(session: Session, target_id: int, scanner: str | None) -> bool:
+    """A flaw read from a repository (app/repos/). A script has nothing to run
+    against but the site hosting the code, which is not a target. A leaked
+    secret is different: its issuer is asked, and no script is written."""
+    from .agent.validator import SECRET_SCANNERS
+    from .models import Target
+    target = session.get(Target, target_id)
+    return (target is not None and target.kind == "repo"
+            and (scanner or "") not in SECRET_SCANNERS)
+
+
 def _before_flush(session: Session, _ctx, _instances) -> None:
     from .models import Vuln, utcnow
     fresh = [o for o in session.new
@@ -179,7 +190,12 @@ def _before_flush(session: Session, _ctx, _instances) -> None:
             tid = v.target_id or (v.target.id if v.target is not None else None)
             if tid is None:
                 continue
-            if _can_validate(session, tid):
+            if _source_only(session, tid, v.scanner):
+                v.validation_state = NOT_VALIDATED
+                v.validation_reason = (
+                    "published without validation: it was read from source "
+                    "code, and there is no host to run a proof against")
+            elif _can_validate(session, tid):
                 v.validation_state = CANDIDATE
                 v.validation_queued_at = utcnow()
             else:

@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · **Cloud Ghosts** |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -101,6 +101,30 @@ mark, so changing that secret orphans what it made on those three providers.
 internet** on every cloud Ghost, for callbacks and a decoy page. Oddjob adds no
 rule for SSH. If you supply your own network or security group, keep it at least
 that narrow.
+
+## IPv6
+
+Off by default. Turn on **Give new ghosts IPv6 as well** on the cloud account
+and add the [extra permissions](cloud-permissions.md). It applies to Ghosts
+launched from then on.
+
+| | What a launch adds |
+|---|---|
+| AWS | A VPC `oddjob-ghost-ipv6` in the region, and one IPv6 address on the instance |
+| Google Cloud | A network `oddjob-<id>-v6` with a subnet in the region, and an external IPv6 address |
+| Azure | A virtual network `oj-<id>-<region>-v6`, and a second public IP, which counts against the quota |
+| DigitalOcean | IPv6 on the Droplet |
+
+- **Your networks are not changed.** A subnet named on the account is used if it
+  has IPv6 already. If not, the Ghost launches with IPv4 only.
+- **A launch does not fail for want of IPv6.** The Ghost starts with IPv4 only and
+  its card says why.
+- **Inbound IPv6 opens the same ports as IPv4**, and no others.
+- **An IP cycle changes only the IPv4 address.** Relaunch the Ghost for a new IPv6
+  one.
+- Azure gives a public IPv6 address of its own. It is deleted with the Ghost.
+
+These calls are tested against stand-ins, not against real accounts.
 
 ## Provider notes
 

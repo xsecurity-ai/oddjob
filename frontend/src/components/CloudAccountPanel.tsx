@@ -11,6 +11,7 @@ import {
   type CloudTestIn,
 } from '../lib/api'
 import awsPolicy from '../lib/awsPolicy.json'
+import awsPolicyIpv6 from '../lib/awsPolicyIpv6.json'
 import { PROVIDERS, PROVIDER_FORMS, providerName } from '../lib/cloudProviders'
 import { countFits, countHelper, regionChoice } from '../lib/cloudRegions'
 import { neon, glow } from '../theme'
@@ -51,6 +52,7 @@ export interface CloudDraft {
   server_url: string
   ghost_insecure: boolean
   ghost_auto_update: boolean
+  ghost_ipv6: boolean
   ghost_memory_limit_mib: string
   max_instances: string
   rotate_minutes: string
@@ -68,7 +70,7 @@ export const blankCloudDraft = (provider: CloudProvider = 'aws'): CloudDraft => 
   access_key_id: '', secret_key: '', region: PROVIDER_FORMS[provider].region,
   instance_type: PROVIDER_FORMS[provider].instanceType, ami_id: '', subnet_id: '',
   security_group_id: '', key_name: '', ghost_image: 'cr0n1cx/ghost:develop',
-  server_url: '', ghost_insecure: false, ghost_auto_update: true,
+  server_url: '', ghost_insecure: false, ghost_auto_update: true, ghost_ipv6: false,
   ghost_memory_limit_mib: '',
   max_instances: '10', rotate_minutes: '10',
   autoscale_enabled: false, autoscale_hours: '0.25', autoscale_regions: [],
@@ -87,6 +89,7 @@ export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
   ghost_image: a.ghost_image, server_url: a.server_url ?? '',
   ghost_insecure: a.ghost_insecure,
   ghost_auto_update: a.ghost_auto_update,
+  ghost_ipv6: a.ghost_ipv6,
   ghost_memory_limit_mib: a.ghost_memory_limit_mib == null ? '' : String(a.ghost_memory_limit_mib),
   max_instances: String(a.max_instances),
   rotate_minutes: String(a.rotate_minutes),
@@ -154,6 +157,7 @@ export function draftToBody(d: CloudDraft): CloudAccountIn {
     server_url: opt(d.server_url),
     ghost_insecure: d.ghost_insecure,
     ghost_auto_update: d.ghost_auto_update,
+    ghost_ipv6: d.ghost_ipv6,
     ghost_memory_limit_mib: opt(d.ghost_memory_limit_mib) === null ? null : Number(d.ghost_memory_limit_mib),
     max_instances: Number(d.max_instances),
     rotate_minutes: Number(d.rotate_minutes),
@@ -266,6 +270,20 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
           image it launched with.
         </Typography>
       </Box>
+      <Box>
+        <FormControlLabel
+          control={<Checkbox size="small" checked={value.ghost_ipv6}
+            disabled={disabled}
+            onChange={(e) => onChange({ ...value, ghost_ipv6: e.target.checked })} />}
+          label={<Typography sx={{ fontSize: 13 }}>
+            Give new ghosts IPv6 as well</Typography>} />
+        <Typography sx={{ fontSize: 11, color: neon.muted, ml: 4, mt: -0.5 }}>
+          Targets with only an IPv6 address need this. It may add a network to
+          the account and needs the extra permissions in the documentation; the
+          networks you have are not changed. If it cannot be set up, the ghost
+          launches with IPv4 only and says why.
+        </Typography>
+      </Box>
       <Box sx={{ border: `1px solid ${alpha(neon.cyan, 0.25)}`, borderRadius: 1,
         p: 1.5, mt: 0.5 }}>
         <FormControlLabel
@@ -318,6 +336,8 @@ export const COMMON_AWS_REGIONS = [
  *  backend/tests/test_cloud_policy.py holds docs/cloud-permissions.md to
  *  the same one. */
 export const CLOUD_IAM_POLICY = JSON.stringify(awsPolicy, null, 2)
+/** On top of it, only while "Give new ghosts IPv6" is on. */
+export const CLOUD_IAM_POLICY_IPV6 = JSON.stringify(awsPolicyIpv6, null, 2)
 
 function AccessResult({ r }: { r: CloudAccessTest }) {
   return (
@@ -548,7 +568,9 @@ function ProviderAccountEditor({ scope, project, provider }: {
       {showPolicy && (
         <Box component="pre" sx={{ fontSize: 11, color: neon.text, mb: 1.5, p: 1,
           overflowX: 'auto', border: `1px solid ${alpha(neon.cyan, 0.2)}` }}>
-          {provider === 'aws' ? CLOUD_IAM_POLICY : form.permissions}
+          {provider === 'aws'
+            ? `${CLOUD_IAM_POLICY}\n\nFor IPv6, also:\n${CLOUD_IAM_POLICY_IPV6}`
+            : form.permissions}
         </Box>
       )}
       {error ? <Alert severity="error" sx={{ mb: 1.5 }}>{String(error)}</Alert> : null}

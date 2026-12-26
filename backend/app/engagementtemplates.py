@@ -35,6 +35,7 @@ import unicodedata
 
 from .models import (
     IMPACT_CHOICES,
+    JWT_CHOICES,
     NMAP_CHOICES,
     NUCLEI_CHOICES,
     POC_CHOICES,
@@ -52,6 +53,7 @@ GHOST_MODES = ("mesh", "primary", "geo")
 _BOOL_SETTINGS = (
     "auto_amass", "auto_resolve_ips", "auto_reverse_dns", "nmap_aggressive",
     "auto_vhost", "auto_httpx", "kitchen_sink", "validate_secrets",
+    "auto_params", "auto_graphql", "auto_shares", "auto_xss",
 )
 
 #: Enum project columns, each with the choices it validates against.
@@ -62,6 +64,7 @@ _ENUM_SETTINGS = {
     "auto_web": WEB_CHOICES,
     "auto_nuclei": NUCLEI_CHOICES,
     "auto_poc": POC_CHOICES,
+    "auto_jwt": JWT_CHOICES,
     "ghost_mode": GHOST_MODES,
 }
 

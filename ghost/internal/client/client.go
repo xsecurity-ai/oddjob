@@ -19,6 +19,7 @@ import (
 	"github.com/xsecurity-ai/oddjob/ghost/internal/identity"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/livedriver"
 	"github.com/xsecurity-ai/oddjob/ghost/internal/shell"
+	"github.com/xsecurity-ai/oddjob/ghost/internal/tasks"
 )
 
 type Client struct {
@@ -81,6 +82,14 @@ func New(base, key string, insecure bool) *Client {
 	}
 }
 
+// IPv6 is what the agent proved about its own IPv6. OK is a pointer so
+// that "not checked yet" is left out rather than sent as no.
+type IPv6 struct {
+	OK       *bool  `json:"ipv6_ok,omitempty"`
+	Outbound string `json:"outbound_ipv6,omitempty"`
+	Note     string `json:"ipv6_note,omitempty"`
+}
+
 // RegisterReq is what this agent tells the server about itself.
 type RegisterReq struct {
 	//: runtime.GOOS: what this binary is. Correct for choosing a
@@ -117,8 +126,9 @@ type RegisterReq struct {
 	OutboundIPSource string `json:"outbound_ip_source,omitempty"`
 	//: What qualifies it: which lookup failed, what the address is
 	//: not. Prose, for a tooltip rather than a column.
-	OutboundIPNote string   `json:"outbound_ip_note,omitempty"`
-	Interfaces     []string `json:"interfaces,omitempty"`
+	OutboundIPNote string `json:"outbound_ip_note,omitempty"`
+	IPv6
+	Interfaces []string `json:"interfaces,omitempty"`
 	//: What `OutboundIP` is CALLED, asked of a public resolver
 	//: (8.8.8.8) rather than the host's own. A Ghost in a VPC or
 	//: behind split-horizon DNS gets an internal answer from its
@@ -584,6 +594,9 @@ type HeartbeatReq struct {
 	// treats as unknown rather than as yes, so the terminal is not
 	// offered on a Ghost that will not serve it.
 	HostShell bool `json:"host_shell"`
+	// IPv6 is re-checked while the agent runs: an address can be added to
+	// or taken from a running host.
+	IPv6
 }
 
 func (c *Client) Heartbeat(ctx context.Context, req HeartbeatReq) (*HeartbeatResp, error) {
@@ -694,6 +707,27 @@ func (c *Client) ValidationSecret(ctx context.Context, id int64) (string, string
 		return "", "", err
 	}
 	return out.Secret, out.Detector, nil
+}
+
+// RepoSource fetches what a `repo_pull` task reads, and with what. The
+// server asks its authorisation again before it answers and audits the
+// release of a credential.
+func (c *Client) RepoSource(ctx context.Context, id int64) (tasks.RepoFetch, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var out tasks.RepoFetch
+	err := c.do(ctx, http.MethodGet,
+		fmt.Sprintf("/api/ghosts/tasks/%d/repository", id), nil, &out)
+	return out, err
+}
+
+// RepoPart sends one piece of a pulled repository. Resending is harmless.
+func (c *Client) RepoPart(ctx context.Context, id, offset int64, data []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	return c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/ghosts/tasks/%d/repository/part", id),
+		map[string]any{"offset": offset, "data": data}, nil)
 }
 
 // ReplayPlan is what a browser replay is told, and what it is NOT told.

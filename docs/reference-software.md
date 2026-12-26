@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · **Software and CVEs** · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · **Software and CVEs** · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -98,18 +98,21 @@ curl -X POST 'localhost:8000/api/web/assets/recheck-locations?project=FALCON-1&l
 This sends one request per file to the client's hosts, at the usual pace and under
 the scope check, so nothing does it for you. Repeat until `left` is 0.
 
-### One finding per file
+### One finding, several files
 
-An opengrep finding belongs to a target, a rule, a line and a file. A content hash or
-version in the file's name, a `?v=`, a redirect, or the same bytes under another name
-do not make it another file. A credential found by a secret scanner is one finding
-per target, however many files it is in.
+When an opengrep rule matches the same code on the same line of several files, such
+as a library served twice, that is one finding. Its evidence names one file and lists
+the others under **Also in**. Different code in another file is a finding of its own.
+A file stays with its finding when its content hash, version or `?v=` changes, and
+leaves the list once it is read again without the match. A credential found by a
+secret scanner is one finding per target, however many files it is in.
 
-Before 0.18.1 the file did not count, so two files could share a finding. Upgrading
-changes nothing by itself. When a file is next read, the one a finding describes
-keeps it, with its triage, notes and PoCs, and the other gets its own. One rule on one
-line has at most ten findings of its own on a target, and a target gets at most 200
-this way. Files beyond that share one finding, as before.
+Before 0.18.1 files with different code shared a finding too. Upgrading changes
+nothing by itself, and a finding keeps its triage, notes and PoCs. As files are read
+again, a target gets at most 3 new findings for a rule and line, 25 a day and 100 in
+all. Files beyond that are listed on the finding there is, under **where the rule
+matched different code**. New findings wait in the usual queues for validation and
+triage.
 
 ### Clean up file names stored as products
 

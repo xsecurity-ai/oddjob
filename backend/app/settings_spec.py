@@ -550,6 +550,15 @@ SPEC = [
              "cannot create, edit or delete anything. Turn it on only when "
              "you want it filing findings and adding targets on your behalf."},
 
+    {"key": "agent.source_code", "group": "Agent",
+     "label": "Repository source code and models", "type": "select",
+     "options": ["configured", "local", "never"], "default": "configured",
+     "help": "Which models may read files of the repositories pulled into a "
+             "project. Configured: the model set above, wherever it runs, and "
+             "MCP clients. Local: only the local provider. Never: no model; "
+             "people can still browse. Findings quote file names and may quote "
+             "a line, and are not covered by this."},
+
     {"key": "agent.egress_enforce", "group": "Agent",
      "label": "Scope on agent-directed external requests", "type": "select",
      "options": ["enforce", "warn"], "default": "enforce",
@@ -642,6 +651,40 @@ SPEC = [
              "engagement is governed separately: it follows that switch, and "
              "changing anyone's role additionally requires the person who "
              "sent the message to hold admin on that engagement."},
+    # -------------------------------------------------------- repositories
+    {"key": "repos.max_mb", "group": "Repositories",
+     "label": "Largest repository (MB)", "type": "number", "default": 500,
+     "help": "Applies to what is downloaded and to the unpacked files. A "
+             "repository over it is refused, not cut short."},
+    {"key": "repos.quota_gb", "group": "Repositories",
+     "label": "Disk space for all repositories (GB)", "type": "number",
+     "default": 10,
+     "help": "Copies are kept on this server's data volume, not in the "
+             "database. Over this total, new pulls are refused until "
+             "something is deleted."},
+    {"key": "repos.max_files", "group": "Repositories",
+     "label": "Most files in one repository", "type": "number",
+     "default": 50000},
+    {"key": "repos.max_file_mb", "group": "Repositories",
+     "label": "Largest single file (MB)", "type": "number", "default": 5,
+     "help": "A larger file is left out of the copy and counted, so the page "
+             "says how many are missing."},
+    {"key": "repos.repull_hours", "group": "Repositories",
+     "label": "Hours between automatic pulls", "type": "number", "default": 24,
+     "help": "For projects with the Scan repositories standing order on."},
+    {"key": "repos.review_tokens", "group": "Repositories",
+     "label": "AI source checks: tokens per run", "type": "number", "default": 2_000_000,
+     "help": "A run stops at this many and says what it did not read. A person "
+             "can choose another number for one run."},
+    {"key": "repos.review_parallel", "group": "Repositories",
+     "label": "AI source checks: conversations at once", "type": "number", "default": 2,
+     "help": "1 to 8. A local model answers more slowly with more."},
+    {"key": "repos.osv_lookup", "group": "Repositories",
+     "label": "Check dependencies against osv.dev", "type": "bool",
+     "default": True,
+     "help": "Sends the names and versions of a repository's dependencies to "
+             "osv.dev, and nothing else: no code, project or client name. "
+             "Off lists dependencies without checking them."},
 ]
 
 # Per-source amass API keys, one write-only secret each. Generated from

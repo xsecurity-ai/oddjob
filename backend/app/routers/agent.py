@@ -43,10 +43,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import dossier, logbook
+from .. import dossier, logbook, mcpclient
 from ..agent import (
     AgentError,
     Focus,
@@ -892,6 +892,61 @@ async def list_sessions(project: str = Query(...),
         target_id=s.target_id, turbo=bool(s.turbo)) for s, n in rows]
 
 
+#: The most of one message, and of its tool calls, a page of a transcript has,
+#: and of all of them. A model is handed no more than 60,000 characters.
+TURN_CHARS, PAGE_CHARS = 6000, 40_000
+
+
+@router.get("/transcript")
+async def transcript(thread: int | None = Query(None, description="one thread"),
+                     q: str | None = Query(None, min_length=2, max_length=200,
+                                           description="only messages with this text"),
+                     limit: int = Query(20, ge=1, le=100), start: int = Query(0, ge=0),
+                     pr: Project = Depends(require_project("readonly")),
+                     session: AsyncSession = Depends(get_session)):
+    """Messages of this engagement's AI threads, a page at a time: one thread in
+    order, or every thread, newest first. For a model reading what another run
+    did, so each message is cut to a length and says when it was."""
+    find = (select(AgentTurn, AgentSession.title, AgentMission.kind)
+            .join(AgentSession, AgentSession.id == AgentTurn.session_id)
+            .outerjoin(AgentMission, AgentMission.session_id == AgentSession.id)
+            .where(AgentSession.project_id == pr.id))
+    if thread is not None:
+        find = find.where(AgentSession.id == thread).order_by(AgentTurn.seq)
+    else:
+        find = find.order_by(AgentTurn.id.desc())
+    if q:
+        find = find.where(or_(AgentTurn.text.icontains(q, autoescape=True),
+                              AgentTurn.steps.icontains(q, autoescape=True)))
+    rows = (await session.execute(find.limit(limit + 1).offset(start))).all()
+    if thread is not None and not rows and not start and not q:
+        raise HTTPException(404, f"no thread {thread} with messages on {pr.code}")
+
+    def cut(text: str | None) -> tuple[str, bool]:
+        text = text or ""
+        if len(text) <= TURN_CHARS:
+            return text, False
+        # Around the match, or what was searched for would be cut away.
+        at = max(0, text.lower().find(q.lower()) - TURN_CHARS // 2) if q else 0
+        return text[at:at + TURN_CHARS], True
+
+    items: list[dict] = []
+    size = 0
+    for turn, title, kind in rows[:limit]:
+        text, short = cut(turn.text)
+        steps, shorter = cut(turn.steps)
+        size += len(text) + len(steps)
+        if items and size > PAGE_CHARS:
+            break
+        items.append({"thread": turn.session_id, "title": title,
+                      "run": {"mission": "AI Task", "session": "agentic session"}.get(
+                          kind, "chat"),
+                      "seq": turn.seq, "role": turn.role, "at": turn.created_at,
+                      "text": text, "tool_calls": steps, "cut": short or shorter})
+    return {"items": items,
+            "next_start": start + len(items) if len(rows) > len(items) else None}
+
+
 @router.get("/session", response_model=SessionOut | None)
 async def get_session_(project: str = Query(...),
                        thread: int | None = Query(
@@ -1188,6 +1243,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
     supplied: set[int] = set()
     tools = build(session, pr, user, allow, scope_ids=scope, role=role,
                   focus=focus, supplied=supplied)
+    tools += await mcpclient.tools_for(session, pr, user, role, "assistant", allow)
     if pr is None:
         n = "every project" if scope is None else f"{len(scope)} project(s)"
         system = SYSTEM.format(
@@ -1618,7 +1674,7 @@ async def remediation_status(_: User = Depends(get_current_user),
     on" depends on it: a few hundred findings is an afternoon, six
     thousand on a local model is a fortnight.
     """
-    from sqlalchemy import func, or_, select
+    from sqlalchemy import func, select
 
     from ..agent.remediate import stats, worker
     from ..models import SEVERITIES, Vuln
