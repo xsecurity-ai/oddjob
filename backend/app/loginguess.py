@@ -142,14 +142,16 @@ def _nmap(extra) -> None:
 
 # ---------------------------------------------------------------- any scanner
 #: A name that holds a password, a code or a community string.
-_SECRET_NAME = re.compile(
-    r"(?:pass|pw|psw|pin|code|community|mfa|secret)|"
-    r".*(?:password|passwd|pwd|passphrase|passcode|pincode|otp|totp|"
-    r"verificationcode|securitycode|mfacode|authcode|logincode|smscode|"
-    r"communitystring)")
-_USER_NAME = re.compile(
-    r"(?:user|username|userid|uid|login|log|email|mail|account|name)|"
-    r".*(?:username|userid|loginid|useremail)")
+#: Whole names, and endings, once _norm has left only letters.
+_SECRET_WORDS = frozenset(
+    ("pass", "pw", "psw", "pin", "code", "community", "mfa", "secret"))
+_SECRET_ENDS = (
+    "password", "passwd", "pwd", "passphrase", "passcode", "pincode", "otp",
+    "verificationcode", "securitycode", "mfacode", "authcode", "logincode",
+    "smscode", "communitystring")
+_USER_WORDS = frozenset(("user", "uid", "login", "log", "email", "mail",
+                         "account", "name"))
+_USER_ENDS = ("username", "userid", "loginid", "useremail")
 _PAIR = re.compile(
     r"""["']?([A-Za-z_][\w.$:\[\]-]{0,80})["']?[ \t]*[:=][ \t]*"""
     r"""(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^"'&;,\s<>}\])]*))""")
@@ -169,6 +171,14 @@ _TOOLS = re.compile(
 def _norm(name: str) -> str:
     name = re.split(r"[.$:\[]", name.rstrip("]"))[-1]
     return re.sub(r"[^a-z]", "", name.lower())
+
+
+def _secret_name(name: str) -> bool:
+    return name in _SECRET_WORDS or name.endswith(_SECRET_ENDS)
+
+
+def _user_name(name: str) -> bool:
+    return name in _USER_WORDS or name.endswith(_USER_ENDS)
 
 
 def _json_leaves(value, name: str = ""):
@@ -223,7 +233,7 @@ def task_args(kind: str, args: dict | None) -> dict:
                          "a host belongs in Credentials; scans use it from "
                          "there")
     if kind != "nmap" and any(
-            _SECRET_NAME.fullmatch(_norm(m[1])) and (m[2] or m[3] or m[4])
+            _secret_name(_norm(m[1])) and (m[2] or m[3] or m[4])
             for m in _PAIR.finditer(unquote_plus(" ".join(_tokens(extra))))):
         raise LoginGuess("a scanner's flags hold a password")
     if kind == "shell" and _TOOLS.search(words):
@@ -273,9 +283,9 @@ def attempts(raw: str) -> set[tuple[str, str]]:
         users: dict[str, list[str]] = {}
         for name, value in [*_pairs(m[2].partition("?")[2]), *_pairs(body.strip())]:
             key = _norm(name)
-            if _SECRET_NAME.fullmatch(key):
+            if _secret_name(key):
                 secrets.setdefault(key, []).append(value)
-            elif _USER_NAME.fullmatch(key):
+            elif _user_name(key):
                 users.setdefault(key, []).append(value)
         both = {**users, **secrets}
         for n in range(max(map(len, both.values()), default=0) if secrets else 0):
