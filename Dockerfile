@@ -10,7 +10,7 @@
 # JavaScript, which is the same bytes whatever the architecture — so
 # running node and the whole dependency tree under QEMU to produce an
 # arm64 image buys nothing and costs most of the build.
-FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS ui
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS ui
 WORKDIR /build/frontend
 
 # Dependencies first: this layer is rebuilt only when the lockfile
@@ -117,7 +117,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # is not on 3.14's path. The runtime below is Chainguard's python, so
 # this one has to be the same python or nothing imports. `-dev` is the
 # same image with a shell and apk, which uv needs.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:630df1be3733f7b38d1b535872904248adfe23fbea4befcb08da47cb7436ddb2 AS deps
+FROM cgr.dev/chainguard/python:latest-dev@sha256:b56b8f9f1bf6b1c8431de5611ce639e936495230bc130d18ce3f41e8a2cc4f9d AS deps
 # Root because this stage installs: uv puts the virtualenv in /opt/venv and
 # its own binary in /usr/local/bin, neither of which Chainguard's default
 # uid can write to.
@@ -183,7 +183,7 @@ RUN uv sync --locked --no-dev --no-install-project --python /usr/bin/python \
 # files. opengrep also publishes a sigstore `.sig`/`.cert` pair, which needs
 # cosign to check and is NOT checked: the digest says these are the bytes we
 # chose, not who built them.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:256c88bb066424045021090932d50be93c8e3f2ce3586707702a401b146f3e43 AS scanners
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc AS scanners
 # Root to install and download. This stage is DISCARDED — only the
 # binary is copied out, and the runtime stage ends on
 # `USER 10001`, exactly as the deps stage above does.
@@ -296,7 +296,7 @@ RUN set -eux; \
 # scripts/strip_comments.py. The Go and frontend trees are deliberately left
 # alone — a `//` in Go can be a build constraint, and the frontend source does
 # not ship at all.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:630df1be3733f7b38d1b535872904248adfe23fbea4befcb08da47cb7436ddb2 AS backend-src
+FROM cgr.dev/chainguard/python:latest-dev@sha256:b56b8f9f1bf6b1c8431de5611ce639e936495230bc130d18ce3f41e8a2cc4f9d AS backend-src
 # Root so the stripper can rewrite the files in place: the chainguard base runs
 # as nonroot by default and COPY lands root-owned files, which a nonroot process
 # cannot overwrite. This stage ships nothing — only its /src/backend is COPYd on
@@ -309,7 +309,7 @@ COPY backend/ backend/
 COPY scripts/strip_comments.py strip_comments.py
 RUN python strip_comments.py backend
 
-FROM cgr.dev/chainguard/python:latest@sha256:8c6e0d0a587455e8a8d145e20234d5ef5a531a1c052a7b9d76b155ccc7fcded2 AS runtime
+FROM cgr.dev/chainguard/python:latest@sha256:5e04c143c732c2d329d4602ecda2a8939ec5f4928109e55e4f468fb45ec3fa5b AS runtime
 
 # No apt layer at all now. libpq came out because `psycopg[binary]`
 # bundles it in the wheel, and curl came out because the healthcheck
