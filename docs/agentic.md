@@ -187,8 +187,9 @@ a session that tests that host further.
 - Starting a session waits for approval. So do hand-written requests, nuclei and
   fuzzing.
 - **Auto-approve agentic testing** (`agentic_auto_approve`) skips that wait. It
-  does not widen scope, rules, deny rules or budgets, and a host shared with
-  another project still asks.
+  covers everything a session would ask about, proof scripts and hosts shared
+  with another project included. It does not widen scope, rules, deny rules or
+  budgets.
 - **Let sessions edit and delete records** (`agentic_auto_edit`) is separate and
   off by default. With it on, a session with auto-approve may also change and
   delete what is recorded about targets. It never covers users, Ghosts, scope or
