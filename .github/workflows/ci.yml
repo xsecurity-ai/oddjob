@@ -1068,7 +1068,7 @@ jobs:
       # fetch-depth: 0 — a key removed in the next commit is still
       # disclosed, and that is the case worth catching.
       - name: TruffleHog
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
           path: ./
           extra_args: --only-verified
@@ -1147,7 +1147,7 @@ jobs:
       # The linter version is pinned as well as the action: a new
       # golangci-lint release adds checks, and an unpinned one turns a
       # green PR red for a reason nobody in that PR introduced.
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         env:
           GOOS: ${{ matrix.goos }}
         with:
