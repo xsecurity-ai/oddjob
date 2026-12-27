@@ -445,13 +445,22 @@ SERIAL = {
 #: Rough is fine, and so is out of date: a wrong figure costs balance, never
 #: coverage. Anything not listed counts as DEFAULT_SECONDS.
 SECONDS = {
-    "tests/fleetscaletest.py": 125, "tests/loopblocktest.py": 120,
-    "tests/fingerprinttest.py": 100, "tests/aisafetytest.py": 100,
-    "tests/slacktest.py": 78, "tests/sessionbudgettest.py": 78,
-    "tests/webtest.py": 60, "tests/dossiercachetest.py": 56,
-    "tests/trashtest.py": 53, "tests/exposurecachetest.py": 49,
-    "tests/test_report_lint_hostile.py": 42, "tests/importtest.py": 41,
-    "tests/dsworkertest.py": 35,
+    "tests/fleetscaletest.py": 209, "tests/aisafetytest.py": 139,
+    "tests/loopblocktest.py": 119, "tests/fingerprinttest.py": 109,
+    "tests/sessionbudgettest.py": 94, "tests/slacktest.py": 82,
+    "tests/webtest.py": 68, "tests/importtest.py": 59,
+    "tests/agenticsessiontest.py": 54, "tests/repotest.py": 50,
+    "tests/agenttest.py": 50, "tests/ingestmemtest.py": 49,
+    "tests/test_report_lint_hostile.py": 48, "tests/trashtest.py": 45,
+    "tests/test_mcp_servers.py": 42, "tests/validationtest.py": 40,
+    "tests/test_report_revise.py": 40, "tests/mcptest.py": 39,
+    "tests/exposurecachetest.py": 39, "tests/toolcrudtest.py": 36,
+    "tests/requesttxtest.py": 35, "tests/dossiercachetest.py": 34,
+    "tests/portcoveragetest.py": 31, "tests/fpsweeptest.py": 31,
+    "tests/test_cvss.py": 30, "tests/asktest.py": 29,
+    "tests/cloudtest.py": 27, "tests/workertxtest.py": 26,
+    "tests/slackchattest.py": 26, "tests/deriveflowwirtest.py": 26,
+    "tests/taskbulktest.py": 25, "tests/repochecktest.py": 25,
 }
 DEFAULT_SECONDS = 9
 
