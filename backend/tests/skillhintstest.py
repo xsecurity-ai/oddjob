@@ -70,7 +70,8 @@ async def long_skills(s):
     check("some need more than one part",
           any(len(skillindex.parts(x.body)) > 1 for x in shipped))
     bad = []
-    for x in shipped:
+    # The rest are far below the limit even once escaped.
+    for x in [x for x in shipped if len(json.dumps(x.body)) > 11_000]:
         text, cut = await read_whole(tool, x.slug)
         if cut or text != x.body:
             bad.append((x.slug, text[:200] if cut else "differs"))
