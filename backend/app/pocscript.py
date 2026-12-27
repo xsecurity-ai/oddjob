@@ -17,8 +17,9 @@ the text, and a reachability check first, so a host that is down reads
 
 * a person, through `POST /api/pocs/{id}/approve`;
 * the validator (`auto_approve`), for a script the SERVER asked its own
-  model to write and `app/pocsafety.py` can see only reads. Never one that
-  carries a credential, and never one a caller sent over the API or MCP. The
+  model to write and `app/pocsafety.py` can see only reads, or any the
+  project's agentic auto-approve covers. Without that switch, never one that
+  carries a credential; never one a caller sent over the API or MCP. The
   Ghost runs these caged: the finding's host and port only.
 
 Everything else the model writes waits in Waiting Approvals
@@ -123,12 +124,15 @@ def approved(poc) -> bool:
             and poc.approved_sha256 == sha256(poc.template))
 
 
-def auto_approve(poc) -> None:
-    """Mark the validator's own script to run unattended. See the docstring."""
-    if poc.needs_secret:
+def auto_approve(poc, *, waived: bool = False) -> None:
+    """Mark the validator's own script to run unattended. See the docstring.
+    `waived`: the project auto-approves what would wait for a person."""
+    if waived:
+        pass
+    elif poc.needs_secret:
         raise ScriptRejected("a script that carries a credential is only run "
                              "once a person has read it")
-    why = pocsafety.why_not(poc.language, poc.template or "")
+    why = None if waived else pocsafety.why_not(poc.language, poc.template or "")
     if why:
         raise ScriptRejected(f"a person has to approve this script: {why}")
     poc.approved_sha256 = sha256(poc.template)
