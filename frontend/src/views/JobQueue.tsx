@@ -15,7 +15,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const when = (v: string | null) => (v ? new Date(v).toLocaleString() : '—')
 
 const TYPE: Record<string, string> = {
-  chat: 'Chat', mission: 'Task', session: 'Session', proof: 'Proof',
+  chat: 'Chat', mission: 'Task', session: 'Target task', proof: 'Proof',
   validation: 'Validation', triage: 'Triage',
 }
 
@@ -182,7 +182,7 @@ function JobDialog({ id, onClose, onOpenTask }: {
         </Stack>
       </DialogContent>
       <DialogActions>
-        {j?.mission_id != null && j.type === 'mission' && (
+        {j?.mission_id != null && (
           <Button onClick={() => { onClose(); onOpenTask(j.mission_id as number) }}>Open task</Button>
         )}
         {may && live && task && (j.paused_by

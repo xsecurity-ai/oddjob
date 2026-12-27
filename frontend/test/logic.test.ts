@@ -2826,9 +2826,8 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
 // ---------------------------------------------------------------
 {
   for (const [key, view, path] of [
-    ['agenticSession', 'sessions', '/projects/ACME/sessions'],
-    ['agenticSession', 'sessions', '/sessions'],
     ['aitask', 'aitasks', '/projects/ACME/aitasks'],
+    ['aitask', 'aitasks', '/aitasks'],
   ] as const) {
     const link = `${path}?${key}=12`
     const r = parseRoute(path, `?${key}=12`)
@@ -2854,8 +2853,18 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
   for (const bad of ['?agent=7', '?aitask=12&agent=x', '?aitask=12&agent=-1', '?aitask=12&agent=']) {
     check(`${bad} names no agent`, parseRoute(page, bad).agent === undefined)
   }
-  check('a terminal session is not an agentic one',
-        parseRoute('/projects/ACME/sessions', '?session=12').agenticSession === undefined
+  for (const at of ['', '/projects/ACME']) {
+    const old = `${at}/sessions?agenticSession=12`
+    const r = parseRoute(`${at}/sessions`, '?agenticSession=12')
+    check(`${old} opens the same task`, r.view === 'aitasks' && r.aitask === 12, r)
+    check('and the address is rewritten', isAlias(`${at}/sessions`)
+      && buildRoute(r, '?agenticSession=12') === `${at}/aitasks?aitask=12`,
+          buildRoute(r, '?agenticSession=12'))
+    check('the list goes to the list',
+          buildRoute(parseRoute(`${at}/sessions`, ''), '') === `${at}/aitasks`)
+  }
+  check('a terminal session is not a task',
+        parseRoute('/projects/ACME/sessions', '?session=12').aitask === undefined
         && parseRoute('/projects/ACME/targets', '?jail=3&session=12').session === 12)
 }
 

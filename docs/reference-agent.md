@@ -137,7 +137,7 @@ that does not report `prompt_tokens_details.cached_tokens` shows 0 cached.
 
 ## Agentic testing sessions
 
-What a session does is in [Agentic usage](agentic.md#agentic-testing-sessions). The
+A session is an AI task on one target or service. What it does is in [Agentic usage](agentic.md#agentic-testing-sessions). The
 rules are in `backend/app/agent/sessions.py`. The switches are fields on
 `PATCH /api/projects/{code}`, for project admins: `agentic_testing`,
 `agentic_auto_approve` and `agentic_auto_edit`. Turning the first off stops open sessions. Approvals made
@@ -147,17 +147,19 @@ by the second are recorded as `auto`, under whoever turned it on.
 |---|---|---|
 | `GET /api/agentic-sessions?project=` | readonly | Sessions in one project, or in all you can see. |
 | `GET /api/agentic-sessions/{id}?project=` | readonly | One, with each approval and who decided it, and `journal`, every state it has been in. `project` may be left out. |
-| `POST /api/agentic-sessions?project=` `{"host": …, "port": …, "protocol": …}` | user | Ask for one on a host whose scans are done. With `port` (and `protocol`, default `tcp`), confined to that one service: it never queues Ghost work, replays a request, or reports a finding against any other port or address on the host. |
+| `GET /api/agent/missions/all?project=&scope=&state=` | readonly | These and the tasks across a project, in one list. `scope` is `project`, `target` or `service`; `state` is a status of the AI work queue, or several with commas. |
+| `POST /api/agentic-sessions?project=` `{"host": …, "port": …, "protocol": …}` | user | Ask for one on a host whose scans are done. Also takes `goal` (words only, to 4,000 characters), `max_turns` (500), `max_minutes` (240), `max_tokens` (0, no limit) and `passes` (5, at most 10). With `port` (and `protocol`, default `tcp`), confined to that one service: it never queues Ghost work, replays a request, or reports a finding against any other port or address on the host. |
 | `POST /api/agentic-sessions/{id}/stop?project=` | user | Stop it and cancel its queued tasks. |
 | `GET /api/agentic-sessions/waiting?project=` | readonly | What waits for a person. |
 | `GET /api/approvals/waiting`, `/waiting/count` | readonly | The same, for the UI. |
-| `POST /api/approvals/{id}/decide?project=` | user | Approve or deny one. |
+| `GET /api/approvals?project=&status=all&task=` | readonly | What one task and its minions asked, decided or not. |
+| `POST /api/approvals/{id}/decide?project=` | user | Approve or deny one. With `"for_task": true`, approve it and allow calls like it for its task. |
 | `POST /api/approvals/bulk` `{"ids": […], "decision": "approve"}` | user, for each item | Approve or deny several. |
 
 MCP has no tool to approve, deny or turn on auto-approval, because a model must not
 approve what a model does. `set_agentic_testing` always turns auto-approval off.
 
-**Budgets.** A session has 20 turns, 240 minutes and 3,000,000 tokens: the
+**Budgets.** One that the standing order opens has 20 turns, 240 minutes and 3,000,000 tokens: the
 turns times the 150,000 one turn may use (`backend/app/agent/turnbudget.py`).
 What counts is input read fresh, output, and a tenth of cached input;
 `tokens_total` and `tokens_cached` give the rest. To keep a turn small, a tool
@@ -171,6 +173,16 @@ to one service; the two scopes do not block or stand in for one another, so a
 host may have both kinds open or finished at once. The grey robot icon on
 Targets (host-wide) and Services (that one service) in the UI starts one by
 hand; see [Agentic usage](agentic.md#agentic-testing-sessions).
+
+**Passes.** `backend/app/agent/passes.py` counts them. Until the last one,
+`mission_complete` records the summary and answers with the next pass's
+instruction. A pass counts when it made a call it had not made before that was
+neither refused nor held. `GET /api/agent/missions/{id}` lists them in `pass_log`.
+
+**A rule for one task** (`ApprovalRule.mission_id`, effect `allow`) matches one tool,
+or one kind of `task_ghost`. It applies only while the task is open and whoever made
+it could still approve the call, and after every refusal and deny rule. The rules
+routes do not create one; only `decide` does, for a signed-in person.
 
 **What counts as tested.** One session per host (or service) and port scan.
 One that used under half its turns and found nothing (`incomplete`) does not
@@ -195,9 +207,8 @@ together. `reason` gives the place: "queued: 3 of 8, 2 running".
 `next_turn_at`, `blocked_since`, `in_turn` and `journal`. One model request may
 take 5 minutes and one turn asks nothing more after 15, so that it frees its slot.
 
-**Links.** `/projects/CODE/sessions?agenticSession=ID` and
-`/sessions?agenticSession=ID` open a session; `/projects/CODE/aitasks?aitask=ID`
-a task.
+**Links.** `/projects/CODE/aitasks?aitask=ID` and `/aitasks?aitask=ID` open a task.
+The older `/sessions?agenticSession=ID` goes to the same one.
 
 ## What hostile content can and cannot do
 

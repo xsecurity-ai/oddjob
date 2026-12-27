@@ -112,7 +112,11 @@ export function OverviewTab({ project, m, job }: {
   project: string; m: MissionDetail; job: JobDetail | undefined
 }) {
   const facts = [
-    ['Queued', when(m.created_at)], ['Last turn', when(m.last_turn_at)],
+    [m.kind === 'session' ? 'Opened' : 'Queued', when(m.created_at)],
+    ...(m.approved_by ? [['Start approved', m.approved_by]] : []),
+    ...(m.started_at ? [['Started', when(m.started_at)]] : []),
+    ['Last turn', when(m.last_turn_at)],
+    ...(m.blocked_since ? [['Blocked since', when(m.blocked_since)]] : []),
     [m.finished_at ? 'Finished' : 'Deadline', when(m.finished_at ?? m.deadline)],
     ['Model', job?.connection ? `${job.connection} (${job.model})` : 'none yet'],
   ]

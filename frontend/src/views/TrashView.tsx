@@ -22,7 +22,7 @@ const KIND: Record<TrashKind, { label: string; color: string }> = {
   report: { label: 'Report', color: neon.yellow },
 }
 const VIA: Record<TrashItem['via'], string> = {
-  person: '', chat: 'chat', session: 'agentic session', mcp: 'MCP', api_key: 'API key',
+  person: '', chat: 'chat', session: 'AI task', mcp: 'MCP', api_key: 'API key',
 }
 const NAMES: Record<string, string> = {
   vulns: 'findings', web_addresses: 'web pages', web_response_headers: 'headers',

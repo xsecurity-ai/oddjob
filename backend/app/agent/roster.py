@@ -42,7 +42,7 @@ AGENTS = (
           "slack.answer_questions", False, kinds=("slack",), where="Site Config, Slack"),
     Agent("mission", "AI Tasks", "Works on one goal unattended until it is met or a limit is.",
           kinds=("mission",), where="AI, AI Tasks"),
-    Agent("session", "Agentic testing sessions",
+    Agent("session", "AI Tasks on a target",
           "Tests one host or service unattended once its scans have finished.",
           kinds=("session",), where="Project settings, Agentic testing"),
     Agent("remediation", "Remediation writer", "Drafts how to fix a finding that does not say.",

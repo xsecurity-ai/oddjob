@@ -479,9 +479,21 @@ def withdrawn(status: str, reason: str | None) -> bool:
 def incomplete(status: str, reason: str | None, turns: int, max_turns: int,
                findings: int) -> bool:
     """Whether a session ended with so little done that its host must not
-    count as tested: under half its turns, and nothing found."""
+    count as tested: under half its turns (or half of MAX_TURNS, for one
+    given more), and nothing found."""
     return ((status in ("exhausted", "failed") or withdrawn(status, reason))
-            and turns * 2 < max_turns and not findings)
+            and turns * 2 < min(max_turns, MAX_TURNS) and not findings)
+
+
+class Ask(NamedTuple):
+    """What a person asked of a task on one target. The goal is words for the
+    agent: where it may go and what it may send do not come from here."""
+    goal: str | None = None
+    turns: int = 500
+    minutes: int = MAX_MINUTES
+    #: 0: no limit of its own.
+    tokens: int = 0
+    passes: int = 5
 
 
 class Ended(NamedTuple):
@@ -628,7 +640,8 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
                 service_id: int | None = None,
                 service: str | None = None,
                 repo: tuple[int, str] | None = None,
-                note: str | None = None) -> int | None:
+                note: str | None = None,
+                asked: Ask | None = None) -> int | None:
     """One session and the approval for its start. Commits. None when
     another pass got there first. `before` is the unfinished session it
     takes the generation over from. `service_id`/`service` narrow it to one
@@ -660,10 +673,14 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
             project_id=pid, session_id=thread.id, owner_id=owner,
             kind="session", target_id=target_id, service_id=service_id,
             scan_gen=generation,
-            goal=goal_from_source(host, *repo) if repo else goal_for(host, service),
-            repository_id=repo[0] if repo else None,
-            status=status, max_turns=MAX_TURNS,
-            max_tokens=MAX_TOKENS, deadline=now + timedelta(minutes=MAX_MINUTES),
+            goal=((asked and asked.goal) or
+                  (goal_from_source(host, *repo) if repo else goal_for(host, service))),
+            repository_id=repo[0] if repo else None, by_hand=note == BY_HAND,
+            passes=asked.passes if asked else 1,
+            status=status, max_turns=asked.turns if asked else MAX_TURNS,
+            max_tokens=asked.tokens if asked else MAX_TOKENS,
+            max_minutes=asked.minutes if asked else MAX_MINUTES,
+            deadline=now + timedelta(minutes=asked.minutes if asked else MAX_MINUTES),
             next_run_at=now, retry_of_id=retry_of,
             reason=(f"denied by approval rule '{deny.name}'" if deny else
                     IN_LINE if approver else
@@ -691,7 +708,8 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
 
 async def start_by_hand(session: AsyncSession, pr: Project, target: Target,
                         user: User, *, service: Service | None = None,
-                        repo: tuple[int, str] | None = None) -> int:
+                        repo: tuple[int, str] | None = None,
+                        asked: Ask | None = None) -> int:
     """Open a session somebody asked for, on one host, or on one service of
     it. Everything the standing order checks still applies, including that
     the host's scans are over; a host (or a service) that has had one may
@@ -738,7 +756,7 @@ async def start_by_hand(session: AsyncSession, pr: Project, target: Target,
                        None if used else generation, user.id,
                        service_id=service.id if service else None,
                        service=service_label(service) if service else None,
-                       repo=repo, note=BY_HAND)
+                       repo=repo, note=BY_HAND, asked=asked)
     if made is None:
         raise ValueError(
             f"{host} already has a session open" +
@@ -889,9 +907,10 @@ async def sweep(session: AsyncSession) -> None:
             now = _now()
             m.status, m.reason = "running", None
             m.started_at = now
-            m.deadline = now + timedelta(minutes=MAX_MINUTES)
-            # One opened under an older, smaller budget starts with this one.
-            m.max_tokens = max(m.max_tokens, MAX_TOKENS)
+            m.deadline = now + timedelta(minutes=m.max_minutes or MAX_MINUTES)
+            if not m.by_hand:
+                # Opened under an older, smaller budget: it starts with this one.
+                m.max_tokens = max(m.max_tokens, MAX_TOKENS)
             m.next_run_at = now
         if m.status != before:
             changed.add(pr.code)

@@ -28,7 +28,7 @@ const KIND_COLOR: Record<Kind, string> = {
 }
 
 const AGENTS: Record<string, string> = {
-  assistant: 'Assistant', slack: 'Slack', mission: 'AI Tasks', session: 'Agentic sessions',
+  assistant: 'Assistant', slack: 'Slack', mission: 'AI Tasks', session: 'AI Tasks on a target',
   mcp: 'MCP',
 }
 

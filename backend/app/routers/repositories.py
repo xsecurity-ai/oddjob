@@ -516,7 +516,7 @@ class TestIn(BaseModel):
 async def test_from_source(repo_id: int, body: TestIn,
                            user: User = Depends(get_current_user),
                            session: AsyncSession = Depends(get_session)):
-    """Open an agentic session on a linked host that reads this repository.
+    """Start an AI task on a linked host that reads this repository.
 
     An ordinary session in every other way: the standing order must be on, the
     host in scope and its scans over, it waits for approval, and everything it

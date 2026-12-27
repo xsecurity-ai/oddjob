@@ -22,7 +22,7 @@ over it.
 | **Ghost** | The Go agent that runs scans. `Agent` in code and in the database. | The AI |
 | **Task** | One unit of work for a Ghost. `AgentTask` in code. | An AI Task |
 | **AI Task** | A goal the AI works on unattended. `AgentMission`, "mission" in the API. | A Ghost task |
-| **Agentic session** | The AI testing one host after its scans finish. | A chat |
+| **Agentic session** | An AI Task on one target or service: an `AgentMission` of kind `session`. | A chat |
 | **Standing order** | Follow-up work a project does by itself. | A schedule |
 
 `Agent` nearly always means a Ghost, and the AI is under `backend/app/agent/`.

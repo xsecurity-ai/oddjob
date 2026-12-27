@@ -558,6 +558,13 @@ async def its_agents(m, pid, other, reader):
     mid = m["id"]
     base = f"/api/agent/missions/{mid}"
     st, alone = call(f"{base}/agents?project=ACME", token=reader)
+    listed = call("/api/agent/missions/all?project=ACME&scope=project", token=reader)[1]
+    row = next(x for x in listed if x["id"] == mid)
+    check("it is in the one list, as a task across the project", row["scope"] == "Project"
+          and row["kind"] == "mission" and row["open"] and row["started_by"] == "person"
+          and row["passes"] == 1 and row["project_code"] == "ACME", row)
+    check("and not among those on a target", mid not in {x["id"] for x in call(
+        "/api/agent/missions/all?project=ACME&scope=target", token=reader)[1]})
     check("a reader sees the orchestrator before it has a job",
           st == 200 and [(a["role"], a["job_id"], a["thread"], a["status"])
                          for a in alone] == [("orchestrator", None, m["thread"], "queued")],

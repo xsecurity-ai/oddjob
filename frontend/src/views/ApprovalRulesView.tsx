@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
   Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem,
-  Stack, Switch, TextField, Tooltip, Typography,
+  Link, Stack, Switch, TextField, Tooltip, Typography,
 } from '@mui/material'
 import DeleteIcon from '@mui/icons-material/DeleteOutlined'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -10,6 +10,7 @@ import { WrapCell } from '../components/NameCell'
 import { api, type ApprovalRule, type NewApprovalRule } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import type { ColumnDef } from '../lib/columns'
+import { push } from '../lib/route'
 import { neon } from '../theme'
 
 const TYPE = { string: 'Text', regex: 'Regular expression', argv_prefix: 'Command' } as const
@@ -19,6 +20,9 @@ const HINT = {
   regex: 'RE2 syntax, searched for in the call. No lookaround or backreferences.',
   argv_prefix: 'How the command starts, such as nmap or git push. Flags are ignored.',
 } as const
+/** What a rule made with "Allow for this task" adds. None is written by hand. */
+const EFFECTS = { ...EFFECT, allow: 'Let it run' } as const
+const TYPES = { ...TYPE, tool: 'Tool' } as const
 /** The scope of a rule for every project. No project code can be empty. */
 const SITE = ''
 
@@ -98,17 +102,29 @@ export function ApprovalRulesView({ project }: { project: string | null }) {
   const columns = useMemo<ColumnDef<ApprovalRule>[]>(() => [
     { field: 'name', headerName: 'Rule', flex: 1, minWidth: 140,
       renderCell: ({ row: r }) => <WrapCell text={r.name} /> },
-    { field: 'project_code', headerName: 'Applies to', width: 120,
-      valueGetter: (_v, r) => r.project_code ?? 'Every project' },
+    { field: 'project_code', headerName: 'Applies to', width: 230,
+      valueGetter: (_v, r) => (r.task_id !== null ? `${r.project_code}, task ${r.task_id}: ${r.task_name}`
+        : r.project_code ?? 'Every project'),
+      renderCell: ({ row: r }) => (r.task_id === null ? r.project_code ?? 'Every project' : (
+        <Box sx={{ minWidth: 0 }}>
+          <Link component="button" underline="hover" title={r.task_name ?? ''}
+            onClick={(e) => { e.stopPropagation(); push({ view: 'aitasks', project: r.project_code, aitask: r.task_id! }) }}
+            sx={{ font: 'inherit', textAlign: 'left', display: 'block', maxWidth: '100%', overflow: 'hidden',
+                  textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.task_name}</Link>
+          <Box sx={{ fontSize: 11, color: neon.muted }}>
+            Task {r.task_id} on {r.project_code}, {r.task_scope}{r.task_open ? '' : '. It has ended'}
+          </Box>
+        </Box>
+      )) },
     { field: 'effect', headerName: 'Action', width: 145,
-      valueGetter: (_v, r) => EFFECT[r.effect],
+      valueGetter: (_v, r) => EFFECTS[r.effect],
       renderCell: ({ row: r }) => (
-        <Box component="span" sx={{ color: r.effect === 'deny' ? neon.red : neon.orange }}>
-          {EFFECT[r.effect]}
+        <Box component="span" sx={{ color: { deny: neon.red, require: neon.orange, allow: neon.green }[r.effect] }}>
+          {EFFECTS[r.effect]}
         </Box>
       ) },
     { field: 'pattern_type', headerName: 'Match by', width: 150,
-      valueGetter: (_v, r) => TYPE[r.pattern_type] ?? r.pattern_type },
+      valueGetter: (_v, r) => TYPES[r.pattern_type] ?? r.pattern_type },
     { field: 'pattern', headerName: 'Pattern', flex: 1, minWidth: 160,
       renderCell: ({ row: r }) => (
         <Box sx={{ fontFamily: `'Share Tech Mono', monospace` }}><WrapCell text={r.pattern} /></Box>
@@ -123,7 +139,7 @@ export function ApprovalRulesView({ project }: { project: string | null }) {
       valueGetter: (_v, r) => (r.enabled ? 'on' : 'off'),
       renderCell: ({ row: r }) => (r.can_edit ? (
         <Switch size="small" checked={r.enabled}
-          disabled={busy || (!!r.problem && !r.enabled)}
+          disabled={busy || (!r.enabled && (!!r.problem || r.task_open === false))}
           slotProps={{ input: { 'aria-label': `Rule ${r.name} is on` } }}
           onClick={(e) => e.stopPropagation()}
           onChange={(e) => turn({ id: r.id, on: e.target.checked })} />
@@ -135,7 +151,8 @@ export function ApprovalRulesView({ project }: { project: string | null }) {
           <IconButton size="small" disabled={busy} aria-label={`Delete rule ${r.name}`}
             onClick={(e) => {
               e.stopPropagation()
-              if (window.confirm(`Delete the rule "${r.name}"? Calls it held or refused may then run.`)) drop(r.id)
+              if (window.confirm(`Delete the rule "${r.name}"? ` + (r.effect === 'allow'
+                ? 'Calls it let run wait for a person again.' : 'Calls it held or refused may then run.'))) drop(r.id)
             }}>
             <DeleteIcon fontSize="small" />
           </IconButton>
@@ -151,7 +168,8 @@ export function ApprovalRulesView({ project }: { project: string | null }) {
       <Typography sx={{ fontSize: 12, color: neon.muted, px: 1.5, py: 1 }}>
         A matching call by the agent waits under AI, Waiting Approvals, or is refused. Auto-approve
         releases a call that waits, never one that is refused.
-        A site admin changes the rules for every project.
+        A site admin changes the rules for every project. A rule for one task comes from Allow for
+        this task on a waiting call; it ends with the task, and a rule that refuses always wins over it.
       </Typography>
       <DataTable rows={rows} columns={columns as ColumnDef[]} tableId="approval-rules"
         loading={list.isLoading} error={list.error}

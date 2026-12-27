@@ -76,8 +76,8 @@ ALWAYS = {
     "set_ghost_kind_limit": "changes to how much runs at once",
     "set_ghost_parallel": "changes to how much runs at once",
     "set_ghost_routing": "changes to how much runs at once",
-    "start_agentic_session": "starting an agentic session",
-    "test_from_source": "starting an agentic session",
+    "start_agentic_session": "starting an AI task on a target",
+    "test_from_source": "starting an AI task on a target",
 }
 #: Held for some arguments only; see `_what`.
 SOMETIMES = frozenset({

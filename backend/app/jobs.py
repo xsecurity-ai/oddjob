@@ -531,7 +531,7 @@ def brief_of(job: AgentJob) -> dict:
 
 # ------------------------------------------------- tasks and sessions
 #: What a task or session says, as the queue says it.
-_OF_MISSION = {
+OF_MISSION = {
     "proposed": "waiting_approval", "queued": "queued", "running": "queued",
     "waiting": "sleeping", "paused": "waiting_approval", "done": "completed",
     "exhausted": "completed", "failed": "failed", "stopped": "cancelled",
@@ -541,7 +541,7 @@ _OF_MISSION = {
 
 def status_of(m: AgentMission) -> str:
     """What the job of a mission that has none yet would say."""
-    return _OF_MISSION.get(m.status, "queued")
+    return OF_MISSION.get(m.status, "queued")
 
 
 def of_mission(m: AgentMission, job: AgentJob) -> None:
@@ -578,6 +578,32 @@ async def job_of(session: AsyncSession, m: AgentMission) -> AgentJob:
         session.add(job)
         await session.flush()
     return job
+
+
+async def tasks_of(session: AsyncSession,
+                   threads: set[int]) -> dict[int, AgentMission]:
+    """Conversation -> the task it belongs to: its own, or for one of its
+    minions the one that started it."""
+    out = {m.session_id: m for m in (await session.execute(
+        select(AgentMission).where(AgentMission.session_id.in_(threads))
+        .order_by(AgentMission.id))).scalars()}
+    first: dict[int, AgentJob] = {}
+    for job in (await session.execute(
+            select(AgentJob).where(AgentJob.mission_id.in_([m.id for m in out.values()]))
+            .order_by(AgentJob.id))).scalars():
+        first.setdefault(job.mission_id, job)
+    for thread, m in list(out.items()):
+        job, seen = first.get(m.id), set()
+        while job is not None and job.parent_id is not None and job.id not in seen:
+            seen.add(job.id)
+            job = await session.get(AgentJob, job.parent_id)
+            if job is not None and job.mission_id is not None:
+                out[thread] = await session.get(AgentMission, job.mission_id)
+    return out
+
+
+async def task_of(session: AsyncSession, thread: int | None) -> AgentMission | None:
+    return None if thread is None else (await tasks_of(session, {thread})).get(thread)
 
 
 async def _unstick(session: AsyncSession) -> None:
