@@ -795,11 +795,13 @@ check("...once", call(VER, "POST", {**seen, "version": ""}, admin).status_code =
 print("== the software cleanup (#13) ==")
 CLEAN = "/api/software/cleanup"
 check("only a site admin sees the preview",
-      call(f"{CLEAN}/preview", token=tokens["writer"]).status_code == 403)
+      call(f"{CLEAN}/preview?project=ACME", token=tokens["writer"]).status_code == 403)
 r = call(f"{CLEAN}/preview?project=ACME", token=admin)
 check("the preview counts per project", r.status_code == 200
       and r.json()["projects"][0]["project"] == "ACME"
       and "would_remove" in r.json()["projects"][0], r.text[:200])
+check("...one at a time: it has to be named",
+      call(f"{CLEAN}/preview", token=admin).status_code == 422)
 check("a cleanup needs the project's code",
       call(f"{CLEAN}?project=ACME", "POST", {"confirm": "yes"}, admin).status_code == 422)
 r = call(f"{CLEAN}?project=ACME", "POST", {"confirm": "ACME"}, admin)

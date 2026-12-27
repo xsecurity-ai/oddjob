@@ -170,6 +170,11 @@ async def main():
                  {"message": "hi"}, token=ADMIN)
     check("nobody else writes its thread", st == 409, st)
 
+    check("by default: 500 turns, 4 hours, no token limit",
+          (m["max_turns"], m["max_tokens"]) == (500, 0)
+          and round((datetime.fromisoformat(m["deadline"])
+                     - datetime.fromisoformat(m["created_at"])).total_seconds() / 60) == 240, m)
+
     print("== a turn that queues a task, then waits ==")
     SCRIPT.append([("task_ghost", {"kind": "masscan", "targets": "198.51.100.7"}),
                    ("task_ghost", {"kind": "nuclei", "targets": "198.51.100.7"}),
@@ -447,6 +452,19 @@ async def main():
 
     st, m = start()
     mid = m["id"]
+    async with SessionLocal() as s:
+        row = await s.get(AgentMission, mid)
+        row.tokens_used = 50_000_000
+        await s.commit()
+        check("no token limit never asks for the last turn",
+              missions.last_turn(row) is None)
+    SCRIPT.append([("list_targets", {})])
+    m = await step(mid)
+    check("and never ends it", m["active"] and "tokens left" not in SEEN["prompt"],
+          (m, SEEN["prompt"][-300:]))
+    async with SessionLocal() as s:
+        (await s.get(AgentMission, mid)).idle = 0
+        await s.commit()
     async with SessionLocal() as s:
         row = await s.get(AgentMission, mid)
         row.lease_owner, row.lease_until = "elsewhere", utcnow() + missions.LEASE

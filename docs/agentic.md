@@ -174,9 +174,9 @@ it is done, stopped or out of budget. Start one from the Chat page or
 
 | Limit | Default | Most |
 |---|---|---|
-| Turns | 10 | 50 |
-| Minutes | 120 | 1,440 |
-| Tokens | 500,000 | 5,000,000 |
+| Turns | 500 | 1,000 |
+| Minutes | 240 | 1,440 |
+| Tokens | No limit | No limit |
 
 A mission may do less than a chat. It queues discovery scans only, with hosts and
 ports and nothing else, so no plain `nmap` and no nuclei. It cannot sign in to
@@ -186,14 +186,17 @@ an action needs approval.
 ## Agentic testing sessions
 
 Turn on **Standing orders → Agentic testing** (`agentic_testing`). When a host's
-port scan, and for a web host its web and nuclei scans, are finished, Oddjob opens
+port scan, and for a web host its web and nuclei scans, are finished, and
+something on it is open, Oddjob opens
 a session that tests that host further.
 
 - Starting a session waits for approval. So do hand-written requests, nuclei and
   fuzzing.
 - **Auto-approve agentic testing** (`agentic_auto_approve`) skips that wait. It
-  does not widen scope, rules, deny rules or budgets, and a host shared with
-  another project still asks. With it on, nothing else in a session waits for a
+  covers everything a session would ask about, proof scripts and hosts shared
+  with another project included. It does not widen scope, rules, deny rules or
+  budgets.
+  With it on, nothing else in a session waits for a
   person, and refusals still refuse: see
   [what a model may not do](reference-agent.md#the-server-stops-it).
 - With it off, a held call pauses the session until a person decides.
@@ -204,7 +207,7 @@ a session that tests that host further.
 - Everything goes out through a Ghost. With none online, the session waits.
 - There is one session for each host and port scan, and they take turns in [the
   AI work queue](ai-queue.md); up to ten are started at a time in a
-  project. Each may take 20 turns, 240 minutes and 500,000 tokens.
+  project. Each may take 20 turns, 240 minutes and 3,000,000 tokens.
 - nuclei runs leave out templates that try logins or overload a service.
 
 A grey robot icon beside a target's session icon, on **Targets**, and to the

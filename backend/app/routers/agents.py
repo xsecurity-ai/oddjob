@@ -2273,8 +2273,7 @@ async def _script_refusal(session: AsyncSession, task: AgentTask) -> str | None:
     if poc.auto_approved:
         # Asked again at the claim: the setting may have changed since it
         # was queued.
-        why = pocapproval.why_held(poc.language, poc.template, poc.needs_secret,
-                                   await pocapproval.mode(session))
+        why, _who = await pocapproval.ruling(session, poc, task.project_id)
         if why:
             return f"this script needs a person's approval: {why}"
     return None
@@ -7957,7 +7956,7 @@ async def task_secret(task_id: int, a: Agent = Depends(agent_from_key),
         poc_id = int(json.loads(t.args or "{}").get("poc_id") or 0)
     except (ValueError, TypeError):
         poc_id = 0
-    poc = await session.get(Poc, poc_id) if poc_id else None
+    poc = await session.get(Poc, poc_id, execution_options=holding.SEE) if poc_id else None
     if poc is None or not poc.needs_secret or poc.vuln_id is None:
         raise HTTPException(
             404, "that proof does not authenticate with a stored credential")
