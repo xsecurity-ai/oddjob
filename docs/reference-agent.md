@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [AI work queue](ai-queue.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · **Agent and Slack** · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Binaries](binaries.md) · **Agent and Slack** · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -233,6 +233,7 @@ rest of this section is for a model that obeys it anyway.
 | A browser script that leaves its origin, or types into a password or code field | refused, on the server and on the Ghost |
 | `xss`, `jwt_active` and `smb_shares` tasks, a session from source code | waits for a person |
 | A repository's first copy | waits for a person; one outside the scope needs a signed-in person to confirm it |
+| Text inside a program: its strings, names and decompiled code | reaches the model as untrusted data only |
 | A stored credential, or the client's or engagement's name, to an external MCP server | refused |
 | A host's name or address to an external MCP server | waits for a person; refused if **Require Approval** is off for that tool |
 | A tool that is switched off | refused, and nobody is asked |

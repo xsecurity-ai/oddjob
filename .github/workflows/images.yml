@@ -32,6 +32,11 @@
 #
 #   ghost  <- ghost/
 #   oddjob <- backend/ frontend/ docker/ Dockerfile AND ghost/
+#   ghidra <- ghidra/
+#
+# ghidra is the optional worker (docs/binaries.md). It lives in the oddjob
+# repository as `:ghidra-develop` and `:ghidra-nightly`, in jobs of its own at
+# the end of this file that nothing else waits for.
 #
 # because the oddjob image compiles the ghost binaries into itself for
 # the download endpoint. A ghost-only change therefore rebuilds both,
@@ -111,6 +116,9 @@ jobs:
       # computed, so the lookup and the comparison stay in one place.
       ghost_have: ${{ steps.k.outputs.ghost_have }}
       oddjob_have: ${{ steps.k.outputs.oddjob_have }}
+      ghidra_key: ${{ steps.k.outputs.ghidra_key }}
+      ghidra_build: ${{ steps.k.outputs.ghidra_build }}
+      ghidra_have: ${{ steps.k.outputs.ghidra_have }}
       pointer: ${{ steps.k.outputs.pointer }}
       version: ${{ steps.k.outputs.version }}
     steps:
@@ -157,6 +165,9 @@ jobs:
               printf 'version=%s\n' "$version"
             } | sha256sum | cut -c1-16)
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          # No version in this one: nothing in it reports one, and it would
+          # rebuild a large image for every release.
+          ghidra_key=$(git rev-parse "HEAD:ghidra" | sha256sum | cut -c1-16)
 
           case "$EVENT" in
             schedule)          pointer=nightly ;;
@@ -173,6 +184,7 @@ jobs:
           {
             echo "ghost_key=$ghost_key"
             echo "oddjob_key=$odd_tree"
+            echo "ghidra_key=$ghidra_key"
             echo "pointer=$pointer"
           } >> "$GITHUB_OUTPUT"
 
@@ -202,12 +214,12 @@ jobs:
           # -> the digest of an image already built from this source,
           #    or empty. Empty means build.
           have() {
-            local repo="docker.io/cr0n1cx/$1" key=$2 ref k
+            local repo="docker.io/cr0n1cx/$1" key=$2 prefix=${3-} ref k
             # Spelled out rather than `[ ... ] && return`: under
             # `set -e` a bare AND-list whose test fails is a trap
             # people re-introduce, and this costs one line.
             if [ "$FORCE" = "true" ]; then return 0; fi
-            for ref in develop nightly; do
+            for ref in "${prefix}develop" "${prefix}nightly"; do
               k=$(label_of "$repo:$ref" ai.xsecurity.source-key)
               # One line exactly: a multi-architecture image whose
               # halves disagree about their source is not a match for
@@ -227,9 +239,12 @@ jobs:
           # wrong bytes under a name people deploy.
           ghost_have=$(have ghost "$ghost_key" || true)
           oddjob_have=$(have oddjob "$odd_tree" || true)
+          ghidra_have=$(have oddjob "$ghidra_key" ghidra- || true)
           {
             echo "ghost_have=$ghost_have"
             echo "oddjob_have=$oddjob_have"
+            echo "ghidra_have=$ghidra_have"
+            echo "ghidra_build=$([ -n "$ghidra_have" ] && echo false || echo true)"
             echo "ghost_build=$([ -n "$ghost_have" ] && echo false || echo true)"
             echo "oddjob_build=$([ -n "$oddjob_have" ] && echo false || echo true)"
           } >> "$GITHUB_OUTPUT"
@@ -248,6 +263,7 @@ jobs:
             echo "|---|---|---|"
             echo "| ghost | \`${{ steps.k.outputs.ghost_key }}\` | ${{ steps.k.outputs.ghost_build == 'true' && 'build' || 'retag existing' }} |"
             echo "| oddjob | \`${{ steps.k.outputs.oddjob_key }}\` | ${{ steps.k.outputs.oddjob_build == 'true' && 'build' || 'retag existing' }} |"
+            echo "| ghidra | \`${{ steps.k.outputs.ghidra_key }}\` | ${{ steps.k.outputs.ghidra_build == 'true' && 'build' || 'retag existing' }} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # One job per architecture, each on a runner of that architecture.
@@ -421,3 +437,79 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           .github/scripts/publish.sh ghost  "$GHOST_BUILD"  "$GHOST_HAVE"
           .github/scripts/publish.sh oddjob "$ODDJOB_BUILD" "$ODDJOB_HAVE"
+
+  # The Ghidra worker, on its own from here: a failure or a slow build in these
+  # two leaves the app and ghost images alone. No layer cache, because it is
+  # built only when ghidra/ changes and the cache would be gigabytes.
+  ghidra-build:
+    needs: plan
+    if: needs.plan.outputs.ghidra_build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: ghidra
+        id: ghidra
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v6
+        with:
+          context: ./ghidra
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            ai.xsecurity.source-key=${{ needs.plan.outputs.ghidra_key }}
+          outputs: type=image,name=docker.io/cr0n1cx/oddjob,push-by-digest=true,name-canonical=true,push=true
+
+      - name: Hand the digest to the merge
+        env:
+          DIGEST: ${{ steps.ghidra.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          echo "$DIGEST" > "/tmp/digests/ghidra-$ARCH"
+
+      # Not `digests-*`, which is what the publish job above collects.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghidra-digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  ghidra-publish:
+    needs: [plan, ghidra-build]
+    if: always() && needs.plan.result == 'success' && !contains(fromJSON('["failure", "cancelled"]'), needs.ghidra-build.result)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.ghidra-build.result == 'success'
+        with:
+          path: /tmp/digests
+          pattern: ghidra-digests-*
+          merge-multiple: true
+      - name: Name the image
+        env:
+          POINTER: ${{ needs.plan.outputs.pointer }}
+          BUILD: ${{ needs.plan.outputs.ghidra_build }}
+          HAVE: ${{ needs.plan.outputs.ghidra_have }}
+          REPO: oddjob
+          TAG_PREFIX: ghidra-
+        run: .github/scripts/publish.sh ghidra "$BUILD" "$HAVE"

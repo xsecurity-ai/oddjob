@@ -55,6 +55,7 @@ PAGES: dict[str, list[tuple[str, str]]] = {
         ("docs/reference-importing.md", "Importing"),
         ("docs/reference-software.md", "Software and CVEs"),
         ("docs/repositories.md", "Repositories"),
+        ("docs/binaries.md", "Binaries"),
         ("docs/reference-agent.md", "Agent and Slack"),
         ("docs/reference-ui.md", "Web UI"),
         ("docs/trash.md", "Trash"),

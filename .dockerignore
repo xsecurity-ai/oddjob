@@ -22,6 +22,7 @@ backend/data/repos/
 
 docs/
 .github/
+ghidra/
 **/*.md
 !README.md
 # Shipped skills ARE runtime data: GET /api/software/guide reads

@@ -45,10 +45,14 @@ built=${2:?missing built flag}
 have=${3-}
 : "${POINTER:?POINTER not set}"
 
-repo="docker.io/cr0n1cx/$img"
+# An image kept in another's repository gives that name as REPO, and marks its
+# tags with TAG_PREFIX so that it never moves the other one's.
+name=${REPO:-$img}
+repo="docker.io/cr0n1cx/$name"
+tag="${TAG_PREFIX:-}$POINTER"
 
 note() {
-    echo "| \`cr0n1cx/$img\` | \`$POINTER\` | \`${1:0:19}…\` | $2 |" \
+    echo "| \`cr0n1cx/$name\` | \`$tag\` | \`${1:0:19}…\` | $2 |" \
         >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
@@ -71,11 +75,11 @@ if [ "$built" = "true" ]; then
     # starts failing and the tag looks fine from an amd64 laptop.
     if [ ${#refs[@]} -lt 2 ]; then
         echo "::error::$img has only ${#refs[@]} architecture(s): ${refs[*]}." \
-             "Publishing that under :$POINTER would drop an architecture." >&2
+             "Publishing that under :$tag would drop an architecture." >&2
         exit 1
     fi
     echo "assembling $img from ${#refs[@]} architectures"
-    docker buildx imagetools create --tag "$repo:$POINTER" "${refs[@]}"
+    docker buildx imagetools create --tag "$repo:$tag" "${refs[@]}"
     how=built
 else
     # Nothing was built, so there must be something to point at. The
@@ -86,15 +90,15 @@ else
     if [ -z "$have" ]; then
         echo "::error::$img was not built and no existing digest was given." \
              "The plan job must output a digest whenever it skips a build," \
-             "or :$POINTER would silently keep its old bytes." >&2
+             "or :$tag would silently keep its old bytes." >&2
         exit 1
     fi
     echo "retagging $img from $have"
-    docker buildx imagetools create --tag "$repo:$POINTER" "$repo@$have"
+    docker buildx imagetools create --tag "$repo:$tag" "$repo@$have"
     how=retagged
 fi
 
-digest=$(docker buildx imagetools inspect "$repo:$POINTER" \
+digest=$(docker buildx imagetools inspect "$repo:$tag" \
           --format '{{json .Manifest.Digest}}' | tr -d '"')
 note "$digest" "$how"
-echo "cr0n1cx/$img:$POINTER is $digest ($how)"
+echo "cr0n1cx/$name:$tag is $digest ($how)"

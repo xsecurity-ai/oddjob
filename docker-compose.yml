@@ -160,6 +160,8 @@ services:
       # first boot. Set it to share one key across replicas.
       ODDJOB_SECRET: ${ODDJOB_SECRET:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # What the optional Ghidra worker below signs in with. Empty is off.
+      ODDJOB_GHIDRA_SECRET: ${ODDJOB_GHIDRA_SECRET:-}
       # The host port of the TLS proxy, for the PAC file: a browser needs
       # the published number, which the container cannot see.
       ODDJOB_PROXY_TLS_PUBLIC_PORT: ${PROXY_TLS_PORT:-8444}
@@ -220,6 +222,48 @@ services:
       # not start at all -- which takes Oddjob down, not just
       # the proxy. `ss -ltn | grep 8444` first.
       - "${PROXY_TLS_BIND_ADDRESS:-0.0.0.0}:${PROXY_TLS_PORT:-8444}:8444"
+
+    networks: [default, ghidra]
+
+  # Ghidra, reading programs people upload. Off unless asked for:
+  #   docker compose --profile ghidra up -d
+  # Needs ODDJOB_GHIDRA_SECRET in .env. See docs/binaries.md.
+  #
+  # The files are hostile and may take this container over, so it has no route
+  # out, no database, nothing on disk that outlives one file, and no privilege.
+  # Run one: a second would take the first one's work away.
+  ghidra:
+    profiles: [ghidra]
+    image: ${GHIDRA_IMAGE:-oddjob-ghidra:local}
+    build:
+      context: ./ghidra
+    restart: unless-stopped
+    environment:
+      ODDJOB_URL: http://app:8000
+      ODDJOB_GHIDRA_SECRET: ${ODDJOB_GHIDRA_SECRET:-}
+      GHIDRA_HEAP: ${GHIDRA_HEAP:-2G}
+    networks: [ghidra]
+    read_only: true
+    tmpfs:
+      - /work:uid=10001,gid=10001,mode=0700,size=3g,noexec,nosuid,nodev
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # The working disk is memory, and counts.
+    mem_limit: ${GHIDRA_MEMORY:-4g}
+    memswap_limit: ${GHIDRA_MEMORY:-4g}
+    cpus: ${GHIDRA_CPUS:-2}
+    pids_limit: 256
+
+networks:
+  default:
+  # Only the app and the worker, and no way out.
+  ghidra:
+    internal: true
+    driver_opts:
+      # `isolated` (Docker 28 and later) also takes away the host's own address
+      # on this network. Older versions refuse the word, so it is a choice.
+      com.docker.network.bridge.gateway_mode_ipv4: ${GHIDRA_GATEWAY_MODE:-nat}
 
 volumes:
   pgdata:

@@ -61,6 +61,8 @@ else
     # password somebody reuses.
     PW="$(openssl rand -base64 30 | tr -d '\n/+=' | cut -c1-32)"
     sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=${PW}|" .env
+    # Used only when the Ghidra worker is started (docs/binaries.md).
+    sed -i "s|^ODDJOB_GHIDRA_SECRET=.*|ODDJOB_GHIDRA_SECRET=$(openssl rand -hex 32)|" .env
     grep -q '^BIND_ADDRESS=' .env \
         && sed -i "s|^BIND_ADDRESS=.*|BIND_ADDRESS=127.0.0.1|" .env \
         || echo "BIND_ADDRESS=127.0.0.1" >> .env

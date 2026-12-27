@@ -1487,6 +1487,59 @@ class RepositoryDependency(Base):
     advisories: Mapped[str | None] = mapped_column(Text)
 
 
+class Binary(Base, TimestampMixin):
+    """A compiled program people collected, for Ghidra to read. app/binaries.py.
+
+    Unique by content in a project, which is also what makes one analysis per
+    file. `sha256` is null only while the file is still arriving.
+    """
+    __tablename__ = "binaries"
+    __table_args__ = (
+        UniqueConstraint("project_id", "sha256", name="uq_binary_project_sha256"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    size: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    sha1: Mapped[str | None] = mapped_column(String(40))
+    md5: Mapped[str | None] = mapped_column(String(32))
+    created_by: Mapped[str | None] = mapped_column(String(128))
+
+    #: uploading | new | queued | running | done | failed
+    status: Mapped[str] = mapped_column(
+        String(12), default="uploading", server_default="uploading", index=True)
+    #: Why it failed.
+    detail: Mapped[str | None] = mapped_column(Text)
+    requested_by: Mapped[str | None] = mapped_column(String(128))
+    requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: How long this run may take.
+    seconds: Mapped[int | None] = mapped_column(Integer)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    #: SHA-256 of what the worker was given to name this run.
+    ticket_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+
+
+class BinaryPart(Base):
+    """A sealed piece of a program, or of what Ghidra said about it.
+
+    `kind` and `n`: `file` in 1 MB pieces; `overview`, `functions` and
+    `strings`, one each; and `code`, one per function, numbered as in
+    `functions`. Nothing here can be searched by the database, on purpose.
+    """
+    __tablename__ = "binary_parts"
+
+    binary_id: Mapped[int] = mapped_column(
+        ForeignKey("binaries.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12), primary_key=True)
+    n: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sealed: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 class SoftwareCleanup(Base):
     """What one step of a software cleanup removed, so it can be put back (#13).
 

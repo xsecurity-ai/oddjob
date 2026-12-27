@@ -193,6 +193,10 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
     "Says which source code may be read, from where and with what credential": (
         "PATCH /api/repositories/{repo_id}", "POST /api/repositories/{repo_id}/authorize",
         "POST /api/repositories/upload"),
+    "Takes in, or removes for good, a program people collected": (
+        "POST /api/binaries", "DELETE /api/binaries/{binary_id}"),
+    "Called by the Ghidra worker with its own secret": (
+        "POST /api/ghidra/next", "POST /api/ghidra/result"),
     "Ties a repository to a host, which a person confirms from a suggestion": (
         "POST /api/repositories/{repo_id}/leads/{lead_id}",
         "POST /api/repositories/{repo_id}/links",
@@ -321,6 +325,8 @@ MATRIX = (
     ("Repositories", "list_repositories", "get_repository list_repository_files "
      "read_repository_file search_repository", "add_repository",
      "pull_repository scan_repository test_from_source", "delete_repository"),
+    ("Binaries", "list_binaries", "binary_overview binary_functions read_function "
+     "binary_strings", "analyze_binary", "", ""),
     ("AI source checks", "", "get_source_checks", "estimate_source_checks", "", ""),
     ("Target intel", "intel_ls", "intel_read", "intel_change", "intel_change",
      "delete_intel_files"),

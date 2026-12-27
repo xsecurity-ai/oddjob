@@ -84,6 +84,11 @@ PUBLIC_EXACT = {
     # The one-time token is the credential here; there is no identity yet.
     "/api/ghosts/enroll",
     "/api/ghosts/enrol",      # the old spelling, still answered
+    # The Ghidra worker, which holds a secret of its own and no session. All
+    # three check it (`routers/binaries.py`), and it opens nothing else.
+    "/api/ghidra/next",
+    "/api/ghidra/file",
+    "/api/ghidra/result",
 }
 
 PUBLIC_PREFIX = (

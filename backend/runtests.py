@@ -309,6 +309,8 @@ SUITES = [
     "tests/repotest.py",
     "tests/repoaitest.py",
     "tests/repochecktest.py",
+    # Programs, and the Ghidra worker's three calls.
+    "tests/binariestest.py",
     "tests/trapstest.py",
     "tests/vulnlifecycletest.py",
     "tests/vulndedupetest.py",
@@ -413,6 +415,7 @@ SUITE_ENV = {
                               "ODDJOB_STANDING_ORDERS": "0"},
     "tests/repoaitest.py": {"ODDJOB_MISSION_WORKER": "0",
                             "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/binariestest.py": {"ODDJOB_GHIDRA_SECRET": "7e" * 32},
     # A 1 MiB result limit, so the suite can send results over it without
     # pushing hundreds of MB through the test server (#470).
     "tests/ingestmemtest.py": {"ODDJOB_MAX_RESULT_BYTES": str(1024 * 1024)},

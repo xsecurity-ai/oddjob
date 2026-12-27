@@ -38,6 +38,7 @@ flowchart LR
   API --- W[Background workers]
   Ghost -->|signed, sealed| API
   Ghost --> T[Targets]
+  Ghidra[Ghidra worker<br>optional] -->|own secret| API
   API --> LLM[Model provider]
 ```
 
@@ -45,6 +46,8 @@ flowchart LR
   built UI, MCP and the live event stream, and runs the workers.
 - **PostgreSQL** holds everything, including the Ghost queue. There is no broker.
 - **Ghosts** connect out to the app. They verify it, and it verifies them.
+- **The Ghidra worker** is optional and separate, because the programs it reads are
+  hostile. It asks the app for one file at a time and holds nothing else.
 - **The model** is whichever provider the site or project chose. It acts only
   through tools.
 
@@ -70,6 +73,7 @@ flowchart LR
 | Which target a name or address means | `targetlookup.py`, `hosts.py`, `addresses.py` |
 | Seen, but not being tested | `collateral.py` |
 | Which files a code finding is in | `fileidentity.py` |
+| Programs, and the Ghidra worker's answers | `binaries.py`, `routers/binaries.py`; the worker is `ghidra/` |
 | Knowledge | `intel/`, `logbook.py`, `dossier.py`, `lineage.py` |
 | The AI | `agent/`: `tools.py`, `providers.py`, `missions.py`, `sessions.py` |
 | Slack | `slack.py`, `slackchat.py`, `slackcmd.py` |
