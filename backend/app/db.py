@@ -11,6 +11,7 @@ import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+from alembic.util import CommandError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from .models import Base
@@ -176,27 +177,54 @@ def _head() -> str:
     return ScriptDirectory.from_config(_alembic_config()).get_current_head()
 
 
-def _state(sync_conn) -> tuple[str | None, bool]:
-    """-> (current revision, whether the app's tables already exist)."""
+def _revision(sync_conn) -> str | None:
+    """The database's revision; None when it is empty."""
     from alembic.runtime.migration import MigrationContext
-    from sqlalchemy import inspect
-    rev = MigrationContext.configure(sync_conn).get_current_revision()
-    populated = inspect(sync_conn).has_table("targets")
-    return rev, populated
+    check_revision(sync_conn)
+    return MigrationContext.configure(sync_conn).get_current_revision()
 
 
-def _stamp(sync_conn, rev: str) -> None:
-    """Record a revision without running it.
+class DatabaseRefused(CommandError):
+    """The database is at a revision these migrations cannot start from.
 
-    Needed for a database that predates Alembic: its tables are already
-    there, so running the baseline migration would fail on CREATE TABLE.
-    The drift check immediately afterwards is what verifies the assumption
-    that such a database really is at the baseline.
+    A CommandError, so that the alembic CLI prints the sentence and nothing
+    else.
+    """
+
+
+def check_revision(sync_conn) -> None:
+    """Raise DatabaseRefused unless the migrations here can upgrade this
+    database. Reads only.
+
+    The baseline migration replaced the ones before it, so a database at one
+    of those has no path to head. Alembic's own answer is "Can't locate
+    revision", which says neither what is wrong nor what to do.
     """
     from alembic.runtime.migration import MigrationContext
-    ctx = MigrationContext.configure(sync_conn)
-    ctx.stamp(__import__("alembic.script", fromlist=["ScriptDirectory"])
-              .ScriptDirectory.from_config(_alembic_config()), rev)
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import inspect
+    script = ScriptDirectory.from_config(_alembic_config())
+    at = set(MigrationContext.configure(sync_conn).get_current_heads())
+    if not at:
+        if inspect(sync_conn).has_table("targets"):
+            raise DatabaseRefused(
+                "The database has Oddjob's tables but no recorded revision, so "
+                "it is too old for this version of Oddjob: restore a backup "
+                "with an older image.")
+        return
+    unknown = at - {r.revision for r in script.walk_revisions()}
+    if not unknown:
+        return
+    rev = ", ".join(sorted(unknown))
+    replaced = set((Path(script.dir) / "squashed.txt").read_text().split())
+    if unknown & replaced:
+        raise DatabaseRefused(
+            f"The database is at revision {rev}, which is too old for this "
+            f"version of Oddjob: restore a backup with an older image.")
+    raise DatabaseRefused(
+        f"The database is at revision {rev}, which this version of Oddjob does "
+        f"not know: it was probably written by a newer version, so use that "
+        f"image or a newer one.")
 
 
 def _upgrade(sync_conn) -> None:
@@ -212,17 +240,8 @@ AUTO_MIGRATE = os.environ.get("ODDJOB_AUTO_MIGRATE", "1") not in ("0", "false", 
 async def init_db() -> None:
     head = _head()
 
-    async with engine.begin() as conn:
-        rev, populated = await conn.run_sync(_state)
-        if rev is None and populated:
-            # Predates Alembic. Adopt it at the baseline rather than
-            # trying to create tables that are already there. Same
-            # transaction as its drift check, so a database that is not
-            # really at the baseline is refused without being stamped.
-            await conn.run_sync(_stamp, head)
-            await conn.run_sync(_check_drift)
-            print(f"adopted an existing database at revision {head[:12]}")
-            return
+    async with engine.connect() as conn:
+        rev = await conn.run_sync(_revision)
 
     if rev != head:
         # `rev is None` here means brand new: build it from the migrations
@@ -235,8 +254,7 @@ async def init_db() -> None:
         # connect(), not begin(): Alembic must own the transaction. A
         # migration that builds an index CONCURRENTLY leaves it through
         # autocommit_block(), which asserts when the transaction was
-        # opened by somebody else -- so inside begin() no database could
-        # be migrated past b4f0fdbcb408 by the app.
+        # opened by somebody else.
         async with engine.connect() as conn:
             await conn.run_sync(_upgrade)
         if rev is not None:

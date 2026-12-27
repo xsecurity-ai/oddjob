@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from .agentseal import AgentSeal
-from .db import init_db
+from .db import DatabaseRefused, init_db
 from .gatekeeper import NOT_FOUND_HTML, Gatekeeper, wants_html
 from .intel import IntelError
 from .resultcap import ResultCap
@@ -123,7 +123,14 @@ async def lifespan(app: FastAPI):
     from . import gctune
     if (thr := gctune.apply_threshold()) is not None:
         print(f"gc thresholds set to {thr} (ODDJOB_GC_THRESHOLD)")
-    await init_db()
+    try:
+        await init_db()
+    except DatabaseRefused as e:
+        # Raised further, this is one sentence under forty lines of
+        # traceback. Nothing is running yet, so there is nothing to unwind.
+        # 3 is uvicorn's own code for a startup that failed.
+        print(f"oddjob: {e}", file=sys.stderr, flush=True)
+        os._exit(3)
     # The built-in report packs, cloned into rows so a report can pin a
     # revision of them. Idempotent: a restart appends nothing unless the
     # shipped content actually changed. This replaced the retired report

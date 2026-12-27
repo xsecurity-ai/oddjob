@@ -5,11 +5,6 @@ reads ODDJOB_DATABASE_URL, refuses anything that is not Postgres, and
 turns a pasted `postgresql://` into the async driver. Duplicating that
 logic in a second place is how the migration runner ends up pointed at a
 different database than the application.
-
-Some old revisions still carry `if sqlite:` branches. They are dead
-(nothing can connect to SQLite any more) and are left in place rather
-than edited, because production has already run those revisions and a
-migration is history, not code to tidy.
 """
 from __future__ import annotations
 
@@ -27,7 +22,7 @@ from alembic import context
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.db import DATABASE_URL  # noqa: E402
+from app.db import DATABASE_URL, check_revision  # noqa: E402
 from app.models import Base  # noqa: E402
 
 config = context.config
@@ -49,7 +44,7 @@ target_metadata = Base.metadata
 #: only the migration creates. Not declaring them makes autogenerate
 #: want to DROP them, which is how this was discovered.
 #:
-#: So they are owned by migration `e7a3f92c81d4` alone and excluded
+#: So they are owned by the baseline migration alone and excluded
 #: from comparison here. The cost of that is real and worth stating:
 #: nothing will tell you if one is dropped by hand. (They were kept out
 #: of the models originally because the tests ran on SQLite; moving
@@ -127,6 +122,10 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
+    # Before Alembic looks, so that every way in gives the same answer.
+    # Rolled back, because Alembic has to open the transaction itself.
+    check_revision(connection)
+    connection.rollback()
     _configure(connection)
     with context.begin_transaction():
         context.run_migrations()

@@ -14,8 +14,8 @@ the whole cycle, and crash-looped -- retrying the same batch forever and
 never releasing what it accumulated, a contributor to the OOM in #470.
 
 The key is now enforced by a partial UNIQUE index on
-`(target_id, external_id) WHERE external_id IS NOT NULL` (the migration
-in `..._vuln_external_id_unique`). Two helpers live here:
+`(target_id, external_id) WHERE external_id IS NOT NULL`. Two helpers
+live here:
 
 * `upsert_vuln` is the WRITE path -- insert, or amend the existing row,
   and on the race (the loser's INSERT raising `IntegrityError` against
