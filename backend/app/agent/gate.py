@@ -352,6 +352,9 @@ class GateContext:
     #: A model somebody is talking to: a chat, Slack or an MCP client. The
     #: calls of `guard.holds` are then part of Require Approval.
     guarded: bool = False
+    #: Why a call may never be made here, or None. Asked first, so such a call
+    #: is refused rather than left waiting for a person.
+    never: Callable[[str, dict], Awaitable[str | None]] | None = None
     #: What `guard.refusal` has read for this turn, so it reads it once.
     known: dict = field(default_factory=dict, compare=False)
     #: Whose model is calling. An approval outside a thread is bound to them.
@@ -498,7 +501,7 @@ async def decide(tool_name: str, args: dict | None, *,
                   and not await settled(s, ctx.project_id, tool_name, args))
         # Asked whatever `settled` said: that answers Require Approval, and a
         # built-in rule still has its own question.
-        if (ctx.guarded and not policy
+        if (ctx.guarded and not policy and not (ctx.hold and builtin)
                 and await approval_setting(s, tool_name) is not False):
             guarded = guard.holds(tool_name, args)
             builtin, policy = builtin or guarded, guarded is not None
@@ -550,8 +553,23 @@ async def decide(tool_name: str, args: dict | None, *,
             return GateDecision(allow=True, approval_id=approved.id,
                                 decided_by=approved.decided_by)
 
-        who = auto_user = None
-        if unsure is not None:
+        # An agentic session whose project approves by itself never waits,
+        # whatever holds the call. Every refusal is already behind us.
+        who = None
+        auto_user = (await ctx.auto()
+                     if ctx.hold is not None and ctx.auto is not None else None)
+        if auto_user is not None:
+            if unsure is not None and unsure.effect == "deny":
+                # It might have refused this, and nobody is to be asked.
+                s.add(row_for(rule_id=unsure.id, status="denied",
+                              decided_by="rule", decided_at=utcnow()))
+                await s.commit()
+                return GateDecision(
+                    allow=False, decided_by="rule",
+                    reason=(f"Refused: deny rule '{unsure.name}' could not be "
+                            f"checked ({ruling.why}), so this will not run."))
+            who = "auto"
+        elif unsure is not None:
             pass
         elif ctx.key_bypass is not None:
             who = "key"

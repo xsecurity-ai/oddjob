@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import ipv6, redact, roe, targetshare, tooldefs
 from ..cooperate import Slicer
+from ..db import SessionLocal
 from ..events import broker
 from ..models import (
     ROLE_ORDER,
@@ -245,6 +246,37 @@ def holds(tool_name: str, args: dict) -> str | None:
     if (tool_name == "task_ghost"
             and str(args.get("kind") or "").strip().lower() in missionctx.SESSION_HELD):
         return "the agentic session rule for template and fuzzing scans"
+    return None
+
+
+async def never(tool_name: str, args: dict) -> str | None:
+    """Why this unattended turn may never make the call, whoever approves:
+    the checks the route it would go to makes, asked before it can wait."""
+    from fastapi import HTTPException
+
+    from ..routers.agents import _assert_task_in_scope
+    from ..routers.web import replay_never
+    from .tools import task_args_of
+
+    turn = missionctx.turn()
+    if turn is None or tool_name not in ("task_ghost", "replay_request"):
+        return None
+    async with SessionLocal() as s:
+        m = await s.get(AgentMission, turn.mission_id)
+        pr = await s.get(Project, m.project_id)
+        try:
+            if tool_name == "replay_request":
+                return await replay_never(s, turn, pr, args.get("web_id"),
+                                          str(args.get("raw") or ""))
+            kind = str(args.get("kind") or "").strip().lower()
+            task = task_args_of(args.get("targets"), args.get("ports"), args.get("args"))
+            if not task:
+                return None             # the tool says what is missing
+            if why := missionctx.forbidden(turn, kind, task) or roe.refusal(pr, kind):
+                return why
+            await _assert_task_in_scope(s, pr, kind, task)
+        except HTTPException as refused:
+            return str(refused.detail)
     return None
 
 
@@ -838,8 +870,36 @@ async def sweep(session: AsyncSession) -> None:
         if m.status != before:
             changed.add(pr.code)
         await session.commit()
+    changed |= await _release_held(session)
     for code in changed:
         await broker.publish("approvals", action="update", project=code)
+
+
+async def _release_held(session: AsyncSession) -> set[str]:
+    """Calls a session was left waiting on from before its project approved by
+    itself. -> the codes of the engagements that changed. Commits."""
+    rows = (await session.execute(
+        select(Approval, AgentMission.target_id, ApprovalRule.effect)
+        .join(AgentMission, AgentMission.session_id == Approval.session_id)
+        .outerjoin(ApprovalRule, ApprovalRule.id == Approval.rule_id)
+        .where(AgentMission.kind == "session",
+               AgentMission.status.in_(missionctx.ACTIVE),
+               Approval.status == "pending", Approval.tool_name != START_TOOL)
+        .with_for_update(of=Approval, skip_locked=True))).all()
+    codes: set[str] = set()
+    for a, target_id, effect in rows:
+        approver = await auto_approver(session, a.project_id, target_id)
+        if approver is None:
+            continue
+        if effect == "deny":            # held only because it could not be read
+            a.status, a.decided_by = "denied", "rule"
+        else:
+            a.status, a.decided_by = "approved", "auto"
+            a.decided_by_user_id = approver
+        a.decided_at = _now()
+        codes.add((await session.get(Project, a.project_id)).code)
+    await session.commit()
+    return codes
 
 
 # ----------------------------------------------------- before every turn

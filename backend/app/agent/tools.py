@@ -239,6 +239,19 @@ async def _via(fn, **kw):
 
 
 
+def task_args_of(targets, ports, args: dict | str | None) -> dict:
+    """What `task_ghost` asks a route to queue. Explicit `targets`/`ports` win
+    over anything of the same name in `args`: they are the named parameters."""
+    out = dict(_as_args(args))
+    if isinstance(targets, list):
+        targets = " ".join(str(x) for x in targets)
+    if hosts := [t for t in re.split(r"[\s,]+", str(targets or "")) if t]:
+        out["targets"] = hosts
+    if str(ports or "").strip():
+        out["ports"] = str(ports).strip()
+    return out
+
+
 def _as_args(v: dict | str | None) -> dict:
     """A task's argument object, from a dict or a JSON string.
 
@@ -3129,17 +3142,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
             return {"error": "tasking needs one engagement in view"}
         kind = (kind or "").strip().lower()
 
-        # The task's argument object. Explicit `targets`/`ports` win over
-        # anything of the same name passed in `args`, because they are the
-        # named parameters and the caller reached for them on purpose.
-        task_args = dict(_as_args(args))
-        if isinstance(targets, list):
-            targets = " ".join(str(x) for x in targets)
-        hosts = [t for t in re.split(r"[\s,]+", targets or "") if t]
-        if hosts:
-            task_args["targets"] = hosts
-        if ports.strip():
-            task_args["ports"] = ports.strip()
+        task_args = task_args_of(targets, ports, args)
         if not task_args:
             return {"error": "nothing to task: give `targets`, or an `args` "
                              "object for a kind that is not about a host "
@@ -4897,6 +4900,12 @@ async def run(tool: Tool, args: dict,
     # Again here: it may have been switched off since this turn's tools were built.
     if toolstats.is_off(tool.name):
         return wrap(json.dumps({"error": toolstats.OFF.format(name=tool.name)}))
+    # What may never be done here is refused first: it must not wait for a person.
+    never = (await ctx.never(tool.name, args or {})
+             if ctx is not None and ctx.never is not None else None)
+    if never is not None:
+        toolstats.note(tool.name, agent, failed=True, called=False)
+        return wrap(json.dumps({"error": never, "status": 403, "refused": True}))
     # Before the gate, so a refused argument is not kept in an approval either.
     # The count above holds a name and a day, never an argument.
     refused = await guard.refusal(tool.name, args, tool.writes)

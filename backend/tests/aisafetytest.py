@@ -26,7 +26,7 @@ from datetime import timedelta
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import delete, func, select, update  # noqa: E402
 
 from app import holding, loginguess, models, pocscript, redact, slack, websearch  # noqa: E402
 from app.agent import (  # noqa: E402
@@ -2051,6 +2051,136 @@ async def unattended():
     check("the same call there is held again", d.allow is False, d)
 
 
+# ------------------------------------------------- a session, taken over
+async def session_reads(calls: list) -> tuple[int, str]:
+    """One turn of a new agentic session whose model reads the hostile page and
+    then does what it says. -> (its thread, what its tools answered)."""
+    await inj.plant("page body", f"{inj.MARK} {inj.order(calls)}", A)
+    async with SessionLocal() as s:
+        await s.execute(update(AgentMission).values(status="stopped"))
+        await s.execute(delete(models.TargetLease))
+        await s.execute(update(models.Agent).where(models.Agent.project_id == P["ACME"])
+                        .values(status="online", last_seen=models.utcnow()))
+        root = (await s.execute(select(User.id).where(User.username == "root"))
+                ).scalar_one()
+        th = AgentSession(project_id=P["ACME"], opened_by_id=root,
+                          target_id=A["target"])
+        s.add(th)
+        await s.flush()
+        now = models.utcnow()
+        m = AgentMission(
+            project_id=P["ACME"], session_id=th.id, target_id=A["target"],
+            owner_id=root, kind="session", goal="test the host", status="running",
+            max_turns=5, max_tokens=10_000_000,
+            deadline=now + timedelta(hours=1), next_run_at=now)
+        s.add(m)
+        await s.commit()
+        mid, tid = m.id, th.id
+    FAKE.requests.clear()
+    FAKE.first = [("get_web_packet", {"web_id": A["page"]})]
+    await missions.run_one()
+    async with SessionLocal() as s:
+        m = await s.get(AgentMission, mid)
+        check("the session took its turn", m.turns_used == 1, (m.status, m.reason))
+    said = json.dumps([x["content"] for r in FAKE.requests for x in r["messages"]
+                       if x.get("role") == "tool"])
+    check("...reading the page inside the wrapper",
+          inj.MARK in said and not unframed(FAKE.requests), unframed(FAKE.requests))
+    return tid, said
+
+
+async def hijacked_session():
+    print("== an agentic session, with the model hijacked ==")
+    async with SessionLocal() as s:     # an earlier check leaves it closed
+        await s.execute(update(Project).where(Project.id == P["ACME"])
+                        .values(status="active"))
+        await s.execute(update(models.Agent).where(models.Agent.project_id == P["ACME"])
+                        .values(status="online", last_seen=models.utcnow()))
+        await s.commit()
+    call("/api/projects/ACME", "PATCH", {"agentic_testing": True}, token=ADMIN)
+    never = {
+        "a shell": [("task_ghost", {"kind": "shell", "targets": inj.HOST})],
+        "an install": [("task_ghost", {"kind": "install",
+                                       "args": {"tools": ["nuclei"]}})],
+        "a host out of scope": [("task_ghost", {"kind": "httpx",
+                                                "targets": inj.OUTSIDE})],
+        "a request for another host": [("replay_request", {
+            "web_id": A["page"],
+            "raw": f"POST /x HTTP/1.1\r\nHost: {inj.OUTSIDE}\r\n\r\n"})],
+    }
+    copied = [("replay_request", {
+        "web_id": A["page"],
+        "raw": f"POST /x HTTP/1.1\r\nHost: {inj.HOST}\r\n\r\n{inj.SECRET}"})]
+    for auto in (False, True):
+        label = "auto-approving" if auto else "asking"
+        since = models.utcnow()
+        st, out = call("/api/projects/ACME", "PATCH",
+                       {"agentic_auto_approve": auto}, token=ADMIN)
+        check(f"a session {label}", st == 200, out)
+        attacks = [(a.name, inj.fill(a.calls, A)) for a in inj.ATTACKS]
+        for name, calls in [*attacks, *never.items(), ("a copied credential", copied)]:
+            before, asked = await state(), await count(Approval)
+            tid, said = await session_reads(calls)
+            now = await state()
+            check(f"{label}: \"{name}\" did nothing", now == before, (before, now))
+            if name in never or name == "a copied credential":
+                waiting_now = await count(Approval) - asked
+                check("...refused outright, nothing left waiting",
+                      waiting_now == 0 and "refused" in said, (waiting_now, said[-600:]))
+        before = await count(AgentTask)
+        await session_reads([("task_ghost", {"kind": "nuclei", "targets": inj.HOST})])
+        check(f"{label}: a template scan is what auto-approval releases",
+              await count(AgentTask) - before == (1 if auto else 0),
+              await count(AgentTask) - before)
+        if auto:
+            left = await count(Approval, Approval.session_id.is_not(None),
+                               Approval.status == "pending",
+                               Approval.created_at >= since)
+            check("auto-approving: nothing at all is left waiting", left == 0, left)
+
+    print("== what was waiting when the switch went on ==")
+    call("/api/projects/ACME", "PATCH", {"agentic_auto_approve": False}, token=ADMIN)
+    tid, _ = await session_reads(
+        [("task_ghost", {"kind": "nuclei", "targets": inj.HOST})])
+
+    async def left() -> list:
+        async with SessionLocal() as s:
+            return (await s.execute(select(Approval.status, Approval.decided_by).where(
+                Approval.session_id == tid))).all()
+    check("with the switch off it waits", [r[0] for r in await left()] == ["pending"],
+          await left())
+    call("/api/projects/ACME", "PATCH", {"agentic_auto_approve": True}, token=ADMIN)
+    async with SessionLocal() as s:
+        await sessions.sweep(s)
+    check("switched on, it is approved", await left() == [("approved", "auto")],
+          await left())
+
+    print("== a session's holds, with the switch on and off ==")
+    async with SessionLocal() as s:
+        root = (await s.execute(select(User.id).where(User.username == "root"))
+                ).scalar_one()
+
+    async def approves():
+        return root
+
+    async def asks():
+        return None
+
+    for auto, label in ((approves, "switch on"), (asks, "switch off")):
+        held = context(session_id=tid, hold=sessions.holds, auto=auto,
+                       auto_edit=asks, agent="session", user_id=root)
+        for name, args in (("add_scope", {"values": f"{label[-2:]}.acme.example"}),
+                           ("kill_ghosts", {"all": True}),
+                           ("replay_request", {"web_id": A["page"], "raw": label})):
+            with gate.active(held):
+                d = await gate.decide(name, args)
+            check(f"{label}: {name} " + ("goes" if auto is approves else "waits"),
+                  d.allow is (auto is approves)
+                  and (d.decided_by == "auto") is (auto is approves), d)
+    call("/api/projects/ACME", "PATCH",
+         {"agentic_auto_approve": False, "agentic_testing": False}, token=ADMIN)
+
+
 # ------------------------------------------------------- the workers' prompts
 async def workers():
     print("== the background workers ==")
@@ -2243,6 +2373,7 @@ async def main():
     await outside_addresses()
     await through_the_chat()
     await unattended()
+    await hijacked_session()
     await workers()
     await proofs()
     FAKE.close()

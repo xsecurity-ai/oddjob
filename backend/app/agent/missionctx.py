@@ -138,6 +138,10 @@ def filing(mission_id: int | None) -> Iterator[None]:
         MISSION_ORIGIN.reset(token)
 
 
+def turn() -> Turn | None:
+    return _TURN.get()
+
+
 def current() -> int | None:
     """The mission this call belongs to, or None for everything else."""
     turn = _TURN.get()
@@ -187,6 +191,17 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
     turn = _TURN.get()
     if turn is None:
         return None
+    if why := forbidden(turn, kind, args):
+        return why
+    if why := await halted(session, turn, lock=True):
+        return f"not queued: {why}"
+    if why := await _leased(session, args or {}):
+        return f"not queued: {why}"
+    return None
+
+
+def forbidden(turn: Turn, kind: str, args: dict | None) -> str | None:
+    """Why this turn may never queue such a task, whatever anybody approves."""
     if turn.names is None:
         what, allowed = "a mission", TASK_KINDS
     elif turn.port is not None:
@@ -215,10 +230,6 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
             if ports and ports != str(turn.port):
                 return (f"this session is confined to port {turn.port}; "
                         f"`ports` must be left out or exactly {turn.port}")
-    if why := await halted(session, turn, lock=True):
-        return f"not queued: {why}"
-    if why := await _leased(session, args or {}):
-        return f"not queued: {why}"
     return None
 
 
@@ -268,6 +279,15 @@ async def replay_refusal(session: AsyncSession, host: str,
     turn = _TURN.get()
     if turn is None:
         return None
+    if why := replay_forbidden(turn, host, port):
+        return why
+    if why := await halted(session, turn, lock=True):
+        return f"not queued: {why}"
+    return None
+
+
+def replay_forbidden(turn: Turn, host: str, port: int | None) -> str | None:
+    """The same for a hand-written request to `host`."""
     if turn.names is None:
         return "a mission may not replay requests"
     if host.strip("[]").lower() not in turn.names:
@@ -275,8 +295,6 @@ async def replay_refusal(session: AsyncSession, host: str,
     if turn.port is not None and port is not None and port != turn.port:
         return (f"this session is confined to port {turn.port}; "
                 f"{host}:{port} is not it")
-    if why := await halted(session, turn, lock=True):
-        return f"not queued: {why}"
     return None
 
 

@@ -34,8 +34,8 @@ scope, rules of engagement and approval rules as before. A job stays on one
 Ghost; if that Ghost goes away, its queued tasks go to any other. Work whose
 targets are only on IPv6 is not pinned to a Ghost without working IPv6.
 
-A chat turn runs under the chat's approval rules, and so does a plain AI task.
-An agentic session runs under its own: see [Agentic testing](agentic.md).
+A chat turn, an AI task and an agentic session run under the same approval rules.
+A session also has holds of its own: see [Agentic testing](agentic.md).
 
 The server still makes these connections itself. None is a tool a model can
 call, or goes to a third party or your own infrastructure:

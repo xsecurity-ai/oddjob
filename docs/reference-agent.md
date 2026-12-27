@@ -231,7 +231,21 @@ The rules are `backend/app/agent/guard.py`, asked for every call in `tools.run` 
 for the MCP server, in `routers/toolcatalog.py`. What waits is part of
 [Require Approval](agentic.md#require-approval): a site admin can switch it off for one
 tool, and Turbo or *Skip approvals* on a key releases it. What is refused, nothing
-releases. A session has its own holds (`sessions.py`) and a mission a short tool list.
+releases.
+
+A mission runs under the same rules as a chat. So does an agentic session, which
+also has holds of its own (`sessions.holds`). In both, what the task or replay
+route would never accept from it is refused before anything can wait for a person
+(`sessions.never`).
+
+With **Auto-approve agentic testing** on, a session never waits: every hold in it
+(its own, the holds here, Require Approval and operator `require` rules) is
+approved and recorded as `auto` under the person who switched it on. Calls already
+waiting are released too. What remains are refusals: scope, rules of engagement,
+deny rules (a call one cannot be checked against is refused; starting a session
+then still waits for a person), a stored credential or the
+client's name in an argument, password guessing, and task kinds a session may not
+queue. With the switch off, holds wait.
 
 ### Password guessing
 
