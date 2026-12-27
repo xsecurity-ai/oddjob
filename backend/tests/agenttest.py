@@ -4071,7 +4071,7 @@ check("get_finding returns the finding in full",
 _g = _aio.run(_in_project("POCQ", "get_finding", finding_id=_vid))
 check("...and not from another engagement", "error" in (_g or {}), str(_g)[:120])
 _t = _aio.run(_in_project("POCP", "triage_findings", finding_ids=[_vid, 99999999],
-                          triage="false_positive", note="catch-all 200s"))
+                          triage="verified_benign", note="catch-all 200s"))
 check("triage_findings records the verdict",
       (_t or {}).get("changed") == 1 and (_t or {}).get("refused") == [99999999],
       str(_t)[:160])
@@ -4085,7 +4085,7 @@ _s = _aio.run(_in_project("POCP", "set_finding_severity", finding_id=_vid,
 check("set_finding_severity moves it", (_s or {}).get("changed") == 1, str(_s)[:160])
 _st, _one = call(f"/api/vulns/{_vid}", token=admin)
 check("...and both stick",
-      (_one or {}).get("triage") == "false_positive"
+      (_one or {}).get("triage") == "verified_benign"
       and (_one or {}).get("severity") == "low", str(_one)[:160])
 check("...marked operator-set with its reason, so no import undoes it (#526)",
       (_one or {}).get("severity_source") == "operator"
@@ -4095,14 +4095,14 @@ check("...and the triage note is stored on the finding with who and when (#533)"
       and (_one or {}).get("triage_by") and (_one or {}).get("triage_at"),
       str(_one)[:300])
 _t = _aio.run(_in_project("POCP", "triage_findings", finding_ids=[_vid],
-                          triage="false_positive", note="re-checked: still catch-all"))
+                          triage="verified_benign", note="re-checked: still catch-all"))
 check("triage_findings with the same verdict and a new note records the note alone",
       (_t or {}).get("changed") == 0 and (_t or {}).get("noted") == 1, str(_t)[:160])
 check("...and it replaces the stored note",
       (call(f"/api/vulns/{_vid}", token=admin)[1] or {}).get("triage_note")
       == "re-checked: still catch-all")
 _t = _aio.run(_in_project("POCP", "triage_findings", finding_ids=[_vid],
-                          triage="false_positive", note="x" * 4001))
+                          triage="verified_benign", note="x" * 4001))
 check("triage_findings refuses an over-long note in a sentence",
       "error" in (_t or {}) and "4000" in str((_t or {}).get("error")), str(_t)[:160])
 

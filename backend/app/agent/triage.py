@@ -20,8 +20,9 @@ live-secret check, can tell them from a person's.
                      never one.
     needs_investigating   everything else
 
-On an existing vulnerability a verdict only sets triage. Nothing is ever
-deleted here; keeping a disproved candidate out of the list is the
+On an existing vulnerability a verdict only sets triage. One found to be a
+false positive then goes to the trash (app/trash.py), like any other, and can
+be restored from it; keeping a disproved candidate out of the list is the
 validator's job.
 
 Findings that carry a credential are left to the secret validators: their
@@ -38,11 +39,12 @@ from datetime import UTC, datetime
 
 from sqlalchemy import case, select
 
-from .. import holding, pocscript
+from .. import holding, pocscript, trash
 from ..db import SessionLocal
 from ..events import broker
 from ..models import SEVERITIES, FindingSecret, Poc, Project, Target, Vuln
 from ..timeline import record
+from ..triagecounts import FALSE_POSITIVE
 from ..vulnquery import TRIAGE_NOTE_MAX, record_triage
 from . import untrusted
 from .llmcontent import add_call
@@ -177,6 +179,8 @@ async def one(pid: int) -> str:
             v.ai_triage_queued_at = None
             await session.commit()
             await broker.publish("vulns", action="update", project=project.code)
+            if settled and settled[0] == FALSE_POSITIVE:
+                trash.worker.wake()
             return "done"
         if not await session.run_sync(holding.model_ready, project):
             return "empty"

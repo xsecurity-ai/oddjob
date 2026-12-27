@@ -2389,6 +2389,9 @@ async def triage_vulns(ids: list[int], triage: str,
     that the key cannot write to, `changed` counts the ones whose verdict
     actually moved, and `noted` the ones whose verdict was already right
     and took the new note. Up to 5000 ids per call.
+
+    A false positive goes to the project's trash, which `trash_ids` names, and
+    out of every list. Restoring it clears the verdict.
     """
     clean = [int(i) for i in ids or []]
     if not clean:

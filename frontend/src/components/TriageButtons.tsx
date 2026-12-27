@@ -14,12 +14,13 @@
  */
 import { Box, Chip, CircularProgress, Tooltip, alpha } from '@mui/material'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { api, type VulnDetail } from '../lib/api'
+import { api, type TriageResult, type VulnDetail } from '../lib/api'
 import { severityKey } from '../lib/severity'
 import {
   TRIAGE_COLOR, TRIAGE_LABEL, TRIAGE_REFUSED_WHY, needsChange, triageAction,
   triageKey, verdictOf,
 } from '../lib/triage'
+import { sayTrashed } from '../lib/trash'
 import { useOptimistic } from '../lib/useOptimistic'
 import { neon } from '../theme'
 
@@ -47,7 +48,7 @@ export async function invalidateTriage(qc: QueryClient): Promise<void> {
     .map((key) => qc.invalidateQueries({ queryKey: [key] })))
   // Counts elsewhere that leave out dismissed findings (#12). Not awaited:
   // no optimistic verdict is waiting on them.
-  for (const key of ['targets', 'target-detail', 'projects', 'project', 'explore']) {
+  for (const key of ['trash', 'targets', 'target-detail', 'projects', 'project', 'explore']) {
     void qc.invalidateQueries({ queryKey: [key] })
   }
 }
@@ -56,17 +57,23 @@ export async function invalidateTriage(qc: QueryClient): Promise<void> {
  *  slices, so every id it showed flipped was actually asked for. */
 const BULK_MAX = 2000
 
-type TriageAnswer = { changed: number; noted?: number; refused: number[] }
-
 async function sendTriage(ids: number[], verdict: string,
-                          note?: string): Promise<TriageAnswer> {
+                          note?: string): Promise<TriageResult> {
   if (ids.length === 1) return api.setTriage(ids[0], verdict, note)
-  const out: TriageAnswer = { changed: 0, noted: 0, refused: [] }
+  const out: TriageResult & { trash_ids: number[] } = {
+    changed: 0, noted: 0, refused: [], trash_ids: [] }
+  const projects = new Set<string | null>()
   for (let i = 0; i < ids.length; i += BULK_MAX) {
     const r = await api.setTriageBulk(ids.slice(i, i + BULK_MAX), verdict)
     out.changed += r.changed
     out.refused.push(...(r.refused ?? []))
+    if (r.trash_ids?.length) {
+      out.trash_ids.push(...r.trash_ids)
+      projects.add(r.trash_project ?? null)
+    }
   }
+  // One project's trash can be undone from; several have no one place.
+  out.trash_project = projects.size === 1 ? [...projects][0] : null
   return out
 }
 
@@ -84,18 +91,26 @@ export function useMarkTriage() {
   const qc = useQueryClient()
   const opt = useOptimistic()
   return (given: number[], verdict: string,
-          o?: { note?: string; onSuccess?: (r: TriageAnswer) => void }) => {
+          o?: { note?: string; onSuccess?: (r: TriageResult) => void }) => {
     // A secrets group can name one finding through several of its
     // secrets; it is one finding, asked for and counted once.
     const ids = [...new Set(given)]
-    return opt.runGroup<string, TriageAnswer>({
+    return opt.runGroup<string, TriageResult>({
       keys: ids.map(triageKey),
       next: verdict,
       label: triageAction(ids.length, verdict),
       send: () => sendTriage(ids, verdict, o?.note),
       refused: (r) => ({ keys: (r.refused ?? []).map(triageKey),
                          reason: TRIAGE_REFUSED_WHY }),
-      onSuccess: (r) => { o?.onSuccess?.(r); return invalidateTriage(qc) },
+      onSuccess: (r) => {
+        const gone = r.trash_ids ?? []
+        if (gone.length) {
+          sayTrashed(gone.length === 1 ? 'False positive' : `${gone.length} false positives`,
+                     r.trash_project ?? null, gone)
+        }
+        o?.onSuccess?.(r)
+        return invalidateTriage(qc)
+      },
     })
   }
 }

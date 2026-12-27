@@ -86,12 +86,12 @@ async def triage(db, vid, verdict):
 
 async def test_announced_once_on_true_positive(db):
     _ms, _admin, (vid, _), posts = db
-    await triage(db, vid, "false_positive")
+    await triage(db, vid, "verified_benign")
     assert posts == []
     await triage(db, vid, "true_positive")
     assert len([p for p in posts if "SQLi" in p]) == 1
     n = len(posts)
-    await triage(db, vid, "false_positive")
+    await triage(db, vid, "verified_benign")
     await triage(db, vid, "true_positive")
     assert len(posts) == n, "re-triage must not announce twice"
 

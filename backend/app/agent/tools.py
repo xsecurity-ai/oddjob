@@ -3917,7 +3917,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         out = await _via(set_bulk_triage,
                          body=TriageIn(triage=triage, note=note or None,
                                        ids=[i for i in ids if i in own]),
-                         user=user, session=session)
+                         request=None, user=user, session=session)
         if isinstance(out, dict) and "refused" in out:
             out["refused"] = sorted(set(out["refused"]) | set(elsewhere))
         return out
@@ -4482,7 +4482,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "timeline. Sending the verdict a finding already has, with a "
              "note, records the note alone. `refused` names ids not in this "
              "engagement or not writable; `changed` counts verdicts that "
-             "moved, `noted` notes added to an unchanged verdict.",
+             "moved, `noted` notes added to an unchanged verdict. A false "
+             "positive goes to the project's trash, where it can be restored.",
              _obj({"finding_ids": {"type": "array", "items": {"type": "integer"}},
                    "triage": {"type": "string",
                               "enum": ["needs_investigating", "true_positive",

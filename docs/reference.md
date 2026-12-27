@@ -605,7 +605,10 @@ A secret finding is never sent to the model. Its allow-listed validator
 decides: accepted is `validated`; rejected, unknown or no validator is
 `could_not_validate` (a revoked key was still found where it says).
 
-A false positive is remembered, so a re-scan does not file it again or spend
+A published finding later marked false positive goes to the project's
+[trash](trash.md#false-positives).
+
+A disproved candidate is remembered, so a re-scan does not file it again or spend
 another validation on it. Vulns → *Validation* lists what is waiting and what
 was disproved, and has *Publish anyway*, which needs a signed-in person: API
 keys and agents are refused. Work is paced, worst severity first, within the

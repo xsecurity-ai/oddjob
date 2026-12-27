@@ -315,6 +315,8 @@ export function VulnModal({ id, onClose, onHost }: {
       note,
       onSuccess: (r) => {
         if (!r.refused?.length) setNoteDraft({ id, text: '' })
+        // It is in the trash: there is nothing left here to show.
+        if (r.trash_ids?.length) onClose()
       },
     })
   }
@@ -579,11 +581,10 @@ export function VulnModal({ id, onClose, onHost }: {
                   onClick={() => setConfirmingDelete(true)}
                   startIcon={<DeleteIcon sx={{ fontSize: 14 }} />}
                   sx={{ textTransform: 'none', fontSize: 12.5 }}>
-                  {del.isPending ? 'Removing…' : 'Remove from DB'}
+                  {del.isPending ? 'Deleting…' : 'Delete finding'}
                 </Button>
                 <Typography sx={{ fontSize: 11, color: neon.muted, mt: 0.5 }}>
-                  Deletes this finding for good. Its proof, if any, is kept
-                  and unlinked rather than destroyed.
+                  {fate(retention.data)} Its proof, if any, stays on the host.
                 </Typography>
               </Box>
             )}

@@ -98,13 +98,6 @@ const SWITCHES = [
 const CHECK_LIMIT = 'At most 50 waiting and 500 a day.'
 const CHECKS = [
   {
-    field: 'auto_params' as const,
-    label: 'Find hidden parameters',
-    help: 'When a crawl finds a page, tries common parameter names on it and '
-      + 'records those that change the answer. Sends up to 150 read-only '
-      + 'requests per page, once per page. ' + CHECK_LIMIT,
-  },
-  {
     field: 'auto_graphql' as const,
     label: 'Check GraphQL endpoints',
     help: 'When a GraphQL address is seen, asks it once what it gives away: '
@@ -474,7 +467,7 @@ export function StandingOrdersControls({ project }: { project: string }) {
           + 'and kept that way: full TCP scans, crawling and content discovery, and '
           + 'nuclei including confirmation runs. Your individual '
           + 'settings are kept underneath and come back when you turn '
-          + 'this off. It does NOT turn on hidden parameters, GraphQL, '
+          + 'this off. It does NOT turn on GraphQL checks, '
           + 'file shares, script injection or web tokens, nor anything '
           + 'under Proving and attacking: turn those on yourself. It '
           + 'does NOT turn on Certificate Transparency or '

@@ -54,6 +54,7 @@ from ..models import (
     Vuln,
 )
 from ..targetshare import in_project
+from ..triagecounts import counts_toward_totals
 from . import untrusted, writeback
 from .llmcontent import add_call
 from .pocbuild import SYSTEM, Rejected, parse
@@ -110,6 +111,9 @@ async def _next(session: AsyncSession, project_id: int,
         from . import missionctx
         held = await missionctx.hold(session, project_id)
         wanted.append(and_(Vuln.severity.in_(severities), ~has_poc,
+                           # Nobody is waiting for a proof of what was
+                           # already ruled out.
+                           counts_toward_totals(),
                            Vuln.mission_id.is_(None),
                            Target.id.not_in(held.target_ids)))
     return (await session.execute(

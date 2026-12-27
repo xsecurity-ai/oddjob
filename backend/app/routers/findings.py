@@ -87,7 +87,7 @@ from ..security import (
     visible_project_ids,
 )
 from ..targetshare import in_project, in_projects, is_member, visible_to
-from ..triagecounts import counts_toward_totals, filters_mention_triage
+from ..triagecounts import FALSE_POSITIVE, counts_toward_totals, filters_mention_triage
 from ..vulnquery import (
     SEVERITY_OPERATOR,
     SEVERITY_SCANNER,
@@ -1129,6 +1129,10 @@ class TriageOut(BaseModel):
     #: routes, which have no single finding to describe.
     severity: str | None = None
     severity_source: str | None = None
+    #: What a false-positive verdict moved to the trash, for "Undo", and the
+    #: project it is in: None when the selection spanned several.
+    trash_ids: list[int] = []
+    trash_project: str | None = None
 
 
 async def _record_judgement(session: AsyncSession, user: User, action: str,
@@ -1202,7 +1206,8 @@ def wrote_remediation(v: Vuln) -> None:
 
 
 async def _set_triage(session: AsyncSession, user: User, ids: list[int],
-                      triage: str, note: str | None = None) -> TriageOut:
+                      triage: str, note: str | None = None,
+                      request: Request | None = None) -> TriageOut:
     """Apply one verdict to many findings, checking each.
 
     Permission is checked PER FINDING, not once for the batch. A
@@ -1220,6 +1225,9 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
     note, and the same verdict with a new note records the note alone
     (`noted`, not `changed`). A bulk call applies the one note to every
     finding it touches -- it was one decision with one reason.
+
+    A false positive goes to its project's trash. One that keeps no trash
+    keeps the finding in its list: a verdict must not destroy anything.
     """
     if triage not in TRIAGE_STATES:
         raise HTTPException(
@@ -1263,7 +1271,25 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
                             noted_per_project, note)
     if confirmed_now:
         await _announce_confirmed(session, confirmed_now)
-    return TriageOut(changed=changed, noted=noted, refused=refused)
+    out = TriageOut(changed=changed, noted=noted, refused=refused)
+    if triage == FALSE_POSITIVE and per_project:
+        said = {vid: homes[rows[vid].target_id]
+                for vids in per_project.values() for vid in vids}
+        keeps = {pid for pid in set(said.values())
+                 if (await trash.retention(session, pid)).days}
+        going = {vid: pid for vid, pid in said.items() if pid in keeps}
+        done = await trash.delete(session, "finding", going, user=user,
+                                  via=trash.channel(request),
+                                  reason=note or "marked false positive") if going else {}
+        await session.commit()
+        out.trash_ids = [i for d in done.values() for i in d.items]
+        if len(done) == 1:
+            out.trash_project = (await session.execute(select(Project.code).where(
+                Project.id == next(iter(done))))).scalar_one()
+        for pid, code in (await session.execute(select(Project.id, Project.code).where(
+                Project.id.in_(done)))).all():
+            await trash.announce(pid, code, "finding")
+    return out
 
 
 async def announce_confirmed(session: AsyncSession, vuln_ids: list[int]) -> None:
@@ -1337,15 +1363,15 @@ async def _announce_confirmed(session: AsyncSession,
 
 
 @router.patch("/vulns/{vuln_id}/triage", response_model=TriageOut)
-async def set_one_triage(vuln_id: int, body: TriageIn,
+async def set_one_triage(vuln_id: int, body: TriageIn, request: Request,
                          user: User = Depends(get_current_user),
                          session: AsyncSession = Depends(get_session)):
     """Record what somebody concluded about one finding."""
-    return await _set_triage(session, user, [vuln_id], body.triage, body.note)
+    return await _set_triage(session, user, [vuln_id], body.triage, body.note, request)
 
 
 @router.post("/vulns/triage", response_model=TriageOut)
-async def set_bulk_triage(body: TriageIn,
+async def set_bulk_triage(body: TriageIn, request: Request,
                           user: User = Depends(get_current_user),
                           session: AsyncSession = Depends(get_session)):
     """The same verdict across a selection.
@@ -1357,7 +1383,7 @@ async def set_bulk_triage(body: TriageIn,
     """
     if not body.ids:
         raise HTTPException(422, "no findings given")
-    return await _set_triage(session, user, body.ids, body.triage, body.note)
+    return await _set_triage(session, user, body.ids, body.triage, body.note, request)
 
 
 class SeverityIn(BaseModel):

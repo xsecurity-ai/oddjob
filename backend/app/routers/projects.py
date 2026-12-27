@@ -1293,7 +1293,7 @@ _STANDING_ORDER_FIELDS = (
     "auto_amass", "auto_resolve_ips", "auto_reverse_dns", "auto_vhost",
     "auto_httpx", "kitchen_sink", "auto_nmap", "auto_web", "auto_nuclei",
     "agentic_testing", "agentic_auto_approve", "agentic_auto_edit",
-    "auto_params", "auto_graphql", "auto_shares", "auto_xss", "auto_jwt")
+    "auto_graphql", "auto_shares", "auto_xss", "auto_jwt")
 
 
 def _order_on(field: str, value: object) -> bool:
@@ -1400,7 +1400,7 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
         # and an authorisation is changed by saying which way.
         if k in ("validate_secrets", "nmap_aggressive",
                  "autonomy_fire_probes", "auto_version_confirm", "auto_triage",
-                 "agentic_testing", "agentic_auto_approve", "agentic_auto_edit", "auto_params",
+                 "agentic_testing", "agentic_auto_approve", "agentic_auto_edit",
                  "auto_graphql", "auto_shares", "auto_xss",
                  "auto_jwt", "auto_repo_scan", "auto_source_checks",
                  "agentic_lead") and v is None:

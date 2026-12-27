@@ -1,9 +1,8 @@
 """What the Ghost's own web checks are run against, and when.
 
-Five kinds run from what other scans found rather than from a list of
+Four kinds run from what other scans found rather than from a list of
 hosts (`ghost/internal/tasks/webcheck.go` and beside it):
 
-    params       a page that answered      -> parameters nothing links to
     xss          a page with parameters    -> does a value run as script
     jwt          a captured token          -> what the token says of itself
     jwt_active   a token sent in a request -> is its signature checked there
@@ -46,7 +45,7 @@ from .scopegate import as_host
 from .software import WEB_CHANGED
 from .targetshare import in_project
 
-WEB_CHECKS = ("params", "xss", "jwt", "jwt_active", "graphql")
+WEB_CHECKS = ("xss", "jwt", "jwt_active", "graphql")
 JWT_KINDS = ("jwt", "jwt_active")
 #: Every kind here that sends requests of its own, so the project's noise
 #: profile sets its rate at hand-over.
@@ -185,10 +184,7 @@ def classify(url: str, method: str | None, status: int | None,
         out.append(Found("graphql", where + path, urlunsplit((*urlsplit(url)[:3], "", ""))))
     elif get and answered and not _STATIC.search(path):
         names = sorted({k for k, _ in parse_qsl(urlsplit(clean).query, keep_blank_values=True)})
-        html = ctype in ("", "text/html", "application/xhtml+xml")
-        if html or ctype.endswith("json"):
-            out.append(Found("params", where + path, clean))
-        if html and names:
+        if names and ctype in ("", "text/html", "application/xhtml+xml"):
             out.append(Found("xss", " ".join([where + path, *names]), clean))
     for t in tokens(url, request, response):
         host = where.split("://", 1)[1]
@@ -201,7 +197,7 @@ def classify(url: str, method: str | None, status: int | None,
 
 def wanted(pr: Project) -> set[str]:
     """The kinds this project's standing orders ask for."""
-    out = {k for k in ("params", "xss", "graphql") if getattr(pr, f"auto_{k}", False)}
+    out = {k for k in ("xss", "graphql") if getattr(pr, f"auto_{k}", False)}
     jwt = getattr(pr, "auto_jwt", None) or "off"
     if jwt != "off":
         out.add("jwt")
@@ -213,7 +209,7 @@ def wanted(pr: Project) -> set[str]:
 def _cursor(raw: str | None) -> tuple[set[str], datetime | None, int]:
     try:
         kinds, at, wid = (raw or "").split("|")
-        return set(kinds.split(",")), datetime.fromisoformat(at), int(wid)
+        return set(kinds.split(",")) & set(WEB_CHECKS), datetime.fromisoformat(at), int(wid)
     except ValueError:
         return set(), None, 0
 

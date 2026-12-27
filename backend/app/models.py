@@ -470,8 +470,6 @@ class Project(Base, TimestampMixin):
     #: app/webscans.py. All off by default, and none of them part of
     #: `kitchen_sink`: a project that has that on asked for the scans it
     #: listed at the time, not for new traffic after an upgrade.
-    auto_params: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default="false")
     auto_graphql: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
     auto_shares: Mapped[bool] = mapped_column(
@@ -8070,7 +8068,7 @@ class TrashItem(Base):
     deleted_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True)
     deleted_by: Mapped[str | None] = mapped_column(String(128))
-    #: person | chat | session | mcp | api_key, and which one.
+    #: person | chat | session | mcp | api_key | rule, and which one.
     via: Mapped[str] = mapped_column(String(16))
     via_detail: Mapped[str | None] = mapped_column(String(200))
     reason: Mapped[str | None] = mapped_column(Text)

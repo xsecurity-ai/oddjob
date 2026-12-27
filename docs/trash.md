@@ -19,6 +19,20 @@ and can be restored with everything it had. Then it is purged: deleted for good.
 Everything else (services, proofs, web pages, credentials, notes) is deleted for
 good when you delete it by itself.
 
+## False positives
+
+A finding marked **false positive** goes to the trash, whoever or whatever gave the
+verdict: a person, an AI tool or a proof that disproved it. The notice offers **Undo**.
+**Verified benign** stays in the list.
+
+- **A later scan does not file it again** while it is in the trash. What the scan found is
+  kept hidden instead, also after the one in the trash is purged.
+- **Restoring it clears the verdict** to *needs investigating*. With the verdict left on, it
+  would go straight back.
+- **A project that keeps no trash** (retention `0`) keeps false positives in its list,
+  because a verdict must not destroy evidence. So does a closed project.
+- Proofs are not written for findings marked false positive or verified benign.
+
 ## Restore
 
 **Undo** in the notice right after a delete, or **Trash** in the project's menu:

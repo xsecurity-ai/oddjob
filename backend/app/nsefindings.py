@@ -49,7 +49,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import lifecycle, manifest
+from . import holding, lifecycle, manifest
 from .models import Service, Target, Vuln
 from .targetshare import in_project
 from .vulnquery import scanner_says, upsert_vuln
@@ -697,8 +697,8 @@ async def record(session: AsyncSession, target_id: int, port: int | None,
     # upsert so the backlog sweep and a live import racing on the same
     # script finding amend one row rather than duplicating it (#441); that
     # duplicate is what used to crash-loop the sweep (#470).
-    _, created = await upsert_vuln(session, target_id, eid, _build, _amend)
-    return created
+    v, created = await upsert_vuln(session, target_id, eid, _build, _amend)
+    return created and v.validation_state != holding.FALSE_POSITIVE
 
 
 def manifest_detail(args: str | None) -> dict:

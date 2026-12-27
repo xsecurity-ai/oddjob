@@ -1,9 +1,10 @@
 """Which findings count toward totals (#12).
 
 One clause, used by every count and rollup, so "how many criticals does
-this host have" has the same answer on every page. Findings triaged
-false positive or verified benign stay in the database and in the
-findings list; they just stop counting.
+this host have" has the same answer on every page. A finding triaged
+verified benign stays in the findings list and stops counting. A false
+positive goes to the trash (app/trash.py), and does not count while it is
+still here: a project that keeps no trash keeps it in the list.
 """
 from __future__ import annotations
 
@@ -11,6 +12,9 @@ import json
 
 from .filtering import _NO_VALUE
 from .models import DISMISSED_TRIAGE, Vuln
+
+#: The verdict that also sends a finding to the trash (app/trash.py).
+FALSE_POSITIVE = "false_positive"
 
 
 def counts_toward_totals():

@@ -684,9 +684,12 @@ async def _vuln(session: AsyncSession, target: Target, pv: ParsedVuln,
             if row is None:
                 raise
         else:
-            res.vulns_created += 1
             if pv.secret:
                 await _keep_secret(session, v.id, pv)
+            if v.validation_state == holding.FALSE_POSITIVE:
+                # Ruled out before, and in the trash: nothing new to tell.
+                return
+            res.vulns_created += 1
             # Findings are one of only two things that reach Slack. Gathered
             # here and posted after the commit: a finding announced and then
             # rolled back is worse than one announced late. The id in the

@@ -445,11 +445,8 @@ check("...and raises no second copy", (r2 or {}).get("vulns_created") == 0, r2)
 st, v2 = call("/api/vulns?project=ACME&limit=50", token=admin)
 _nse2 = [x for x in (v2 or {}).get("items", [])
          if (x.get("external_id") or "").startswith("nse:")]
-check("still one finding after a re-import", len(_nse2) == 1,
+check("...and what a person called a false positive stays in the trash", _nse2 == [],
       [x.get("external_id") for x in _nse2])
-if _nse2:
-    check("...and the person's triage still stands",
-          _nse2[0].get("triage") == "false_positive", _nse2[0])
 
 # The sweep is what reads the backlog -- every service scanned before
 # this existed. It has to agree with the import: run over data the

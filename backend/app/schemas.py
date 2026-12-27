@@ -185,7 +185,6 @@ class ProjectUpdate(BaseModel):
     kitchen_sink: bool | None = None
     #: The Ghost's own checks. Not part of `kitchen_sink`. See
     #: app/webscans.py.
-    auto_params: bool | None = None
     auto_graphql: bool | None = None
     auto_shares: bool | None = None
     auto_xss: bool | None = None
@@ -476,7 +475,6 @@ class ProjectOut(ProjectBase):
     #: Deliberately does not imply the two lookups that send a
     #: client's domain to a third party.
     kitchen_sink: bool = False
-    auto_params: bool = False
     auto_graphql: bool = False
     auto_shares: bool = False
     auto_xss: bool = False

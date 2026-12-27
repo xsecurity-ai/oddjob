@@ -84,7 +84,6 @@ export interface Project {
   /** Probe every URL the project knows. */
   auto_httpx: boolean
   /** The Ghost's own checks. Not part of `kitchen_sink`. */
-  auto_params: boolean
   auto_graphql: boolean
   auto_shares: boolean
   auto_xss: boolean
@@ -1159,7 +1158,7 @@ export interface TrashItem {
   id: number; kind: TrashKind; record_id: number; name: string; host: string | null
   state: 'trashed' | 'moving' | 'restoring'
   deleted_at: string; deleted_by: string | null
-  via: 'person' | 'chat' | 'session' | 'mcp' | 'api_key'; via_detail: string | null
+  via: 'person' | 'chat' | 'session' | 'mcp' | 'api_key' | 'rule'; via_detail: string | null
   reason: string | null; purge_at: string; closed_out: boolean
   size_bytes: number; contents: Record<string, number>
   /** A live target with the same name. */
@@ -2516,6 +2515,14 @@ export interface ReplayResult {
  *  Mirrors `WebQuery`, because the two endpoints now take the same
  *  wire contract and a second shape for the same idea is how they
  *  drift. */
+/** What a verdict did. A false positive goes to its project's trash. */
+export interface TriageResult {
+  changed: number; noted?: number; refused: number[]
+  trash_ids?: number[]
+  /** Null when the findings were in several projects. */
+  trash_project?: string | null
+}
+
 export interface VulnQuery {
   project?: string; host?: string; q?: string
   severity?: string; title?: string
@@ -4470,7 +4477,7 @@ export const api = {
 
   /** Record what somebody concluded about one finding. */
   setTriage: (vulnId: number, triage: string, note?: string) =>
-    req<{ changed: number; noted?: number; refused: number[] }>(
+    req<TriageResult>(
       `/api/vulns/${vulnId}/triage`,
       { method: 'PATCH',
         // The same verdict with a note records the note alone
@@ -4484,7 +4491,7 @@ export const api = {
    *  once. `refused` names anything the caller could not write to,
    *  rather than silently skipping it. */
   setTriageBulk: (ids: number[], triage: string) =>
-    req<{ changed: number; refused: number[] }>(
+    req<TriageResult>(
       '/api/vulns/triage',
       { method: 'POST', body: JSON.stringify({ ids, triage }) }),
 
@@ -5023,7 +5030,7 @@ export const api = {
     auto_nuclei?: string
     auto_poc?: string
     auto_vhost?: boolean; auto_httpx?: boolean; kitchen_sink?: boolean
-    auto_params?: boolean; auto_graphql?: boolean; auto_shares?: boolean
+    auto_graphql?: boolean; auto_shares?: boolean
     auto_xss?: boolean; auto_jwt?: string
     url_wordlist?: string | null; user_agent?: string | null
     user_agent_random?: boolean

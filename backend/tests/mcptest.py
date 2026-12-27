@@ -592,13 +592,13 @@ check("get_vuln says a secret finding holds a credential",
       gs.get("has_secret") is True)
 check("...and the value is nowhere in it", "AKIA" + "X" * 16 not in json.dumps(gs))
 
-tv = run(M.triage_vulns([nid, 999999], "false_positive",
+tv = run(M.triage_vulns([nid, 999999], "verified_benign",
                         note="catch-all 200s from a load balancer"))
 check("triage_vulns records the verdict", tv.get("changed") == 1, tv)
 check("...and names what it could not touch", tv.get("refused") == [999999], tv)
 check("list_vulns filters by verdict",
       [i["id"] for i in run(M.list_vulns(project="MCPT",
-                                         triage="false_positive"))["items"]] == [nid])
+                                         triage="verified_benign"))["items"]] == [nid])
 check("...and what is still to look at excludes it",
       nid not in [i["id"] for i in run(M.list_vulns(
           project="MCPT", triage="needs_investigating"))["items"]])
@@ -610,18 +610,18 @@ check("the verdict is on the host's timeline", tri, tl["items"][:3])
 check("...with the reason beside it",
       tri and tri[0]["detail"] == "catch-all 200s from a load balancer", tri[:1])
 check("re-applying the same verdict changes nothing",
-      run(M.triage_vulns([nid], "false_positive")).get("changed") == 0)
+      run(M.triage_vulns([nid], "verified_benign")).get("changed") == 0)
 _gt = run(M.get_vuln(nid))
 check("get_vuln returns the triage note, who and when (#533)",
       _gt.get("triage_note") == "catch-all 200s from a load balancer"
       and _gt.get("triage_by") and _gt.get("triage_at"), _gt)
-_tn = run(M.triage_vulns([nid], "false_positive", note="every path answers 200"))
+_tn = run(M.triage_vulns([nid], "verified_benign", note="every path answers 200"))
 check("the same verdict with a new note records the note (noted, not changed)",
       _tn.get("changed") == 0 and _tn.get("noted") == 1, _tn)
 check("...and get_vuln shows the new note",
       run(M.get_vuln(nid)).get("triage_note") == "every path answers 200")
 check("an over-long note is refused",
-      run(M.triage_vulns([nid], "false_positive", note="x" * 4001)).get("error")
+      run(M.triage_vulns([nid], "verified_benign", note="x" * 4001)).get("error")
       == "HTTP 422")
 check("a verdict outside the vocabulary is refused",
       run(M.triage_vulns([nid], "meh")).get("error") == "HTTP 422")
