@@ -78,8 +78,10 @@ const ProjectConfigView = lazy(() => import('./views/ProjectConfigView').then((m
 import { StandingOrdersButton } from './components/StandingOrders'
 import { useHostModal } from './components/HostModal'
 import { ViewBoundary } from './components/ViewBoundary'
-import { SlackHandlePrompt } from './components/SlackHandlePrompt'
 import { TrashNotice } from './components/TrashNotice'
+// Nothing around it catches a chunk an update has replaced: do without it.
+const SlackHandlePrompt = lazy(() => import('./components/SlackHandlePrompt').then(
+  (m) => ({ default: m.SlackHandlePrompt }), () => ({ default: () => <></> })))
 const AgentView = lazy(() => import('./components/AgentPanel').then((m) => ({ default: m.AgentView })))
 const UsersView = lazy(() => import('./views/UsersView').then((m) => ({ default: m.UsersView })))
 import { neon, glow, blink } from './theme'
@@ -830,7 +832,7 @@ export default function App() {
         </Box>
       </Box>
 
-      <SlackHandlePrompt project={scope} />
+      <Suspense fallback={null}><SlackHandlePrompt project={scope} /></Suspense>
       <TrashNotice />
     </Box>
   );
