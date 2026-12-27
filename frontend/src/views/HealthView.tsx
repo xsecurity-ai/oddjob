@@ -28,17 +28,17 @@ import {
 } from '../lib/api'
 import { DataTable } from '../components/DataTable'
 import { SubTable, type SubColumn } from '../components/SubTable'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 /** Color carries the state, but never alone — the chip is always labelled. */
-const STATE: Record<HealthState, { color: string; label: string }> = {
+const STATE: Record<HealthState, { color: string; label: string }> = themed(() => ({
   ok: { color: neon.green, label: 'ok' },
   attention: { color: neon.yellow, label: 'needs attention' },
   failing: { color: neon.red, label: 'failing' },
   // Grey, and worded as facts: neither is a degree of healthy.
   unused: { color: neon.muted, label: 'never used' },
   off: { color: neon.muted, label: 'off' },
-}
+}))
 
 function span(seconds?: number | null): string {
   if (seconds === null || seconds === undefined) return '—'

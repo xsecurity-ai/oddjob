@@ -5,12 +5,14 @@ import {
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type Mission, type MissionWarnings } from '../lib/api'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
+import { LIMITS, limitsBody, limitsOk, TaskLimits } from './TaskLimits'
 
-export const MISSION_COLOR: Record<Mission['status'], string> = {
+export const MISSION_COLOR: Record<Mission['status'], string> = themed(() => ({
   running: neon.cyan, waiting: neon.purple, paused: neon.pink, done: neon.cyan,
   stopped: neon.muted, exhausted: neon.muted, failed: neon.pink,
-}
+  proposed: neon.yellow, queued: neon.muted, denied: neon.pink,
+}))
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -38,9 +40,7 @@ export function NewMissionDialog({ project, title = 'New mission', onClose, onSt
 }) {
   const qc = useQueryClient()
   const [goal, setGoal] = useState('')
-  const [turns, setTurns] = useState('500')
-  const [minutes, setMinutes] = useState('240')
-  const [tokens, setTokens] = useState('')
+  const [limits, setLimits] = useState(LIMITS)
   const [accepted, setAccepted] = useState(false)
 
   // Asked afresh each time: a setting may have changed a minute ago.
@@ -53,10 +53,7 @@ export function NewMissionDialog({ project, title = 'New mission', onClose, onSt
   const cleared = !!warnings.data && (!found.length || accepted)
 
   const start = useMutation({
-    mutationFn: () => api.startMission(project, {
-      goal, max_turns: Number(turns), max_minutes: Number(minutes),
-      max_tokens: Number(tokens),
-    }),
+    mutationFn: () => api.startMission(project, { goal, ...limitsBody(limits) }),
     onSuccess: (m) => {
       void qc.invalidateQueries({ queryKey: ['agent-missions', project] })
       void qc.invalidateQueries({ queryKey: ['agent-sessions', project] })
@@ -79,15 +76,7 @@ export function NewMissionDialog({ project, title = 'New mission', onClose, onSt
           <TextField label="Goal" multiline minRows={3} autoFocus value={goal}
             onChange={(e) => setGoal(e.target.value)}
             slotProps={{ htmlInput: { maxLength: 4000 } }} />
-          <Stack direction="row" spacing={1}>
-            <TextField label="Turns (1-1000)" type="number" size="small" value={turns}
-              onChange={(e) => setTurns(e.target.value)} />
-            <TextField label="Minutes (1-1440)" type="number" size="small" value={minutes}
-              onChange={(e) => setMinutes(e.target.value)} />
-            <TextField label="Tokens" type="number" size="small" value={tokens}
-              placeholder="No limit" onChange={(e) => setTokens(e.target.value)}
-              slotProps={{ inputLabel: { shrink: true } }} />
-          </Stack>
+          <TaskLimits value={limits} onChange={setLimits} />
           {found.length > 0 && (
             <Alert severity="warning">
               {found.map((line) => <Typography key={line} sx={{ fontSize: 12.5, mb: 0.5 }}>{line}</Typography>)}
@@ -105,7 +94,7 @@ export function NewMissionDialog({ project, title = 'New mission', onClose, onSt
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="contained"
-          disabled={!goal.trim() || !cleared || start.isPending}
+          disabled={!goal.trim() || !limitsOk(limits) || !cleared || start.isPending}
           onClick={() => start.mutate()}>
           Start
         </Button>

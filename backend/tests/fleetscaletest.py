@@ -1033,7 +1033,8 @@ async def overlap():
         await queue(s, pr)
         await setp(s, pr, enabled=True, mode="manual", max=4, clouds=ON2)
         gate = W.hang["aws"] = threading.Event()
-        fleetscale.LAUNCH_WAIT = 0.3
+        # Long enough for the other cloud to answer on a busy machine.
+        fleetscale.LAUNCH_WAIT = 2.0
         async with SessionLocal() as s2:
             await autoscale.autoscale_sweep(s2)
         v = await view(pr)

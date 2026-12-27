@@ -31,7 +31,7 @@ import {
 import { ExportMenu } from './ExportMenu'
 import type { ExportTable } from '../lib/tableExport'
 import { TableFilterPanel, blankFilter } from './TableFilterPanel'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 const DENSITIES: { value: Density; label: string }[] = [
   { value: 'compact', label: 'Compact' },
@@ -39,10 +39,10 @@ const DENSITIES: { value: Density; label: string }[] = [
   { value: 'comfortable', label: 'Comfortable' },
 ]
 
-const btn = {
+const btn = themed(() => ({
   fontSize: 11, py: 0.3, px: 1, color: neon.muted, minWidth: 0,
   '&:hover': { color: neon.cyan, backgroundColor: alpha(neon.cyan, 0.08) },
-} as const
+} as const))
 
 export function TableToolbar({
   columns, filter, onFilter, search, onSearch, columnVisibility,

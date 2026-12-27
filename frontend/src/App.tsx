@@ -19,7 +19,6 @@ import MemoryIcon from '@mui/icons-material/MemoryOutlined'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import TasksIcon from '@mui/icons-material/Checklist'
-import SessionsIcon from '@mui/icons-material/PlayCircleOutlined'
 import RulesIcon from '@mui/icons-material/RuleOutlined'
 import ApprovalsIcon from '@mui/icons-material/GavelOutlined'
 import PersonIcon from '@mui/icons-material/PersonOutlined'
@@ -64,7 +63,6 @@ const ToolsView = lazy(() => import('./views/ToolsView').then((m) => ({ default:
 const SkillsView = lazy(() => import('./views/SkillsView').then((m) => ({ default: m.SkillsView })))
 const CoverageView = lazy(() => import('./views/CoverageView').then((m) => ({ default: m.CoverageView })))
 const TasksView = lazy(() => import('./views/TasksView').then((m) => ({ default: m.TasksView })))
-const SessionsView = lazy(() => import('./views/SessionsView').then((m) => ({ default: m.SessionsView })))
 const ApprovalRulesView = lazy(() => import('./views/ApprovalRulesView').then((m) => ({ default: m.ApprovalRulesView })))
 const ApprovalsView = lazy(() => import('./views/ApprovalsView').then((m) => ({ default: m.ApprovalsView })))
 const LineageView = lazy(() => import('./views/LineageView').then((m) => ({ default: m.LineageView })))
@@ -80,8 +78,10 @@ const ProjectConfigView = lazy(() => import('./views/ProjectConfigView').then((m
 import { StandingOrdersButton } from './components/StandingOrders'
 import { useHostModal } from './components/HostModal'
 import { ViewBoundary } from './components/ViewBoundary'
-import { SlackHandlePrompt } from './components/SlackHandlePrompt'
 import { TrashNotice } from './components/TrashNotice'
+// Nothing around it catches a chunk an update has replaced: do without it.
+const SlackHandlePrompt = lazy(() => import('./components/SlackHandlePrompt').then(
+  (m) => ({ default: m.SlackHandlePrompt }), () => ({ default: () => <></> })))
 const AgentView = lazy(() => import('./components/AgentPanel').then((m) => ({ default: m.AgentView })))
 const UsersView = lazy(() => import('./views/UsersView').then((m) => ({ default: m.UsersView })))
 import { neon, glow, blink } from './theme'
@@ -415,7 +415,6 @@ export default function App() {
       key: 'aitasks', label: 'AI', icon: <SmartToyIcon fontSize="small" />,
       children: [
         { key: 'aitasks', label: 'Tasks', icon: <TasksIcon fontSize="small" /> },
-        { key: 'sessions', label: 'Sessions', icon: <SessionsIcon fontSize="small" /> },
         { key: 'approvals', label: 'Waiting Approvals', sub: true, badge: waiting,
           icon: <ApprovalsIcon fontSize="small" /> },
         { key: 'approval-rules', label: 'Approval Rules', sub: true,
@@ -483,7 +482,6 @@ export default function App() {
     coverage: <CoverageView project={scope} />,
     lineage: <LineageView project={scope} />,
     aitasks: <TasksView key={scope ?? 'all'} project={scope} />,
-    sessions: <SessionsView key={scope ?? 'all'} project={scope} />,
     approvals: <ApprovalsView />,
     'approval-rules': <ApprovalRulesView key={scope ?? 'all'} project={scope} />,
     credentials: <CredentialsView project={scope} />,
@@ -834,7 +832,7 @@ export default function App() {
         </Box>
       </Box>
 
-      <SlackHandlePrompt project={scope} />
+      <Suspense fallback={null}><SlackHandlePrompt project={scope} /></Suspense>
       <TrashNotice />
     </Box>
   );

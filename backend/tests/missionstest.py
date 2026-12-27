@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import delete, select  # noqa: E402
 
 from app import versionmatch  # noqa: E402
 from app.agent import missionctx, missions, missionscrub  # noqa: E402
@@ -30,9 +30,13 @@ from app.credauth import auth_args_for_host  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.models import (  # noqa: E402
     Agent,
+    AgentJob,
     AgentMission,
+    AgentSession,
     AgentTask,
     Approval,
+    LlmCall,
+    Poc,
     Project,
     Target,
     TargetShare,
@@ -159,9 +163,29 @@ async def main():
     check("nothing runs until one is started", not await missions.run_one())
     st, m = start()
     check("a mission starts", st == 201 and m["status"] == "running", (st, m))
-    st, _ = start("another")
-    check("one live mission per project", st == 409, st)
     mid, thread = m["id"], m["thread"]
+    check("queued until its first turn, with its place", m["state"] == "queued"
+          and m["queue_place"] == 1, (m["state"], m["queue_place"]))
+    st, two = start("another")
+    check("a second one queues behind it, in a thread of its own", st == 201
+          and two["state"] == "queued" and two["queue_place"] == 2
+          and two["thread"] != thread, (st, two))
+    async with SessionLocal() as s:
+        (await s.get(AgentMission, mid)).next_run_at = utcnow() + timedelta(hours=1)
+        await s.commit()
+    SCRIPT.append([("record_fact", {"subject": "b.acme.example", "body": "from two"}),
+                   ("task_ghost", {"kind": "masscan", "targets": "198.51.100.5"})])
+    two = await step(two["id"])
+    first = get(mid)
+    check("it takes its turn while the first is open", two["turns_used"] == 1
+          and two["status"] == "waiting", two)
+    check("and nothing of it is charged to the first", first["turns_used"] == 0
+          and first["tokens_used"] == 0 and first["waiting_on"] == 0
+          and not await tasks(mid), first)
+    call(f"/api/agent/missions/{two['id']}/stop?project=ACME", "POST", token=ADMIN)
+    check("stopping one leaves the other", get(mid)["active"]
+          and not get(two["id"])["active"]
+          and [t.status for t in await tasks(two["id"])] == ["cancelled"])
     st, _ = call(f"/api/agent/chat?project=ACME&thread={thread}", "POST",
                  {"message": "hi"}, token=ADMIN)
     check("nobody else writes its thread", st == 409, st)
@@ -549,11 +573,137 @@ async def automation_holds():
     call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=ADMIN)
 
 
+async def its_agents(m, pid, other, reader):
+    print("== who works on a task ==")
+    mid = m["id"]
+    base = f"/api/agent/missions/{mid}"
+    async with SessionLocal() as s:       # as one from before there was a queue
+        await s.execute(delete(AgentJob).where(AgentJob.mission_id == mid))
+        await s.commit()
+    st, alone = call(f"{base}/agents?project=ACME", token=reader)
+    listed = call("/api/agent/missions/all?project=ACME&scope=project", token=reader)[1]
+    row = next(x for x in listed if x["id"] == mid)
+    check("it is in the one list, as a task across the project", row["scope"] == "Project"
+          and row["kind"] == "mission" and row["open"] and row["started_by"] == "person"
+          and row["passes"] == 1 and row["project_code"] == "ACME", row)
+    check("and not among those on a target", mid not in {x["id"] for x in call(
+        "/api/agent/missions/all?project=ACME&scope=target", token=reader)[1]})
+    check("a reader sees the orchestrator before it has a job",
+          st == 200 and [(a["role"], a["job_id"], a["thread"], a["status"])
+                         for a in alone] == [("orchestrator", None, m["thread"], "queued")],
+          (st, alone))
+    async with SessionLocal() as s:
+        lead = AgentJob(project_id=pid, kind="mission", title="look around",
+                        mission_id=mid, status="running", queued_at=utcnow())
+        s.add(lead)
+        await s.flush()
+        threads = [AgentSession(project_id=pid, title=t) for t in ("plan", "probe")]
+        s.add_all(threads)
+        await s.flush()
+        late = utcnow() + timedelta(hours=1)
+        runs = [AgentMission(project_id=pid, session_id=t.id, goal=t.title, kind="minion",
+                             status="waiting", reason="waiting for 1 Ghost task(s)",
+                             max_turns=5, max_tokens=1000, turns_used=n, deadline=late,
+                             next_run_at=late)
+                for n, t in enumerate(threads, 1)]
+        s.add_all(runs)
+        await s.flush()
+        kids = [AgentJob(project_id=pid, kind="mission", title=f"{role} job", role=role,
+                         parent_id=lead.id, mission_id=run.id, status="sleeping",
+                         queued_at=utcnow())
+                for role, run in zip(("planner", "scout"), runs, strict=True)]
+        stray = AgentJob(project_id=other, kind="mission", title="not this project's",
+                         parent_id=lead.id, status="queued", queued_at=utcnow())
+        s.add_all([*kids, stray])
+        await s.flush()
+        for thread, model, job in ((m["thread"], "one", lead), (m["thread"], "two", lead),
+                                   (threads[1].id, "one", kids[1])):
+            s.add(LlmCall(project_id=pid, session_id=thread, job_id=job.id, kind="mission",
+                          provider="local", model=model, prompt_tokens=10,
+                          cache_read_tokens=5, cache_write_tokens=1, completion_tokens=2))
+            await s.flush()
+        host = (await s.execute(select(Target).where(
+            Target.project_id == pid, Target.host == "198.51.100.90"))).scalar_one()
+        with missionctx.filing(runs[1].id):
+            bad = [Vuln(target_id=host.id, title=f"a {sev} one", severity=sev, status="open")
+                   for sev in ("critical", "high", "high")]
+            s.add_all(bad)
+            await s.flush()
+        poc = Poc(target_id=host.id, vuln_id=bad[0].id, title="proof")
+        s.add(poc)
+        await s.flush()
+        s.add(Poc(target_id=host.id, vuln_id=bad[0].id, title="again",
+                  retest_of_id=poc.id, retest_verdict="fixed", retested_at=utcnow()))
+        s.add(AgentTask(project_id=pid, kind="nuclei_tech", status="done",
+                        mission_id=runs[1].id, job_id=kids[1].id, finished_at=utcnow(),
+                        args=json.dumps({"targets": ["198.51.100.95"],
+                                         "password": "synthetic-pw"})))
+        s.add(Approval(project_id=pid, session_id=threads[1].id, tool_name="run_skill",
+                       subject="run_skill {}", subject_key="k" * 64, status="denied",
+                       decided_by="auto", decided_at=utcnow()))
+        await s.commit()
+        job_ids = [lead.id, *(k.id for k in kids)]
+        minion_thread = threads[1].id
+    st, agents = call(f"{base}/agents?project=ACME", token=reader)
+    check("then its planner and minions, whatever role those were given, and no other project's job",
+          [(a["job_id"], a["role"]) for a in agents]
+          == list(zip(job_ids, ("orchestrator", "planner", "minion"), strict=True)), agents)
+    check("each with its thread, turns and tokens",
+          (agents[2]["thread"], agents[2]["turns"], agents[2]["tokens_in"],
+           agents[2]["tokens_cached"], agents[2]["tokens_out"]) == (minion_thread, 2, 11, 5, 2)
+          and (agents[0]["tokens_in"], agents[0]["tokens_out"]) == (22, 4), agents)
+    d = get(mid)
+    check("critical and high are counted, its minions' too",
+          (d["findings"], d["critical"], d["high"], d["scanned"]) == (4, 1, 2, 2), d)
+    check("its minions are not tasks of their own",
+          {r.id for r in runs}.isdisjoint(
+              x["id"] for x in call("/api/agent/missions?project=ACME", token=ADMIN)[1]))
+    _, hosts = call(f"{base}/targets?project=ACME", token=reader)
+    by = {h["host"]: h for h in hosts}
+    check("its targets say what was run on them",
+          by["198.51.100.90"]["findings"] == 4 and by["198.51.100.90"]["added"]
+          and by["198.51.100.90"]["done"] == ["httpx"]
+          and by["198.51.100.95"]["done"] == ["nuclei_tech"]
+          and by["198.51.100.92"]["waiting"] == 1, hosts)
+    _, again = call(f"{base}/retests?project=ACME", token=reader)
+    check("its retests", [(x["finding"], x["verdict"]) for x in again]
+          == [("a critical one", "fixed")], again)
+    _, ev = call(f"{base}/events?project=ACME", token=reader)
+    said = [e["text"] for e in ev["items"]]
+    check("its oversight log has states, model changes, approvals and tasks",
+          "model changed from local (one) to local (two)" in said
+          and "run_skill denied automatically" in said
+          and any("(nuclei_tech) done" in x for x in said)
+          and any(x.startswith("waiting for ") for x in said), said)
+    check("in order, and without arguments",
+          (at := [datetime.fromisoformat(e["at"]) for e in ev["items"]]) == sorted(at)
+          and "synthetic-pw" not in json.dumps([ev, hosts]), ev)
+    call(f"/api/jobs/{job_ids[0]}/pause", "POST", {}, token=ADMIN)
+    call(f"/api/jobs/{job_ids[0]}/resume", "POST", {}, token=ADMIN)
+    _, ev = call(f"{base}/events?project=ACME", token=reader)
+    check("and what a person did to it",
+          {"root paused it", "root resumed it"} <= {e["text"] for e in ev["items"]},
+          ev["items"][-4:])
+    outside = call("/api/auth/login", "POST",
+                   {"username": "outsider", "password": "outsider-password-1"})[1]
+    for part in ("agents", "targets", "retests", "events"):
+        st, _ = call(f"{base}/{part}?project=OTHER", token=ADMIN)
+        st2, _ = call(f"{base}/{part}?project=ACME", token=outside["access_token"])
+        check(f"{part}: not from another project, nor to a stranger",
+              (st, st2) == (404, 404) or (st == 404 and st2 == 403), (st, st2))
+    async with SessionLocal() as s:
+        for r in runs:
+            (await s.get(AgentMission, r.id)).status = "stopped"
+        await s.commit()
+
+
 async def the_tasks_page():
     print("== what the Tasks page reads ==")
     call("/api/projects", "POST", {"code": "OTHER", "name": "Other"}, token=ADMIN)
     call("/api/users", "POST", {"username": "reader",
                                 "password": "reader-password-1"}, token=ADMIN)
+    call("/api/users", "POST", {"username": "outsider",
+                                "password": "outsider-password-1"}, token=ADMIN)
     st, r = call("/api/auth/login", "POST",
                  {"username": "reader", "password": "reader-password-1"})
     reader = r["access_token"]
@@ -610,6 +760,7 @@ async def the_tasks_page():
     check("not reachable from another project", st == 404, st)
     st, _ = call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=reader)
     check("a reader cannot stop it", st == 403, st)
+    await its_agents(m, pid, other, reader)
     call(f"/api/agent/missions/{mid}/stop?project=ACME", "POST", token=ADMIN)
 
     print("== what to know before starting one ==")

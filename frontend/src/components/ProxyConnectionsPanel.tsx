@@ -12,7 +12,7 @@ import { useAuth } from '../lib/auth'
 import type { ColumnDef } from '../lib/columns'
 import { humanBytes } from '../lib/evidence'
 import { DataTable } from './DataTable'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 /**
  * What went through the ghost proxy, and what it refused.
@@ -26,13 +26,13 @@ import { neon } from '../theme'
  * that (`note`) is shown above the table rather than paraphrased.
  */
 
-const OUTCOME_COLOR: Record<string, string> = {
+const OUTCOME_COLOR: Record<string, string> = themed(() => ({
   allowed: neon.green,
   refused_scope: neon.yellow,
   refused_agent: neon.yellow,
   refused_auth: neon.red,
   refused_command: neon.red,
-}
+}))
 
 export const OUTCOMES = ['allowed', 'refused_scope', 'refused_auth',
                          'refused_agent', 'refused_command', 'refused_policy', 'refused_rate']

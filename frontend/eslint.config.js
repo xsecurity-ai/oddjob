@@ -143,6 +143,23 @@ export default [
   },
 
   {
+    // Modules load before the saved theme is applied, so a color read while
+    // one loads is the default theme's for good. `themed()` in src/theme.ts
+    // is how a module-level object uses the palette.
+    files: ['src/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-syntax': ['error', ...[
+        'MemberExpression[object.name="neon"]',
+        'CallExpression[callee.name=/^(glow|blink)$/]',
+      ].map((read) => ({
+        selector: `${read}:not(:function *)`,
+        message: 'Read while the module loads, before the saved theme is '
+          + 'applied. Wrap the object in themed() from src/theme.ts.',
+      }))],
+    },
+  },
+
+  {
     // Node, not the browser. Only the .mjs harness needs this: no-undef
     // is off for TypeScript above, so the .ts files here and
     // vite.config.ts are already covered. Without it, no-undef reports

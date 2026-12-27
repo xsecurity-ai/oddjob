@@ -11,7 +11,7 @@ import { api, type ExploreHost, type NameCount } from '../lib/api'
 import type { ColumnDef } from '../lib/columns'
 import { DataTable } from './DataTable'
 import { useHostModal } from './HostModal'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 /* --------------------------------------------------------------------------
    Clicking a port or a service name offers two readings of the same value:
@@ -40,10 +40,10 @@ export function useExplore(): Ctx {
   return c
 }
 
-const SEV_COLOR: Record<string, string> = {
+const SEV_COLOR: Record<string, string> = themed(() => ({
   critical: neon.red, high: neon.orange, medium: neon.yellow,
   low: neon.cyan, info: neon.muted,
-}
+}))
 
 function Label({ children }: { children: ReactNode }) {
   return <Typography sx={{

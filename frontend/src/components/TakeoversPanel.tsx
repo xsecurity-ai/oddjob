@@ -6,7 +6,7 @@ import type { ColumnDef } from '../lib/columns'
 import { api, type Takeover } from '../lib/api'
 import { DataTable } from './DataTable'
 import { TRIAGE, TRIAGE_COLOR } from '../lib/triage'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 /** How sure we are, and what each word actually claims.
  *
@@ -27,7 +27,7 @@ import { neon, glow } from '../theme'
  */
 const DIFFICULTY: Record<string, {
   label: string; color: string; sev: string; why: string
-}> = {
+}> = themed(() => ({
   easy: {
     label: 'EASY', color: neon.red, sev: 'critical',
     why: 'Anyone can claim this name: free, instant, and the claimant '
@@ -54,9 +54,9 @@ const DIFFICULTY: Record<string, {
        + 'it is DNS hygiene and not an exploitable takeover. Reporting '
        + 'it as the latter overstates the finding.',
   },
-}
+}))
 
-const VERDICT: Record<string, { label: string; color: string; why: string }> = {
+const VERDICT: Record<string, { label: string; color: string; why: string }> = themed(() => ({
   dangling: {
     label: 'Dangling', color: neon.pink,
     why: 'The chain reached a name that does not resolve. The record points at nothing.',
@@ -76,7 +76,7 @@ const VERDICT: Record<string, { label: string; color: string; why: string }> = {
     why: 'Points at a provider that hands out subdomains, and no check could '
        + 'be run. This is not a finding yet — it is a thing to go and look at.',
   },
-}
+}))
 
 /** Names in this engagement pointing at a service that hands out
  *  subdomains to whoever asks first.

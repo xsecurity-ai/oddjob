@@ -6,12 +6,12 @@ import { highlight, type TokenKind } from '../lib/highlight'
 import { PAGE_LINES, openRepository, pageStart, repositoriesApi, shortCommit, type FileEntry, type RepositoryDetail } from '../lib/repositories'
 import { parse, push, useRouteParam } from '../lib/route'
 import { SEVERITY_COLOR } from '../lib/severity'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 const MONO = `'Share Tech Mono', monospace`
-const COLOR: Record<TokenKind, string | undefined> = {
+const COLOR: Record<TokenKind, string | undefined> = themed(() => ({
   text: undefined, comment: neon.muted, string: neon.green, number: neon.yellow, keyword: neon.cyan,
-}
+}))
 const LINE = 20
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 

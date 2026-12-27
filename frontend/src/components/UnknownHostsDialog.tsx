@@ -8,7 +8,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { api, type HostDecision, type UnknownHost } from '../lib/api'
 import { sortedStrings } from '../lib/sortOptions'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 /**
  * What to do about hosts an import names that the project does not have.
@@ -310,14 +310,14 @@ const tag = (c: string) => ({
   height: 17, fontSize: 9.5, bgcolor: alpha(c, 0.14), color: c,
   border: `1px solid ${alpha(c, 0.4)}`,
 })
-const headSx = {
+const headSx = themed(() => ({
   fontFamily: `'Orbitron', sans-serif`, fontSize: 9.5, letterSpacing: '0.12em',
   textTransform: 'uppercase', color: alpha(neon.yellow, 0.85),
   backgroundColor: alpha(neon.bgDeep, 0.96),
   borderBottom: `1px solid ${alpha(neon.yellow, 0.3)}`, py: 0.7,
-} as const
-const cellSx = {
+} as const))
+const cellSx = themed(() => ({
   fontFamily: `'Share Tech Mono', monospace`, fontSize: 12, color: neon.text,
   borderBottom: `1px solid ${alpha(neon.purple, 0.12)}`, py: 0.7,
   verticalAlign: 'top',
-} as const
+} as const))

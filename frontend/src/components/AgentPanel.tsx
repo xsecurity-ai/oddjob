@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, List,
+  Alert, Box, Button, Chip, CircularProgress, IconButton, List,
   ListItemButton, ListItemText, Stack, Tab, Tabs, TextField, Tooltip, Typography, alpha,
 } from '@mui/material'
 import CloseIcon from '@mui/icons-material/Close'
 import SendIcon from '@mui/icons-material/Send'
-import BuildIcon from '@mui/icons-material/BuildCircle'
 import AddIcon from '@mui/icons-material/Add'
 import { lazy, Suspense } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type AgentSessionBrief, type AgentStatus,
-         type AgentStep } from '../lib/api'
+import { api, type AgentSessionBrief, type AgentStatus } from '../lib/api'
+import { TurnBlock, type ChatTurn as Turn } from './AgentTurns'
 import { ApprovalsPanel } from './ApprovalsPanel'
 import { MissionBar } from './MissionBar'
 import { neon, TAB_SX } from '../theme'
@@ -61,16 +60,6 @@ const AgentUsagePanel = lazy(() =>
  * criticals" is only worth anything if you can see which query it ran.
  */
 
-interface Turn {
-  role: 'user' | 'agent'
-  text: string
-  steps?: AgentStep[]
-  error?: string
-  /** Who asked, when it was not you. Only set for turns loaded from
-   *  the shared thread — the point of sharing it is knowing which of
-   *  you already asked. */
-  author?: string | null
-}
 
 /** Widest the conversation is allowed to get when popped out.
  *
@@ -610,79 +599,6 @@ export function AgentThread({ project, thread, configured, active, full, onOpene
       </Box>
     </Stack>
   )
-}
-
-function TurnBlock({ t }: { t: Turn }) {
-  if (t.role === 'user') {
-    return (
-      <Box sx={{
-        mt: 1.5, ml: 4, p: 1.2, borderRadius: 1.5,
-        background: alpha(neon.pink, 0.1),
-        border: `1px solid ${alpha(neon.pink, 0.35)}`,
-        fontSize: 12.5, whiteSpace: 'pre-wrap', color: neon.text,
-      }}>
-        {/* Who asked, when it was not you. The point of a shared
-            thread is knowing which of you already asked. */}
-        {t.author && (
-          <Typography component="span" sx={{
-            display: 'block', fontSize: 10, letterSpacing: '0.08em',
-            color: alpha(neon.pink, 0.8), mb: 0.4,
-          }}>{t.author}</Typography>
-        )}
-        {t.text}
-      </Box>
-    )
-  }
-  return (
-    <Box sx={{ mt: 1.5, mr: 2 }}>
-      {t.steps?.filter((s) => s.kind === 'tool').map((s, i) => (
-        <ToolCall key={i} step={s} />
-      ))}
-      {t.error
-        ? <Alert severity="error" variant="outlined" sx={{ fontSize: 11.5 }}>{t.error}</Alert>
-        : <Box sx={{ p: 1.2, borderRadius: 1.5,
-                     background: alpha(neon.cyan, 0.06),
-                     border: `1px solid ${alpha(neon.cyan, 0.28)}`,
-                     fontSize: 12.5, lineHeight: 1.65, whiteSpace: 'pre-wrap',
-                     color: neon.text }}>
-            {t.text || '(no answer)'}
-          </Box>}
-    </Box>
-  )
-}
-
-function ToolCall({ step }: { step: AgentStep }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <Box sx={{ mb: 0.6 }}>
-      <Stack
-        direction="row"
-        spacing={0.6}
-        onClick={() => setOpen(!open)}
-        sx={{
-          alignItems: "center",
-          cursor: 'pointer',
-          color: alpha(neon.green, 0.9),
-          '&:hover': { color: neon.green }
-        }}>
-        <BuildIcon sx={{ fontSize: 13 }} />
-        <Typography sx={{ fontSize: 10.5, fontFamily: `'Share Tech Mono', monospace` }}>
-          {step.tool}({Object.entries(step.args || {})
-            .map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ')})
-        </Typography>
-      </Stack>
-      <Collapse in={open} unmountOnExit>
-        <Box sx={{
-          mt: 0.4, p: 1, borderRadius: 1, maxHeight: 260, overflow: 'auto',
-          background: alpha(neon.bgDeep, 0.8),
-          border: `1px solid ${alpha(neon.green, 0.22)}`,
-          fontFamily: `'Share Tech Mono', monospace`, fontSize: 10.5,
-          whiteSpace: 'pre-wrap', wordBreak: 'break-all',
-          color: alpha(neon.text, 0.85),
-        }}>{step.result}</Box>
-      </Collapse>
-    </Box>
-  );
 }
 
 const tag = (c: string) => ({

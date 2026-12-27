@@ -2,7 +2,7 @@ import { CircularProgress, IconButton, Stack, Tooltip, alpha } from '@mui/materi
 import TravelExploreIcon from '@mui/icons-material/SettingsEthernet'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 /**
  * Per-row actions. Currently one: grab banner.
@@ -14,10 +14,10 @@ import { neon, glow } from '../theme'
  * `unavailable` is shown distinctly from `failed`: it means no probe backend
  * is configured, which is a fact about the deployment, not about the host.
  */
-const COLOR: Record<string, string> = {
+const COLOR: Record<string, string> = themed(() => ({
   pending: neon.yellow, running: neon.yellow,
   done: neon.green, failed: neon.red, unavailable: neon.muted,
-}
+}))
 
 export function ServiceActions({ serviceId, canWrite }: { serviceId: number; canWrite: boolean }) {
   const qc = useQueryClient()

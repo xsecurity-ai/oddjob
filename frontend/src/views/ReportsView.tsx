@@ -12,7 +12,7 @@ import { useAuth } from '../lib/auth'
 import { useLive } from '../lib/useLive'
 import { useRouteParam, useRouteReport, useTab } from '../lib/route'
 import { DataTable } from '../components/DataTable'
-import { TAB_SX, neon } from '../theme'
+import { TAB_SX, neon, themed } from '../theme'
 import { ICON, TYPE } from './reportStyles'
 import { ReportsHeaderBar } from './reportsHeader'
 import {
@@ -57,11 +57,11 @@ type Tab = (typeof TABS)[number]
 /** How a share state reads, and what colour it is. The three answers are
  *  DIFFERENT FACTS and the third is not "shared with changes" rounded
  *  down to "shared": the customer holds an out-of-date copy. */
-export const SHARE: Record<string, { label: string; color: string }> = {
+export const SHARE: Record<string, { label: string; color: string }> = themed(() => ({
   '': { label: 'Not marked shared', color: neon.muted },
   shared: { label: 'Marked shared', color: neon.green },
   changed: { label: 'Older revision shared', color: neon.yellow },
-}
+}))
 
 /** The lint column, and what it means for the report leaving. Gating is
  *  the server's (share and download both refuse on errors); this is the

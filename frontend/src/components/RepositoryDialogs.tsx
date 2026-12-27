@@ -256,17 +256,17 @@ export function TestFromSourceDialog({ repo, targetId, onClose }: {
 }) {
   const hosts = repo.links.filter((l) => l.target_id && l.host)
   const [target, setTarget] = useState(String(targetId ?? hosts[0]?.target_id ?? ''))
-  const run = useMutation({ mutationFn: () => repositoriesApi.test(repo.id, Number(target)), onSuccess: () => {
+  const run = useMutation({ mutationFn: () => repositoriesApi.test(repo.id, Number(target)), onSuccess: (t) => {
     onClose()
-    push({ view: 'sessions', project: repo.project_code })
+    push({ view: 'aitasks', project: repo.project_code, aitask: t.session_id })
   } })
   const m = repo.source_model
   const name = [[m.provider, m.model].filter(Boolean).join(', ') || 'No model is set up', ...m.fallbacks].join('; then ')
   return <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
     <DialogTitle>Test from source</DialogTitle>
     <DialogContent><Stack spacing={2} sx={{ pt: 1 }}>
-      <Typography variant="body2">Opens an agentic session that looks for flaws in {repo.name}, then tests them on one
-        host through a Ghost. This project's approval settings apply, as in any session.</Typography>
+      <Typography variant="body2">Starts an AI task that looks for flaws in {repo.name}, then tests them on one
+        host through a Ghost. This project's approval settings apply, as to any task.</Typography>
       {hosts.length ? <TextField select size="small" label="Host that runs this code" value={target} onChange={(e) => setTarget(e.target.value)}>
         {hosts.map((l) => <MenuItem key={l.id} value={String(l.target_id)}>{l.host}</MenuItem>)}
       </TextField> : <Alert severity="info">Link this repository to the host that runs it first, on the Summary tab.</Alert>}
@@ -277,7 +277,7 @@ export function TestFromSourceDialog({ repo, targetId, onClose }: {
       {run.error && <Alert severity="error">{run.error.message}</Alert>}
     </Stack></DialogContent>
     <DialogActions><Button onClick={onClose}>Cancel</Button>
-      <Button variant="contained" disabled={!target || !!m.refusal || run.isPending} onClick={() => run.mutate()}>Start session</Button></DialogActions>
+      <Button variant="contained" disabled={!target || !!m.refusal || run.isPending} onClick={() => run.mutate()}>Start task</Button></DialogActions>
   </Dialog>
 }
 

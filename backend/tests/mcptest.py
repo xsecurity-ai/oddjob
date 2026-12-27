@@ -1827,7 +1827,8 @@ check("every API surface is either reachable from MCP or deliberately not",
 _EXPOSED_UNDER_WITHHELD = {"/api/tools/run", "/api/tools/gate",
                            "/api/tools/approvals/{int", "/api/secrets/finding", "/api/agent/missions",
                            "/api/agent/missions/warnings",
-                           "/api/agent/missions/{int"}
+                           "/api/agent/missions/{int",
+                           "/api/agent/missions/{int(mission_id)}/agents"}
 _called_paths = set(re.findall(r'/api/[a-z0-9\-_{}/]+', _src))
 _leaked = sorted(p for p in _called_paths
                  if "/" + p.split("/")[2] in NEVER_EXPOSED

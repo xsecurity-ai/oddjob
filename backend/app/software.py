@@ -656,15 +656,19 @@ def _label_for(name: str) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class _Rules:
-    """What makes an observation one of a false product."""
-    bad: frozenset[str]
-    listed: frozenset[str]
+    """What makes an observation one of a false product.
+
+    `bad` and `listed` hold (source, name key): a service or asset that says
+    something else now was still right about the product it named before."""
+    bad: frozenset[tuple[str, str]]
+    listed: frozenset[tuple[str, str]]
     #: Also judge an observation on what it says itself.
     every: bool
 
     def reject(self, e: Evidence, name: str) -> bool:
-        return (e.source in self.bad
-                or (e.source in self.listed and not e.detail.startswith(_SPLIT))
+        said = (e.source, name_key(name))
+        return (said in self.bad
+                or (said in self.listed and not e.detail.startswith(_SPLIT))
                 or (self.every and (_file_name_only(e, name) or _list_only(e, name))))
 
 
@@ -739,9 +743,8 @@ async def false_products(session: AsyncSession, project_id: int, *,
     judges observations whose asset or service is gone or has changed, and
     scanner labels. An import by itself removes none of those. It reads every
     dossier once, and `counted` gets the deployments of each."""
-    bad: set[str] = set()
-    listed: set[str] = set()
-    names: set[str] = set()
+    bad: set[tuple[str, str]] = set()
+    listed: set[tuple[str, str]] = set()
     slicer = Slicer()
     async for aid, url, name, version, source in await session.stream(select(
             WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version,
@@ -750,22 +753,20 @@ async def false_products(session: AsyncSession, project_id: int, *,
             .execution_options(yield_per=2000)):
         await slicer.tick()
         if not assetversions.names_product(name, version, url, source):
-            bad.add(f"Web asset {aid}")
-            names.add(name_key(name))
+            bad.add((f"Web asset {aid}", name_key(name)))
     async for sid, product in await session.stream(select(Service.id, Service.product).join(
             Target).where(in_project(project_id), Service.product.is_not(None))
             .execution_options(yield_per=2000)):
         await slicer.tick()
         if product.strip() and not _names_something(product):
-            bad.add(f"Service {sid}")
-            names.add(name_key(product))
-        elif (parts := split_products(product)) != [product]:
+            bad.add((f"Service {sid}", name_key(product)))
+        elif split_products(product) != [product]:
             # Imported as one product before lists were split; what was
             # written since the split says so and is kept.
-            listed.add(f"Service {sid}")
-            names.update(name_key(n) for n in (product, *parts))
+            listed.add((f"Service {sid}", name_key(product)))
     if not (bad or listed or every):
         return
+    names = {key for _, key in bad | listed}
     ids = {r.id: r.revision for r in await session.execute(select(
         KnownSoftware.id, KnownSoftware.name_key, KnownSoftware.revision)
         .where(KnownSoftware.project_id == project_id)) if every or r.name_key in names}

@@ -683,9 +683,9 @@ async def delete_repository(repository_id: int, confirm: str = "") -> Any:
 
 
 @tool(title="Test from source", writes=True,
-      summary="Opens an agentic session on a host that starts from its source code.")
+      summary="Starts an AI Task on a host that begins with its source code.")
 async def test_from_source(repository_id: int, target_id: int) -> Any:
-    """Open an agentic session on a linked host that traces flaws in this repository's code
+    """Start an AI Task on a linked host that traces flaws in this repository's code
     and tests them on the host through a Ghost. target_id is one of get_repository's links.
     It waits for a person's approval like any session."""
     return await _req("POST", f"/api/repositories/{repository_id}/test",
@@ -1434,11 +1434,12 @@ def _page(rows: Any, limit: int, offset: int) -> Any:
 # ----------------------------------------------------------- agentic testing
 # No tool here approves or denies anything, and none switches auto-approval on:
 # an MCP client is a model, and a model must not approve what a model does.
-@tool(title="List agentic sessions", agent_equivalent="list_agentic_sessions")
+@tool(title="List AI Tasks on targets", agent_equivalent="list_agentic_sessions")
 async def list_agentic_sessions(project: str | None = None, limit: int = 200,
                                 offset: int = 0) -> Any:
-    """Agentic testing sessions: Oddjob's own agent testing one host through a
-    Ghost. Status `proposed` is waiting for a person to approve its start;
+    """AI Tasks on one target or service (agentic sessions): Oddjob's own agent
+    testing it through a Ghost. Those across a project are in `list_missions`.
+    Status `proposed` is waiting for a person to approve its start;
     `waiting` and `paused` say why in `reason`; `queued` gives its place
     (`queue_position` of `queue_length`). `incomplete` means it ended before it
     tested much, so do not report the host as tested; `next_session` and
@@ -1452,9 +1453,9 @@ async def list_agentic_sessions(project: str | None = None, limit: int = 200,
                                     "offset": max(0, offset)}), limit, max(0, offset))
 
 
-@tool(title="Get agentic session", agent_equivalent="get_agentic_session")
+@tool(title="Get AI Task on a target", agent_equivalent="get_agentic_session")
 async def get_agentic_session(project: str, session_id: int) -> Any:
-    """One agentic session: its report, and every approval it asked for with
+    """One AI Task on a target: its report, and every approval it asked for with
     who or what decided each, and `journal`: every state it has been in."""
     return await _req("GET", f"/api/agentic-sessions/{session_id}",
                       params={"project": project})
@@ -1474,26 +1475,29 @@ async def list_waiting_approvals(project: str | None = None, limit: int = 200,
                                     "offset": max(0, offset)}), limit, max(0, offset))
 
 
-@tool(title="Request agentic session",
+@tool(title="Start AI Task on a target",
       summary="Asks to have Oddjob's agent test one scanned host or one service on it.",
       writes=True)
 async def start_agentic_session(project: str, host: str, port: int | None = None,
-                                protocol: str = "tcp") -> Any:
-    """Ask for an agentic testing session on one host whose scans have
-    finished. Agentic testing must be on for the project. With `port`, the
-    session is confined to that one service instead of the whole host: it
+                                protocol: str = "tcp", goal: str | None = None,
+                                passes: int = 5) -> Any:
+    """Ask for an AI Task on one host whose scans have finished. Agentic
+    testing must be on for the project. `goal` says what to work at and widens
+    nothing. It goes over the target `passes` times (1 to 10) before it may
+    finish. With `port`, the task is confined to that one service instead of the whole host: it
     will not queue Ghost work, replay a request, or report a finding against
     any other port or address on the host. It waits for approval as an
     automatic one would."""
     return await _req("POST", "/api/agentic-sessions",
                       params={"project": project},
-                      json={"host": host, "port": port, "protocol": protocol})
+                      json={"host": host, "port": port, "protocol": protocol,
+                            "goal": goal, "passes": passes})
 
 
-@tool(title="Stop agentic session",
+@tool(title="Stop AI Task on a target",
       agent_equivalent="stop_agentic_session", writes=True, destructive=True)
 async def stop_agentic_session(project: str, session_id: int) -> Any:
-    """Stop a session: it runs no further tools and its queued tasks are
+    """Stop an AI Task on a target: it runs no further tools and its queued tasks are
     cancelled."""
     return await _req("POST", f"/api/agentic-sessions/{session_id}/stop",
                       params={"project": project})
@@ -4969,11 +4973,17 @@ async def list_missions(project: str, limit: int = 20, offset: int = 0) -> Any:
 
 @tool(title="Get AI Task", agent_equivalent="get_mission")
 async def get_mission(project: str, mission_id: int) -> Any:
-    """One AI Task: its report so far, the Ghost tasks it queued, and the
-    findings and hosts that came of it.
+    """One AI Task: its report so far, its agents (orchestrator, planner,
+    minions), the Ghost tasks it queued, and the findings and hosts that
+    came of it.
     """
-    return await _req("GET", f"/api/agent/missions/{int(mission_id)}",
+    task = await _req("GET", f"/api/agent/missions/{int(mission_id)}",
                       params={"project": project})
+    if not _failed(task):
+        agents = await _req("GET", f"/api/agent/missions/{int(mission_id)}/agents",
+                            params={"project": project})
+        task["agents"] = [] if _failed(agents) else agents
+    return task
 
 
 @tool(title="Stop AI Task", agent_equivalent="stop_mission", writes=True, destructive=True)

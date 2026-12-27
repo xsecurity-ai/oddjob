@@ -22,9 +22,9 @@ import { VulnModal } from '../components/VulnModal'
 import { PocModal } from '../components/PocModal'
 import { TaskDetailModal } from '../components/GhostTasksTable'
 import { push } from '../lib/route'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
-const KIND: Record<TimelineItem['kind'], { label: string; color: string }> = {
+const KIND: Record<TimelineItem['kind'], { label: string; color: string }> = themed(() => ({
   scan: { label: 'Scan', color: neon.cyan },
   finding: { label: 'Finding', color: neon.red },
   host: { label: 'Host', color: neon.pink },
@@ -33,12 +33,12 @@ const KIND: Record<TimelineItem['kind'], { label: string; color: string }> = {
   shell: { label: 'Shell', color: neon.green },
   report: { label: 'Report', color: neon.yellow },
   event: { label: 'Note / change', color: neon.muted },
-}
+}))
 
-const SEV: Record<string, string> = {
+const SEV: Record<string, string> = themed(() => ({
   critical: neon.red, high: neon.orange, medium: neon.yellow, low: neon.cyan,
   info: neon.muted, failed: neon.red, done: neon.green,
-}
+}))
 
 /** `2026-12-09 04:03:42 UTC`. UTC on purpose, and always: the timeline
  *  is read against Ghost logs, client change windows and other people's

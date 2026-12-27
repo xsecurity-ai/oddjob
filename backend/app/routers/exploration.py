@@ -16,7 +16,7 @@ never stored, the same discipline as the Targets grid's vuln counts.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -463,7 +463,8 @@ async def _auto_keys(session: AsyncSession, nodes) -> dict[int, str]:
 async def lineage_graph(
     project: str = Query(..., description="the engagement to read the graph in"),
     host: str | None = Query(None, description="restrict to one host's nodes"),
-    session_id: int | None = Query(None, description="restrict to one run"),
+    session_id: Annotated[list[int] | None, Query(
+        description="restrict to these runs, by AI thread")] = None,
     limit: int = Query(LINEAGE_CAP, ge=1, le=LINEAGE_CAP),
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
@@ -482,7 +483,7 @@ async def lineage_graph(
 
     node_q = select(ExplorationNode).where(ExplorationNode.project_id == pid)
     if session_id is not None:
-        node_q = node_q.where(ExplorationNode.session_id == session_id)
+        node_q = node_q.where(ExplorationNode.session_id.in_(session_id))
     if host:
         # Resolve the host within this project's in-scope targets, then
         # keep only nodes anchored to it. An unknown host yields an empty

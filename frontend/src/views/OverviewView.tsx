@@ -7,7 +7,7 @@ import {
 import CloseIcon from '@mui/icons-material/Close'
 import { useQuery } from '@tanstack/react-query'
 import { req } from '../lib/api'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 import { FindingCharts, TokenSeries, type Host } from '../components/OverviewCharts'
 import { WorldMap, type Arc, type Base, type Point } from '../components/WorldMap'
 
@@ -34,9 +34,9 @@ interface Overview {
 }
 
 const when = (s: string | null) => (s ? new Date(s).toLocaleString() : '—')
-const SEVERITY: Record<string, string> = {
+const SEVERITY: Record<string, string> = themed(() => ({
   critical: neon.pink, high: neon.orange, medium: neon.yellow, low: neon.cyan,
-}
+}))
 
 function Panel({ title, onOpen, children }: {
   title: string; onOpen: () => void; children: ReactNode }) {

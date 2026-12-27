@@ -25,8 +25,9 @@ import { useAuth } from '../lib/auth'
 import { parse, push, replace, useRouteParam } from '../lib/route'
 import { openTargetIntel } from '../lib/intel'
 import { RepositoryLinks } from './RepositoryLinks'
+import { TargetTaskButton, useOpenTasks } from './TargetTaskButton'
 import { REACHABILITY, REACHABILITY_OPTIONS } from '../lib/waf'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 const TargetAgentPane = lazy(() => import('./TargetAgentPane').then((m) => ({ default: m.TargetAgentPane })))
 const VulnModal = lazy(() => import('./VulnModal').then((m) => ({ default: m.VulnModal })))
@@ -64,10 +65,10 @@ export function useHostModal(): Ctx {
   return c
 }
 
-const SEV_COLOR: Record<string, string> = {
+const SEV_COLOR: Record<string, string> = themed(() => ({
   critical: neon.red, high: neon.orange, medium: neon.yellow,
   low: neon.cyan, info: neon.muted,
-}
+}))
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -185,7 +186,8 @@ function FingerprintSection({ h }: { h: HttpxFingerprint }) {
   )
 }
 
-const dash = <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
+const Dash = () => <Box component="span" sx={{ color: alpha(neon.muted, 0.4) }}>—</Box>
+const dash = <Dash />
 
 /** Every DNS record seen at the host's name, grouped by type. */
 function DnsSection({ project, host }: { project: string; host: string }) {
@@ -244,15 +246,15 @@ function Section({ title, count, children }: { title: string; count?: number; ch
   );
 }
 
-const headSx = {
+const headSx = themed(() => ({
   fontFamily: `'Orbitron', sans-serif`, fontSize: 9.5, letterSpacing: '0.12em',
   textTransform: 'uppercase', color: alpha(neon.cyan, 0.8),
   borderBottom: `1px solid ${alpha(neon.cyan, 0.3)}`, py: 0.6,
-} as const
-const cellSx = {
+} as const))
+const cellSx = themed(() => ({
   fontFamily: `'Share Tech Mono', monospace`, fontSize: 12.5, color: neon.text,
   borderBottom: `1px solid ${alpha(neon.purple, 0.12)}`, py: 0.6,
-} as const
+} as const))
 
 /** Combine this target with another, from the window that is showing it.
  *
@@ -596,6 +598,7 @@ function Body({ project, host, wafFirst, onVuln }: {
   onVuln: (id: number) => void
 }) {
   const { canWrite } = useAuth()
+  const openTasks = useOpenTasks(project)
   const { data, isLoading, error } = useQuery({
     queryKey: ['target-detail', project, host],
     queryFn: () => api.targetDetail(project, host),
@@ -661,6 +664,8 @@ function Body({ project, host, wafFirst, onVuln }: {
         <Field label="Hostname">
           <Box sx={{ color: neon.pink, textShadow: glow(neon.pink, 0.4), fontWeight: 600 }}>
             {t.host}
+            {t.kind === 'host' && <TargetTaskButton open={openTasks} label={t.host}
+              scope={{ project, host: t.host }} />}
           </Box>
         </Field>
         {/* Every one of them, not the first. A host with an A record, a
@@ -881,7 +886,12 @@ function Body({ project, host, wafFirst, onVuln }: {
           <TableBody>
             {open.map((s) => (
               <TableRow key={s.id} hover>
-                <TableCell sx={{ ...cellSx, color: neon.cyan, fontWeight: 700 }}>{s.port}</TableCell>
+                <TableCell sx={{ ...cellSx, color: neon.cyan, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                  {t.kind === 'host' && <TargetTaskButton open={openTasks}
+                    label={`${t.host}:${s.port}/${s.protocol}`}
+                    scope={{ project, host: t.host, port: s.port, protocol: s.protocol, service: s.name }} />}
+                  {s.port}
+                </TableCell>
                 <TableCell sx={cellSx}>{s.protocol}</TableCell>
                 <TableCell sx={{ ...cellSx,
                                  color: s.name === 'UNKNOWN' ? neon.yellow : neon.green }}>

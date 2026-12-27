@@ -6281,24 +6281,21 @@ class AgentMission(Base, TimestampMixin):
     """
     __tablename__ = "agent_missions"
     __table_args__ = (
-        # One live mission per project, enforced where a race cannot get by.
-        # Agentic sessions have their own limits (app/agentic.py).
-        Index("uq_agent_missions_active", "project_id", unique=True,
-              postgresql_where=text("status IN ('running', 'waiting', 'paused') "
-                                    "AND kind = 'mission'")),
         # One open session per (target, service) -- a host-wide session and
         # one scoped to each of its services may all be open at once, but
         # never two of the same scope -- and one per scan generation ever.
-        # `service_id` is NULL for a host-wide session, and NULL = NULL is
-        # never true in a unique index, so both are folded through COALESCE
-        # to a sentinel no real row can have.
+        # The scope is the stored port and protocol, not `service_id`: that
+        # goes NULL with the service and would then read as host-wide. NULL =
+        # NULL is never true in a unique index, hence the COALESCE.
         Index("uq_agent_sessions_open", "project_id", "target_id",
-              text("COALESCE(service_id, -1)"), unique=True,
+              text("COALESCE(service_port, -1)"),
+              text("COALESCE(service_protocol, '')"), unique=True,
               postgresql_where=text(
                   "kind = 'session' AND status IN "
                   "('proposed', 'queued', 'running', 'waiting', 'paused')")),
         Index("uq_agent_sessions_generation", "project_id", "target_id",
-              "scan_gen", text("COALESCE(service_id, -1)"), unique=True,
+              "scan_gen", text("COALESCE(service_port, -1)"),
+              text("COALESCE(service_protocol, '')"), unique=True,
               postgresql_where=text("kind = 'session'")),
         Index("ix_agent_missions_due", "status", "next_run_at"),
     )
@@ -6312,21 +6309,37 @@ class AgentMission(Base, TimestampMixin):
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True)
     goal: Mapped[str] = mapped_column(Text)
-    #: "mission" (a goal somebody typed, AI -> Tasks) or "session" (agentic
-    #: testing of one target, AI -> Sessions; see app/agentic.py).
+    #: "mission" (a goal across the project's scope) or "session" (a task on
+    #: one target or service; app/agent/sessions.py). AI -> Tasks lists both.
     kind: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="mission", default="mission")
     #: The one host a session is about.
     target_id: Mapped[int | None] = mapped_column(
         ForeignKey("targets.id", ondelete="SET NULL"), index=True)
-    #: Narrows a session to one service on that host; NULL for a host-wide
-    #: one. SET NULL rather than CASCADE: a service dropping out of the
-    #: inventory should not take the record of having tested it along.
+    #: The record of the service a session is narrowed to, while there is one.
+    #: SET NULL rather than CASCADE: a service dropping out of the inventory
+    #: should not take the record of having tested it along.
     service_id: Mapped[int | None] = mapped_column(
         ForeignKey("services.id", ondelete="SET NULL"), index=True)
+    #: What a session is confined to, kept from its start; NULL for a
+    #: host-wide one. Never read the limit from `service_id`.
+    service_port: Mapped[int | None] = mapped_column(Integer)
+    service_protocol: Mapped[str | None] = mapped_column(String(8))
     #: The port-scan task that began the scan generation a session answers.
     #: Not a foreign key: it is a mark, and outlives the task row.
     scan_gen: Mapped[int | None] = mapped_column(Integer)
+    #: Whether a person asked for a session rather than the standing order.
+    #: NULL on one from before this was kept.
+    by_hand: Mapped[bool | None] = mapped_column(Boolean)
+    #: The time it may take, counted from when it gets its place.
+    max_minutes: Mapped[int | None] = mapped_column(Integer)
+    #: How many times it goes over its goal, and which it is on
+    #: (app/agent/passes.py, which also owns the JSON in `pass_state`).
+    passes: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="1", default=1)
+    pass_no: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="1", default=1)
+    pass_state: Mapped[str | None] = mapped_column(Text)
     #: "Test from source": the repository a session reads while it tests.
     repository_id: Mapped[int | None] = mapped_column(
         ForeignKey("repositories.id", ondelete="SET NULL"), index=True)
@@ -7319,6 +7332,10 @@ RULE_EFFECTS = ("require", "deny")
 #: compound command.
 RULE_PATTERN_TYPES = ("string", "regex", "argv_prefix")
 
+#: What a rule limited to one task is: made by approving a call "for this
+#: task" (routers/approvals.py), never written by hand.
+TASK_RULE_EFFECT, TASK_RULE_PATTERN = "allow", "tool"
+
 
 class ApprovalRule(Base, TimestampMixin):
     """One rule that gates an agent action.
@@ -7349,17 +7366,20 @@ class ApprovalRule(Base, TimestampMixin):
     #: rules with it; a site-wide rule has no project to cascade from.
     project_id: Mapped[int | None] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The one task it is for. It applies while that task is open.
+    mission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="CASCADE"), index=True)
     #: A human label, shown in the panel and named in the decision's
     #: provenance ("denied by rule: no outbound curl").
     name: Mapped[str] = mapped_column(String(200))
-    #: One of RULE_PATTERN_TYPES.
+    #: One of RULE_PATTERN_TYPES, or TASK_RULE_PATTERN.
     pattern_type: Mapped[str] = mapped_column(String(16))
     #: The pattern itself. For argv_prefix this is a JSON array string
     #: (e.g. '["nmap"]'); for string/regex it is the literal/expression.
     #: Text, never indexed: a regex or a long literal would blow the
     #: btree key cap, and nothing looks a rule up by its pattern.
     pattern: Mapped[str] = mapped_column(Text)
-    #: One of RULE_EFFECTS.
+    #: One of RULE_EFFECTS, or TASK_RULE_EFFECT.
     effect: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="require", default="require")
     #: A disabled rule is kept but ignored -- turning a guardrail off for

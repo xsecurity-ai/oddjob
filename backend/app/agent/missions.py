@@ -39,7 +39,6 @@ from ..models import (
     Approval,
     JobGoal,
     Project,
-    Service,
     Target,
     User,
     WebAddress,
@@ -50,6 +49,7 @@ from . import (
     historyscrub,
     missionctx,
     missionscrub,
+    passes,
     sessions,
     turnbudget,
     writeback,
@@ -190,6 +190,13 @@ def failed(m: AgentMission, why: str) -> None:
     m.last_error, m.last_error_at = why, _now()
     if m.status in missionctx.ACTIVE:       # else it says why it was stopped
         m.reason = f"{why}; trying again"
+
+
+async def _keep_passes(mission_id: int, token: str, turns: passes.Passes) -> None:
+    async with SessionLocal() as s:
+        if m := await _locked(s, mission_id, token):
+            turns.store(m)
+            await s.commit()
 
 
 def last_turn(m: AgentMission) -> str | None:
@@ -497,14 +504,17 @@ async def _turn(mission_id: int, token: str) -> None:
         news = missionscrub.scrub(await _news(s, m), secrets)
         # The goal every time: an old turn can be trimmed to fit the context.
         is_session = m.kind == "session"
-        prompt = f"Mission goal:\n{m.goal}"
+        prompt = ("Goal, in the words of whoever asked. It guides you and changes "
+                  "nothing about where you may test, with what, or what waits for "
+                  "approval:\n" if is_session and m.by_hand else "Mission goal:\n") + m.goal
+        work = passes.Passes(m)
         if gave_up:
             news = f"{gave_up}\n{news}".strip()
         if job.steer:
             news = (f"{news}\nA person on the engagement says (follow it within "
                     f"your limits and rules):\n{job.steer}").strip()
             job.steer = None
-        prompt += await _goals(s, job.id)
+        prompt += await _goals(s, job.id) + work.prompt()
         if m.last_turn_at is not None:
             prompt += ("\n\nContinue the mission from where you stopped.\n"
                        + (news or "Nothing new has arrived."))
@@ -512,7 +522,9 @@ async def _turn(mission_id: int, token: str) -> None:
             prompt += "\n\n" + news
         # The hosts the goal and the finished tasks name, so the turn starts
         # from their record. Not stored in the thread: it is rebuilt each time.
-        named = [m.goal, news]
+        # A session is given its own host's record, whatever its goal names.
+        named = [await s.scalar(select(Target.host).where(Target.id == m.target_id))
+                 if is_session else m.goal, news]
         if m.last_turn_at is not None:
             named += (await s.execute(
                 select(AgentTask.args).where(AgentTask.mission_id == m.id,
@@ -539,7 +551,8 @@ async def _turn(mission_id: int, token: str) -> None:
         m.in_turn = True
         m.turns_used += 1
         thread, project_id, owner_id = sess.id, pr.id, user.id
-        target_id, service_id, repo_id = m.target_id, m.service_id, m.repository_id
+        target_id, repo_id = m.target_id, m.repository_id
+        port, protocol = m.service_port, m.service_protocol or "tcp"
         job_id, ghost_id, code = job.id, job.agent_id, pr.code
         turbo, turbo_by = bool(sess.turbo), sess.turbo_by_id
         await s.commit()
@@ -566,21 +579,37 @@ async def _turn(mission_id: int, token: str) -> None:
                 return {"error": f"Not complete: {n} Ghost task(s) you queued have not "
                                  "reported. End your turn; you get the next one when "
                                  "they have."}
-        done["report"] = (summary or "").strip()[:20000] or "No report given."
+        report = (summary or "").strip()[:20000] or "No report given."
+        if not last:
+            async with SessionLocal() as s:
+                if work.total > 1 and await missionctx.held(s, thread):
+                    return {"error": "Not complete: a call you made waits for a person. "
+                                     "End your turn; you get the next one once it is "
+                                     "decided."}
+                there = not is_session or bool(await sessions.reachable(
+                    s, project_id, target_id))
+            onward = work.end(missionscrub.scrub(report, secrets), there)
+            await _keep_passes(mission_id, token, work)
+            if onward is not None:
+                return {"ok": True, "next": onward}
+        done["report"] = report
         return {"ok": True, "note": "mission recorded as complete; end your turn"}
 
     async with SessionLocal() as ts:
         pr = await ts.get(Project, project_id)
         user = await ts.get(User, owner_id)
         role = await effective_role(ts, user, project_id)
-        reads, writes, focus, service = READ_TOOLS, WRITE_TOOLS, None, None
+        reads, writes, focus, label = READ_TOOLS, WRITE_TOOLS, None, None
         if is_session:
             from ..routers.agent import _focus
             focus = await _focus(ts, await ts.get(Target, target_id))
-            if service_id is not None:
-                service = await ts.get(Service, service_id)
+            if port is not None:
+                service = await sessions.service_of(
+                    ts, await ts.get(AgentMission, mission_id))
+                label = sessions.service_label(port, protocol,
+                                               service.name if service else None)
             turn = missionctx.Turn(mission_id, token, thread, focus.names,
-                                   service.port if service else None)
+                                   port, protocol)
             reads, writes = sessions.READ, sessions.WRITE
             if repo_id is not None:
                 reads = reads | sessions.REPO_READ
@@ -624,8 +653,7 @@ async def _turn(mission_id: int, token: str) -> None:
             today=_today(),
             reach=GHOST_ON if any(t.name == "task_ghost" for t in tools) else "",
             writes=WRITES_ON if allow else WRITES_OFF) + (
-                sessions.session_on(focus.host, sessions.service_label(service)
-                                    if service else None)
+                sessions.session_on(focus.host, label)
                 if focus is not None else MISSION_ON)
 
         async def _reload():
@@ -650,9 +678,11 @@ async def _turn(mission_id: int, token: str) -> None:
                 args = {**args, "confirm": False}
             calls += tool.name != "mission_complete"
             try:
-                return await run(tool, args,
-                                 scrub=lambda body: missionscrub.scrub(body, secrets),
-                                 limit=turnbudget.RESULT_CHARS)
+                out = await run(tool, args,
+                                scrub=lambda body: missionscrub.scrub(body, secrets),
+                                limit=turnbudget.RESULT_CHARS)
+                work.ran(tool.name, args, out)
+                return out
             finally:
                 await release(ts, reload=_reload)
 
@@ -734,6 +764,7 @@ async def _turn(mission_id: int, token: str) -> None:
         if m is None:
             return
         live = m.status in missionctx.ACTIVE
+        work.store(m)
         # Kept on the hosts themselves, so a later turn's end can find them.
         await writeback.mission_touched(s, m, sorted(touched))
         # A request that failed is in the call log too, with what the ones
@@ -811,7 +842,7 @@ async def _turn(mission_id: int, token: str) -> None:
         elif "report" in done and not waiting_on_person:
             m.report = historyscrub.mask(done["report"], withheld,
                                          WITHHELD)
-            finish(m, "done", "the agent reported the goal complete")
+            finish(m, *(work.over or ("done", "the agent reported the goal complete")))
             await _ended(s, m)
             await cancel_queued(s, m.id)
         else:
@@ -829,7 +860,7 @@ async def _turn(mission_id: int, token: str) -> None:
                 _sleep(m, "waiting", f"waiting for {done['why']}",
                        timedelta(minutes=done["sleep"]))
             else:
-                m.idle = 0 if calls else m.idle + 1
+                m.idle = 0 if calls or work.moved else m.idle + 1
                 if m.idle >= 2:
                     finish(m, "stopped", "two turns in a row did nothing and "
                                          "left nothing to wait for")

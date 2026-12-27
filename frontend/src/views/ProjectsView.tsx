@@ -15,11 +15,11 @@ import { useAuth } from '../lib/auth'
 import { DataTable } from '../components/DataTable'
 import { NewProjectDialog } from '../components/NewProjectDialog'
 import { DeleteProjectDialog } from '../components/DeleteProjectCard'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
-const ROLE_COLOR: Record<string, string> = {
+const ROLE_COLOR: Record<string, string> = themed(() => ({
   admin: neon.pink, user: neon.cyan, readonly: neon.muted,
-}
+}))
 
 export function ProjectsView({ onOpen, onConfigure }: {
   onOpen: (code: string) => void

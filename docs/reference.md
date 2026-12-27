@@ -179,7 +179,7 @@ The full list of routes, with their fields, is at `/docs` on your own install.
 
 | | |
 |---|---|
-| AI Tasks | `GET`, `POST /api/agent/missions?project=`, `GET …/{id}`, `POST …/{id}/stop` |
+| AI Tasks | `GET`, `POST /api/agent/missions?project=`, `GET …/{id}`, `POST …/{id}/stop`; `GET /api/agent/missions/all` lists those on a target too |
 | Overview | `GET /api/overview`, `GET /api/overview/usage?bucket=day\|hour\|minute` |
 | CVSS | `cvss_vector` on `/api/vulns`, `GET /api/vulns/cvss/score?vector=` |
 | Skills | `GET /api/skills`, `GET /api/skills/{slug}`, `POST /api/skills/{slug}/run` |

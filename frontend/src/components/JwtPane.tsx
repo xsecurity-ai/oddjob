@@ -14,13 +14,13 @@
  */
 import { Box, Chip, Stack, Tooltip, Typography, alpha } from '@mui/material'
 import { claimTime, type JwtNote, type JwtView } from '../lib/jwt'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
-const LEVEL_COLOR: Record<JwtNote['level'], string> = {
+const LEVEL_COLOR: Record<JwtNote['level'], string> = themed(() => ({
   alarm: neon.red,
   warn: neon.yellow,
   info: neon.muted,
-}
+}))
 
 /** Claims worth pulling out of the payload and showing first. The
  *  rest are shown too, below — this is about reading order, not

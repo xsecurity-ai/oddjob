@@ -2826,9 +2826,8 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
 // ---------------------------------------------------------------
 {
   for (const [key, view, path] of [
-    ['agenticSession', 'sessions', '/projects/ACME/sessions'],
-    ['agenticSession', 'sessions', '/sessions'],
     ['aitask', 'aitasks', '/projects/ACME/aitasks'],
+    ['aitask', 'aitasks', '/aitasks'],
   ] as const) {
     const link = `${path}?${key}=12`
     const r = parseRoute(path, `?${key}=12`)
@@ -2843,8 +2842,29 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
             === '/projects/ACME/targets')
     check(`nor to another project`, !(key in switchProject(r, 'OTHER')))
   }
-  check('a terminal session is not an agentic one',
-        parseRoute('/projects/ACME/sessions', '?session=12').agenticSession === undefined
+  const page = '/projects/ACME/aitasks'
+  for (const agent of ['7', 'oversight']) {
+    const link = `${page}?tab=sessions&aitask=12&agent=${agent}`
+    const r = parseRoute(page, link.slice(page.length))
+    check(`agent=${agent} opens it`, r.agent === agent && r.aitask === 12, r)
+    check('and is written back', buildRoute(r, '') === link, buildRoute(r, ''))
+    check('it goes with its task', buildRoute({ ...r, aitask: undefined, tab: undefined }, '') === page)
+  }
+  for (const bad of ['?agent=7', '?aitask=12&agent=x', '?aitask=12&agent=-1', '?aitask=12&agent=']) {
+    check(`${bad} names no agent`, parseRoute(page, bad).agent === undefined)
+  }
+  for (const at of ['', '/projects/ACME']) {
+    const old = `${at}/sessions?agenticSession=12`
+    const r = parseRoute(`${at}/sessions`, '?agenticSession=12')
+    check(`${old} opens the same task`, r.view === 'aitasks' && r.aitask === 12, r)
+    check('and the address is rewritten', isAlias(`${at}/sessions`)
+      && buildRoute(r, '?agenticSession=12') === `${at}/aitasks?aitask=12`,
+          buildRoute(r, '?agenticSession=12'))
+    check('the list goes to the list',
+          buildRoute(parseRoute(`${at}/sessions`, ''), '') === `${at}/aitasks`)
+  }
+  check('a terminal session is not a task',
+        parseRoute('/projects/ACME/sessions', '?session=12').aitask === undefined
         && parseRoute('/projects/ACME/targets', '?jail=3&session=12').session === 12)
 }
 

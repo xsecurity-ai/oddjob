@@ -115,13 +115,13 @@ repositories, reads the files each pull changed. It needs an earlier run that a
 person started, keeps that run's token limit, and waits for a person when the
 changes would need more.
 
-**Test from source** opens an agentic session on a linked host. The session is
+**Test from source** starts an AI task on a linked host. The task is
 given the code map, can read that one repository, and tests what it finds on
-the host through a Ghost. Nothing else about sessions changes: agentic testing
+the host through a Ghost. Nothing else about such tasks changes: agentic testing
 must be on, the host's scans must be over, and approvals apply.
 
 **Which models may read source code** is `agent.source_code`: the configured
-model wherever it runs (the default, named in the dialog before a session
+model wherever it runs (the default, named in the dialog before a task
 starts), local models only, or none. Text from a repository reaches a model
 inside the untrusted-data frame with stored credentials masked. The assistant
 and MCP clients can list, add, pull, scan and delete repositories and read

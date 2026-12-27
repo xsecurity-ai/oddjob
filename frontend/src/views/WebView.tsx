@@ -26,7 +26,7 @@ import { useHostModal } from '../components/HostModal'
 import { PacketModal } from '../components/PacketModal'
 import { ReplayModal } from '../components/ReplayModal'
 import { queue } from '../components/ghostTasking'
-import { neon, glow, TAB_SX } from '../theme'
+import { neon, glow, TAB_SX, themed } from '../theme'
 import { parse, push, replace, useExpandMany, useRouteParam, useTab } from '../lib/route'
 
 /**
@@ -47,11 +47,11 @@ function statusColor(code: number | null): string {
 }
 
 /** POST and friends change state; GET does not. Worth seeing at a glance. */
-const VERB_COLOR: Record<string, string> = {
+const VERB_COLOR: Record<string, string> = themed(() => ({
   GET: neon.cyan, HEAD: neon.muted, OPTIONS: neon.muted,
   POST: neon.orange, PUT: neon.orange, PATCH: neon.orange,
   DELETE: neon.red,
-}
+}))
 
 /** A grid row: either a URL group, or one exchange under it. */
 type WebRow = (WebGroup | WebAddress) & { __child?: boolean; hits?: number
@@ -657,11 +657,11 @@ export function WebView({ project }: { project: string | null }) {
   );
 }
 
-const tbSx = {
+const tbSx = themed(() => ({
   fontSize: 10.5, py: 0.25, px: 1, color: neon.muted,
   borderColor: alpha(neon.purple, 0.4),
   '&.Mui-selected': { color: neon.cyan, bgcolor: alpha(neon.cyan, 0.12) },
-} as const
+} as const))
 
 type FoundBy = 'any' | 'crawl' | 'discovery'
 

@@ -9,11 +9,11 @@ import { useAuth } from '../lib/auth'
 import { DataTable } from '../components/DataTable'
 import { useHostModal } from '../components/HostModal'
 import { TestAccountsView } from './TestAccountsView'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
-const VALID_COLOR: Record<string, string> = {
+const VALID_COLOR: Record<string, string> = themed(() => ({
   works: neon.green, failed: neon.red, none: neon.muted,
-}
+}))
 
 export function CredentialsView({ project }: { project: string | null }) {
   const { canWrite } = useAuth()
