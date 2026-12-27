@@ -114,16 +114,18 @@ all. Files beyond that are listed on the finding there is, under **where the rul
 matched different code**. New findings wait in the usual queues for validation and
 triage.
 
-### Clean up file names stored as products
+### Clean up what is not a product
 
-Early versions stored bundle hashes and a site's own file names as software. An
-inventory import removes most of them by itself. For the rest, a site admin can
-preview, clean and restore. The preview changes nothing:
+Early versions stored three things as software that are not: bundle hashes and a
+site's own file names, lists of products as one product, and scanner labels such as
+"AspNet Version Disclosure". New ones are read correctly. An inventory import removes
+file names that are still on an asset. The rest waits for a site admin to preview and
+clean it. The preview changes nothing:
 
 ```bash
 A='Authorization: Bearer <a site admin'"'"'s session token>'
 U=localhost:8000/api/software/cleanup
-curl -H "$A" "$U/preview?project=FALCON-1"             # leave out project for all
+curl -H "$A" "$U/preview?project=FALCON-1"             # one project at a time
 curl -X POST -H "$A" -H 'Content-Type: application/json' \
   -d '{"confirm": "FALCON-1"}' "$U?project=FALCON-1"   # repeat with "run" until done
 curl -H "$A" "$U/runs?project=FALCON-1"
@@ -132,8 +134,12 @@ curl -X POST -H "$A" "$U/runs/<run>/restore"
 ```
 
 Cleaning and restoring need a person's session, not an API key. A deployment goes
-only when nobody has worked on it and every observation behind it is such a file.
-What is removed is stored with the project and can be put back.
+only when nobody has worked on it and every observation behind it is one of these.
+A scanner label's deployments move to the product it means (`would_move`), with their
+evidence; one that the product already has is removed. `no_room` counts those left
+where they are because the product is full. What is removed is stored with the
+project and can be put back. A second preview or cleanup is refused with 409 while
+one is running.
 
 ### Fingerprint rules
 

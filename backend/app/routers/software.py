@@ -1,6 +1,7 @@
 """Project-scoped software dossiers, inventory intake, and agent handoffs."""
 from __future__ import annotations
 
+import contextlib
 import time
 from pathlib import Path
 from typing import Annotated, Literal
@@ -557,19 +558,28 @@ class CleanupIn(BaseModel):
     run: str | None = Field(None, pattern="^[0-9a-f]{32}$")
 
 
+@contextlib.contextmanager
+def _alone(what: str):
+    try:
+        with softwareclean.alone(what):
+            yield
+    except softwareclean.Busy as e:
+        raise HTTPException(409, str(e)) from e
+
+
 @router.get("/cleanup/preview")
-async def cleanup_preview(project: str | None = Query(None),
+async def cleanup_preview(project: str = Query(...),
                           _: User = Depends(require_site_admin),
                           session: AsyncSession = Depends(get_session)):
-    """What a cleanup would remove, per project, with examples. Changes nothing."""
-    q = select(Project).order_by(Project.code)
-    if project:
-        q = q.where(Project.code == project.upper())
-    projects = (await session.execute(q)).scalars().all()
-    if project and not projects:
+    """What a cleanup would remove or move in one project, with examples.
+    Changes nothing. Refused while another preview or cleanup is running."""
+    pr = (await session.execute(select(Project.id, Project.code).where(
+        Project.code == project.upper()))).first()
+    if pr is None:
         raise HTTPException(404, f"no project {project!r}")
-    return {"projects": [{"project": code, **await softwareclean.preview(session, pid)}
-                         for pid, code in [(p.id, p.code) for p in projects]]}
+    with _alone("preview"):
+        return {"projects": [{"project": pr.code,
+                              **await softwareclean.preview(session, pr.id)}]}
 
 
 @router.post("/cleanup")
@@ -587,11 +597,13 @@ async def cleanup(body: CleanupIn, project: str = Query(...),
     if body.run and pr.id not in await softwareclean.projects_of(session, body.run):
         raise HTTPException(404, "no such cleanup in this project")
     pid, code = pr.id, pr.code
-    out = await softwareclean.clean(session, pid, by=user.username, run=body.run)
+    with _alone("cleanup"):
+        out = await softwareclean.clean(session, pid, by=user.username, run=body.run)
     await audit.record(session, "ui", "software.cleanup", user=user, commit=True,
                        project_code=code, detail=(
                            f"run {out['run']}: {out['asset_names']} asset name(s), "
-                           f"{out['deployments']} deployment(s), {out['software']} "
+                           f"{out['deployments']} deployment(s) ({out['moved']} moved to "
+                           f"the product they name), {out['software']} "
                            f"product(s){'' if out['done'] else '; not finished'}"))
     invalidate_deployments()
     await broker.publish("software", action="import", project=code)
@@ -628,7 +640,8 @@ async def cleanup_restore(run: str, _: User = Depends(require_site_admin),
         raise HTTPException(404, "no such cleanup")
     codes = (await session.execute(select(Project.code).where(
         Project.id.in_(pids)))).scalars().all()
-    out = await softwareclean.restore(session, run)
+    with _alone("restore"):
+        out = await softwareclean.restore(session, run)
     await audit.record(session, "ui", "software.cleanup.restore", user=user, commit=True,
                        project_code=codes[0], detail=(
                            f"run {run[:32]}: {out['asset_names']} asset name(s), "

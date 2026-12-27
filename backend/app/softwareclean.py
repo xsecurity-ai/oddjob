@@ -1,8 +1,10 @@
-"""Clearing out the file names that were stored as products (#13).
+"""Clearing out what was stored as a product and is not one (#13).
 
-New ones are refused where they arrive (`assetnames`). This is for what is
-already stored: names on web assets that are a bundler's hash, an ID or a
-fragment of script, and the Known Software rows that rest on nothing else.
+New ones are refused where they arrive (`assetnames`, `software.split_products`,
+`softwarenorm.real_name`). This is for what is already stored: names on web
+assets that are a bundler's hash, an ID or a fragment of script, the Known
+Software rows that rest on nothing else, lists stored as one product, and
+scanner labels, whose deployments move to the product they mean.
 
 A site admin reads `preview` first; it changes nothing. `clean` removes in
 short transactions, each of which also stores what it removed, so a run can be
@@ -11,8 +13,10 @@ also reported, is left alone: see `software.false_products`.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import time
+from collections.abc import Iterator
 from uuid import uuid4
 
 from sqlalchemy import func, select, update
@@ -35,10 +39,10 @@ RESTORED = "Restored after a cleanup · unverified"
 async def _bad_names(session: AsyncSession, project_id: int):
     """(id, name, url) of every asset whose name cannot be a product's."""
     slicer = Slicer()
-    for aid, name, url, source in (await session.execute(
+    async for aid, name, url, source in await session.stream(
             select(WebAsset.id, WebAsset.name, WebAsset.url, WebAsset.version_source)
             .where(WebAsset.project_id == project_id, WebAsset.name.is_not(None))
-            .order_by(WebAsset.id))).all():
+            .order_by(WebAsset.id).execution_options(yield_per=2000)):
         await slicer.tick()
         if not established(source) and not looks_like_product_name(name, url) \
                 and not _placeholder(name):
@@ -52,28 +56,33 @@ def _placeholder(name: str) -> bool:
     return bool(name.strip()) and is_placeholder_name(name)
 
 
-async def _totals(session: AsyncSession, project_id: int) -> dict[str, int]:
-    slicer = Slicer()
-    products = deployments = 0
-    for rid in (await session.execute(select(KnownSoftware.id).where(
-            KnownSoftware.project_id == project_id))).scalars().all():
-        document = await session.scalar(select(KnownSoftware.document).where(
-            KnownSoftware.id == rid))
-        if document is None:
-            continue
-        await slicer.tick()
-        products += 1
-        deployments += len((await software.parse_dossier(document)).deployments)
-    named = await session.scalar(select(func.count()).select_from(WebAsset).where(
-        WebAsset.project_id == project_id, WebAsset.name.is_not(None)))
-    return {"asset_names": int(named or 0), "software": products,
-            "deployments": deployments}
+class Busy(Exception):
+    """A preview, cleanup or restore is under way."""
+
+
+_running: str | None = None
+
+
+@contextlib.contextmanager
+def alone(what: str) -> Iterator[None]:
+    """One at a time in this process, which is the only one: each reads most of
+    a project's software."""
+    global _running
+    if _running:
+        raise Busy(f"a software {_running} is running; try again when it is done")
+    _running = what
+    try:
+        yield
+    finally:
+        _running = None
 
 
 async def preview(session: AsyncSession, project_id: int) -> dict:
     """What a cleanup would remove, counted, with examples. Writes nothing."""
     names = 0
-    out: dict = {"now": await _totals(session, project_id),
+    named = await session.scalar(select(func.count()).select_from(WebAsset).where(
+        WebAsset.project_id == project_id, WebAsset.name.is_not(None)))
+    out: dict = {"now": {"asset_names": int(named or 0)},
                  "samples": {"asset_names": [], "software": []}}
     seen: set[str] = set()
     async for _aid, name, url in _bad_names(session, project_id):
@@ -81,28 +90,35 @@ async def preview(session: AsyncSession, project_id: int) -> dict:
         if len(seen) < SAMPLES and name not in seen:
             seen.add(name)
             out["samples"]["asset_names"].append({"name": name, "url": url[:300]})
-    whole = deployments = 0
-    async for f in software.false_products(session, project_id, every=True):
-        deployments += len(f.drop)
-        whole += f.left is None
+    removed = {"software": 0, "deployments": 0}
+    moved = {"software": 0, "deployments": 0}
+    counted: dict[int, int] = {}
+    async for f in software.false_products(session, project_id, every=True, counted=counted):
+        count = moved if f.move_to else removed
+        count["deployments"] += len(f.drop)
+        count["software"] += f.left is None
         if len(out["samples"]["software"]) < SAMPLES:
             doc = json.loads(f.document)
             out["samples"]["software"].append({
                 "name": doc.get("name"), "deployments": len(f.drop),
-                "removed_entirely": f.left is None,
+                "removed_entirely": f.left is None, "moves_to": f.move_to,
                 "endpoint": f.drop[0].endpoint[:300]})
-    out["would_remove"] = {"asset_names": names, "software": whole,
-                           "deployments": deployments}
+    out["now"].update(software=len(counted), deployments=sum(counted.values()))
+    out["would_remove"] = {"asset_names": names, **removed}
+    # To the product that a scanner's label means.
+    out["would_move"] = moved
     return out
 
 
 def keep(session: AsyncSession, project_id: int, run: str, by: str,
-         f: software.FalseProduct) -> None:
+         f: software.FalseProduct, moved: dict | None = None) -> None:
     """Record what `f` takes away, in the caller's transaction."""
     data = {"name": json.loads(f.document).get("name"),
             "document": json.loads(f.document) if f.left is None else None,
             "deployments": [d.model_dump(mode="json") for d in f.drop],
             "evidence": [e.model_dump(mode="json") for e in f.evidence]}
+    if moved:
+        data["moved"] = moved
     session.add(SoftwareCleanup(project_id=project_id, run=run, kind="software",
                                 count=len(f.drop), data=json.dumps(data), created_by=by[:128]))
 
@@ -113,15 +129,24 @@ async def clean(session: AsyncSession, project_id: int, *, by: str,
 
     `done` is False when time ran out: call again with the same `run`."""
     run, end = run or uuid4().hex, time.monotonic() + seconds
-    out = {"run": run, "asset_names": 0, "software": 0, "deployments": 0, "done": False}
+    out = {"run": run, "asset_names": 0, "software": 0, "deployments": 0,
+           "moved": 0, "no_room": 0, "done": False}
     # Software first: a deployment is judged on its own evidence either way,
     # and a run that stops here leaves nothing named by a file.
     async for f in software.false_products(session, project_id, every=True):
-        if await software.remove_false_product(session, f):
-            keep(session, project_id, run, by, f)
+        moved, asked = None, len(f.drop)
+        if f.move_to:
+            f, moved = await software.move_label(session, project_id, f)
+            out["no_room"] += asked - (len(f.drop) if f else 0)
+        if f is None or not await software.remove_false_product(session, f):
+            # Changed since it was read: what was moved goes back with it.
+            await session.rollback()
+        else:
+            keep(session, project_id, run, by, f, moved)
             out["deployments"] += len(f.drop)
             out["software"] += f.left is None
-        await session.commit()
+            out["moved"] += len(moved["deployments"]) if moved else 0
+            await session.commit()
         if time.monotonic() > end:
             return out
     todo = [(aid, name) async for aid, name, _u in _bad_names(session, project_id)]
@@ -232,4 +257,29 @@ async def _restore_software(session: AsyncSession, project_id: int, data: dict) 
     else:
         row.document, row.revision = document, row.revision + 1
     await session.flush()
+    if data.get("moved"):
+        await _take_back(session, project_id, data["moved"])
     return len(back)
+
+
+async def _take_back(session: AsyncSession, project_id: int, moved: dict) -> None:
+    """Off the product they were moved to, unless something was added since."""
+    row = (await session.execute(select(KnownSoftware).where(
+        KnownSoftware.project_id == project_id,
+        KnownSoftware.name_key == software.name_key(moved["to"]))
+        .with_for_update())).scalar_one_or_none()
+    if row is None:
+        return
+    doc = await software.parse_dossier(row.document)
+    ids, evidence = set(moved["deployments"]), set(moved["evidence"])
+    doc.deployments = [d for d in doc.deployments if not (
+        d.id in ids and set(d.evidence_ids) <= evidence and software._untouched(d))]
+    used = {i for x in (*doc.deployments, *doc.attempts, *doc.fingerprints)
+            for i in x.evidence_ids}
+    doc.evidence = [e for e in doc.evidence if e.id in used or e.id not in evidence]
+    if software._is_empty(doc):
+        await session.delete(row)
+    else:
+        _doc, row.document = await software.revalidate(doc)
+        row.revision += 1
+    await session.flush()
