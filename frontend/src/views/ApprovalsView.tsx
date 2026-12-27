@@ -58,7 +58,9 @@ export function ApprovalsView({ task }: { task?: { project: string; id: number }
     const past = (own.data ?? []).filter((a) => a.status !== 'pending').map((a) => ({
       ...a, project_code: null, source: 'mission' as const, source_id: a.task_id, title: null,
       can_decide: false }))
-    return [...now, ...past]
+    // One just decided may still be among those that wait.
+    const settled = new Set(past.map((a) => a.id))
+    return [...now.filter((a) => !settled.has(a.id)), ...past]
   }, [waiting.data, own.data, tasks, id, only])
   const decide = useMutation({
     mutationFn: async (v: { ids: number[]; decision: 'approve' | 'deny'; forTask?: string }) => {
@@ -90,8 +92,8 @@ export function ApprovalsView({ task }: { task?: { project: string; id: number }
 
   const columns = useMemo<ColumnDef<WaitingApproval>[]>(() => [
     ...(id !== undefined ? [] : [
-      { field: 'project_code', headerName: 'Project', width: 100 },
-      { field: 'title', headerName: 'From', width: 230,
+      { field: 'project_code', headerName: 'Project', width: 90 },
+      { field: 'title', headerName: 'From', width: 180,
         valueGetter: (_v, a) => a.task_name ?? a.title ?? SOURCE[a.source],
         renderCell: ({ row: a }) => (a.task_id === null || !a.project_code
           ? a.title ?? SOURCE[a.source] : (
@@ -100,9 +102,9 @@ export function ApprovalsView({ task }: { task?: { project: string; id: number }
               sx={{ font: 'inherit', textAlign: 'left', maxWidth: '100%', overflow: 'hidden',
                     textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.task_name}</Link>
           )) },
-      { field: 'task_scope', headerName: 'Scope', width: 170 },
+      { field: 'task_scope', headerName: 'Scope', width: 150 },
     ] satisfies ColumnDef<WaitingApproval>[]),
-    { field: 'tool_name', headerName: 'Asks to', width: 230,
+    { field: 'tool_name', headerName: 'Asks to', width: 180,
       renderCell: ({ row: a }) => (a.tool_name === 'run_poc_script' ? (
         <>
           {asks(a)}
@@ -110,11 +112,11 @@ export function ApprovalsView({ task }: { task?: { project: string; id: number }
             onClick={(e) => { e.stopPropagation(); setReading(a) }}>Read it</Button>
         </>
       ) : asks(a)) },
-    { field: 'preview', headerName: 'What it would do', flex: 1, minWidth: 200,
+    { field: 'preview', headerName: 'What it would do', flex: 1, minWidth: 140,
       renderCell: ({ row: a }) => (
         <Box sx={{ whiteSpace: 'pre-line', fontSize: 11.5 }}>{a.preview ?? ''}</Box>
       ) },
-    { field: 'subject', headerName: 'Exactly', flex: 1, minWidth: 160,
+    { field: 'subject', headerName: 'Exactly', flex: 1, minWidth: 130,
       renderCell: ({ row: a }) => (
         <Tooltip title={a.subject}>
           <Box component="span" sx={{ fontFamily: 'monospace', fontSize: 11.5, overflow: 'hidden',
@@ -123,16 +125,13 @@ export function ApprovalsView({ task }: { task?: { project: string; id: number }
           </Box>
         </Tooltip>
       ) },
-    { field: 'rule_name', headerName: 'Held by', width: 135,
-      renderCell: ({ row: a }) => a.rule_name
-        ?? (a.tool_name === 'start_agentic_session' ? 'standing order' : 'Require Approval') },
-    { field: 'requested_at', headerName: id === undefined ? 'Waiting since' : 'Asked', width: 170,
-      renderCell: ({ row: a }) => (a.requested_at ? new Date(a.requested_at).toLocaleString() : '') },
-    { field: 'id', headerName: id === undefined ? 'Decide' : 'Decision', width: 300, sortable: false,
+    { field: 'id', headerName: id === undefined ? 'Decide' : 'Decision', width: 365, sortable: false,
       renderCell: ({ row: a }) => (a.can_decide ? (
         <Stack direction="row" spacing={0.5} onClick={(e) => e.stopPropagation()}>
           <Button size="small" color="success" disabled={isPending}
             onClick={() => mutate({ ids: [a.id], decision: 'approve' })}>Approve</Button>
+          <Button size="small" color="error" disabled={isPending}
+            onClick={() => mutate({ ids: [a.id], decision: 'deny' })}>Deny</Button>
           {allowable(a) && a.project_code && (
             <Tooltip describeChild title={'Approve it, and let this task make calls like it without '
               + 'asking until the task ends. Listed under Approval Rules.'}>
@@ -141,12 +140,15 @@ export function ApprovalsView({ task }: { task?: { project: string; id: number }
                 Allow for this task</Button>
             </Tooltip>
           )}
-          <Button size="small" color="error" disabled={isPending}
-            onClick={() => mutate({ ids: [a.id], decision: 'deny' })}>Deny</Button>
         </Stack>
       ) : a.status !== 'pending' ? outcome(a) : <Typography sx={{ fontSize: 11.5, color: neon.muted }}>
         {{ user: 'read only', admin: 'needs a project admin', site: 'needs a site admin' }[a.min_role]}
       </Typography>) },
+    { field: 'rule_name', headerName: 'Held by', width: 135,
+      renderCell: ({ row: a }) => a.rule_name
+        ?? (a.tool_name === 'start_agentic_session' ? 'standing order' : 'Require Approval') },
+    { field: 'requested_at', headerName: id === undefined ? 'Waiting since' : 'Asked', width: 170,
+      renderCell: ({ row: a }) => (a.requested_at ? new Date(a.requested_at).toLocaleString() : '') },
   ], [mutate, isPending, id])
 
   return (

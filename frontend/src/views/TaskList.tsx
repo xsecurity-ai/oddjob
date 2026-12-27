@@ -31,12 +31,12 @@ export function TaskList({ project, onOpen, actions }: {
     const count = (n: number, color?: string) => (
       <Box component="span" sx={{ color: n ? color : neon.muted }}>{n.toLocaleString()}</Box>)
     return [
-      { field: 'id', headerName: 'Task', width: 80, type: 'number' },
+      { field: 'id', headerName: 'Task', width: 75, type: 'number' },
       { field: 'state', headerName: 'Status', width: 150,
         renderCell: ({ row: t }) => <JobStatus status={t.state} /> },
       ...(project ? [] : [{ field: 'project_code', headerName: 'Project', width: 110 }]),
-      { field: 'scope', headerName: 'Scope', width: 210 },
-      { field: 'goal', headerName: 'Goal', flex: 2, minWidth: 240,
+      { field: 'scope', headerName: 'Scope', width: 185 },
+      { field: 'goal', headerName: 'Goal', flex: 2, minWidth: 200,
         // A button, so a keyboard reaches what the row click does.
         renderCell: ({ row: t }) => (
           <Link component="button" underline="hover" title={t.goal}
@@ -46,15 +46,8 @@ export function TaskList({ project, onOpen, actions }: {
             {t.goal.split('\n')[0]}
           </Link>
         ) },
-      { field: 'started_by', headerName: 'Started by', width: 140,
+      { field: 'started_by', headerName: 'Started by', width: 135,
         valueGetter: (_v, t) => startedBy(t) },
-      { field: 'reason', headerName: 'Why it is where it is', flex: 1, minWidth: 200,
-        valueGetter: (_v, t) => [t.reason, t.incomplete && 'Its target does not count as tested']
-          .filter(Boolean).join('. ') },
-      { field: 'queue_place', headerName: 'In line', width: 80, type: 'number',
-        renderCell: ({ row: t }) => t.queue_place ?? '' },
-      { field: 'approvals_waiting', headerName: 'To approve', width: 105, type: 'number',
-        renderCell: ({ row: t }) => count(t.approvals_waiting, neon.yellow) },
       { field: 'turns_used', headerName: 'Turns', width: 95, type: 'number',
         renderCell: ({ row: t }) => `${t.turns_used}/${t.max_turns}` },
       { field: 'tokens_used', headerName: 'Tokens', width: 90, type: 'number',
@@ -65,6 +58,13 @@ export function TaskList({ project, onOpen, actions }: {
         renderCell: ({ row: t }) => count(t.critical, SEVERITY_COLOR.critical) },
       { field: 'high', headerName: 'High', width: 75, type: 'number',
         renderCell: ({ row: t }) => count(t.high, SEVERITY_COLOR.high) },
+      { field: 'queue_place', headerName: 'In line', width: 80, type: 'number',
+        renderCell: ({ row: t }) => t.queue_place ?? '' },
+      { field: 'approvals_waiting', headerName: 'To approve', width: 120, type: 'number',
+        renderCell: ({ row: t }) => count(t.approvals_waiting, neon.yellow) },
+      { field: 'reason', headerName: 'Why it is where it is', flex: 1, minWidth: 200,
+        valueGetter: (_v, t) => [t.reason, t.incomplete && 'Its target does not count as tested']
+          .filter(Boolean).join('. ') },
       { field: 'created_at', headerName: 'Started', width: 170,
         renderCell: ({ row: t }) => when(t.created_at) },
     ]
