@@ -117,7 +117,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # is not on 3.14's path. The runtime below is Chainguard's python, so
 # this one has to be the same python or nothing imports. `-dev` is the
 # same image with a shell and apk, which uv needs.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b56b8f9f1bf6b1c8431de5611ce639e936495230bc130d18ce3f41e8a2cc4f9d AS deps
+#
+# THIS IS PYTHON 3.14, and `latest` is 3.15. On 3.15 the event loop is held
+# two to three times as long while a large dossier is parsed
+# (dossiercachetest: 45 ms against 15 on one machine, over its 100 ms limit
+# in CI), and a held loop stops the server for everybody. Measure that
+# again before moving, and move backend/.python-version with it.
+FROM cgr.dev/chainguard/python:latest-dev@sha256:630df1be3733f7b38d1b535872904248adfe23fbea4befcb08da47cb7436ddb2 AS deps
 # Root because this stage installs: uv puts the virtualenv in /opt/venv and
 # its own binary in /usr/local/bin, neither of which Chainguard's default
 # uid can write to.
@@ -292,7 +298,7 @@ RUN set -eux; \
 # scripts/strip_comments.py. The Go and frontend trees are deliberately left
 # alone — a `//` in Go can be a build constraint, and the frontend source does
 # not ship at all.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b56b8f9f1bf6b1c8431de5611ce639e936495230bc130d18ce3f41e8a2cc4f9d AS backend-src
+FROM cgr.dev/chainguard/python:latest-dev@sha256:630df1be3733f7b38d1b535872904248adfe23fbea4befcb08da47cb7436ddb2 AS backend-src
 # Root so the stripper can rewrite the files in place: the chainguard base runs
 # as nonroot by default and COPY lands root-owned files, which a nonroot process
 # cannot overwrite. This stage ships nothing — only its /src/backend is COPYd on
@@ -305,7 +311,7 @@ COPY backend/ backend/
 COPY scripts/strip_comments.py strip_comments.py
 RUN python strip_comments.py backend
 
-FROM cgr.dev/chainguard/python:latest@sha256:5e04c143c732c2d329d4602ecda2a8939ec5f4928109e55e4f468fb45ec3fa5b AS runtime
+FROM cgr.dev/chainguard/python:latest@sha256:8c6e0d0a587455e8a8d145e20234d5ef5a531a1c052a7b9d76b155ccc7fcded2 AS runtime
 
 # No apt layer at all now. libpq came out because `psycopg[binary]`
 # bundles it in the wheel, and curl came out because the healthcheck
