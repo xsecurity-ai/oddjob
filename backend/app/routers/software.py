@@ -355,7 +355,7 @@ async def run_fingerprint_rules(project: str = Query(...),
         result["inventory"] = await merge_inventory(session, pr.id)
     except InventoryConflict as e:
         # The labels are written either way; the next refresh merges them.
-        result["inventory"] = {"error": str(e), "status": 409}
+        result["inventory"] = {"error": e.reason, "status": 409}
     inv = result["inventory"] or {}
     if inv.get("observations") or inv.get("removed"):
         invalidate_deployments()

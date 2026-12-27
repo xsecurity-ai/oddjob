@@ -1123,6 +1123,10 @@ async def retract_versions(session: AsyncSession, project_id: int,
 class InventoryConflict(Exception):
     """A dossier changed while inventory was being merged into it."""
 
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
 
 def _revalidate(d: Dossier) -> tuple[Dossier, str]:
     """Re-validate a dossier built up in place, and serialise it.

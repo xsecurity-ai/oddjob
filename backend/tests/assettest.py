@@ -559,7 +559,7 @@ _sec = _aw._reseat(
                  secret="planted-not-a-real-credential"),
     "src/aws.ts")
 check("re-seating keeps the credential it was carrying",
-      _sec.secret == "planted-not-a-real-credential", _sec.secret)
+      _sec.secret == "planted-not-a-real-credential")
 
 print("\n== a scanner that fails does not retire the files ==")
 # The trap this closes, seen in production: every opengrep run hit
@@ -1212,12 +1212,10 @@ check("an unknown view falls back rather than failing",
 # than no control, so the server answers the question instead.
 st, bare_detail = call(f"/api/vulns/{_bare_id}", token=admin)
 check("a finding with no credential does not advertise one",
-      st == 200 and (bare_detail or {}).get("has_secret") is False,
-      f"{st} {(bare_detail or {}).get('has_secret')}")
+      st == 200 and (bare_detail or {}).get("has_secret") is False, st)
 st, rich_detail = call(f"/api/vulns/{_vid}", token=admin)
 check("...and one that has a credential says so",
-      st == 200 and (rich_detail or {}).get("has_secret") is True,
-      f"{st} {(rich_detail or {}).get('has_secret')}")
+      st == 200 and (rich_detail or {}).get("has_secret") is True, st)
 check("...without the value riding along in the answer",
       PLANTED not in json.dumps(rich_detail), "value leaked into the detail")
 
@@ -1381,7 +1379,7 @@ check("the finding is created with its credential", st == 201, f"{st} {str(r)[:8
 _fid = (r or {}).get("finding", {}).get("id")
 check("...and the value comes back so the caller knows it landed",
       (r or {}).get("secret", {}).get("secret") == PLANTED + "-filed",
-      str((r or {}).get("secret"))[:60])
+      st)
 
 st, one = call(f"/api/vulns/{_fid}", token=admin) if _fid else (404, None)
 check("the finding exists on its own", st == 200 and (one or {}).get("id") == _fid,
@@ -1583,7 +1581,7 @@ st, _ = call("/api/projects/ASSET/scope", "POST",
 _added, _refused, _rows = asyncio.run(_cloud_into_targets())
 check("an in-scope bucket becomes a target", _added == 1, _added)
 check("...named by its hostname",
-      "acme-assets.s3.eu-west-1.amazonaws.com" in _rows, sorted(_rows))
+      _rows.get("acme-assets.s3.eu-west-1.amazonaws.com") is not None, sorted(_rows))
 _t = _rows.get("acme-assets.s3.eu-west-1.amazonaws.com")
 check("...recorded as a cloud resource, not a machine",
       _t is not None and _t.kind == "cloud", _t and _t.kind)

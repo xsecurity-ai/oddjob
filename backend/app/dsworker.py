@@ -236,7 +236,9 @@ class DetectSecretsWorker:
                 log.warning("dsworker: detect-secrets failed on %s (%s); "
                             "file NOT scanned", name, msg["error"])
                 return None
-            return [assetscan.Finding(**f) for f in msg.get("findings", [])]
+            # JSON has no tuples.
+            return [assetscan.Finding(**{**f, "matched": tuple(f.get("matched") or ())})
+                    for f in msg.get("findings", [])]
 
 
 #: The app's one worker.
