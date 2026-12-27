@@ -75,6 +75,7 @@ func TestRealDesktopSessionTracesAPage(t *testing.T) {
 	// The trace: a navigation to the app, and a page snapshot with selectors.
 	deadline := time.After(60 * time.Second)
 	var sawNav, sawPage, sawHTTP bool
+	var lastPage map[string]any
 	for !(sawNav && sawPage && sawHTTP) {
 		select {
 		case line := <-s.Trace():
@@ -95,16 +96,14 @@ func TestRealDesktopSessionTracesAPage(t *testing.T) {
 					sawNav = true
 				}
 			case "page":
+				// The page is read again every second and a half, and the first
+				// reading can land while it is still being parsed, with the
+				// email field there and the ones below it not yet.
 				if sel, ok := ev["selectors"].([]any); ok && len(sel) > 0 {
-					sawPage = true
-					if pw, _ := ev["password_field"].(bool); !pw {
-						t.Fatalf("the sign-in page was not reported as having a "+
-							"password field: %v", ev)
-					}
-					if mfa, _ := ev["mfa"].(bool); !mfa {
-						t.Fatalf("the one-time-code field on the page was not "+
-							"reported as MFA: %v", ev)
-					}
+					lastPage = ev
+					pw, _ := ev["password_field"].(bool)
+					mfa, _ := ev["mfa"].(bool)
+					sawPage = pw && mfa
 				}
 			case "http":
 				if st, _ := ev["status"].(float64); st >= 200 && st < 400 && ev["method"] == "GET" {
@@ -112,8 +111,10 @@ func TestRealDesktopSessionTracesAPage(t *testing.T) {
 				}
 			}
 		case <-deadline:
-			t.Fatalf("the trace saw no navigation to the app and page with "+
-				"selectors (navigation=%v page=%v http=%v)", sawNav, sawPage, sawHTTP)
+			t.Fatalf("the trace did not report the navigation, the response and "+
+				"the sign-in page with its password and one-time-code fields "+
+				"(navigation=%v page=%v http=%v); the last page was %v",
+				sawNav, sawPage, sawHTTP, lastPage)
 		}
 	}
 }
