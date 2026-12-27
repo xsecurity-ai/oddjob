@@ -10,6 +10,7 @@
  * reads as a ranking and is the wrong one).
  */
 import { highlight } from '../src/lib/highlight'
+import { flat, unflat } from '../src/lib/projection'
 import { pageStart, pullOrigin } from '../src/lib/repositories'
 import { estimateText, gaps } from '../src/lib/sourceChecks'
 import { moveColumn, orderColumns } from '../src/lib/columnOrder'
@@ -2908,6 +2909,23 @@ console.log('\n== the split between clouds ==')
     }
   }
   check('always whole and always 100, whatever is moved', !broken, broken)
+}
+
+
+// ---- the overview map: flat for the world, Mercator for streets ----
+{
+  check('the whole world is drawn a degree the same each way', flat(60, 1) === 60)
+  check('streets are Mercator, as their tiles are', Math.abs(flat(60, 1000) - 75.456) < 0.001,
+        String(flat(60, 1000)))
+  let off = 0, jump = 0
+  for (const zoom of [1, 2, 3, 7, 15.9, 16, 5000]) {
+    for (let lat = -80; lat <= 80; lat += 4) {
+      off = Math.max(off, Math.abs(unflat(flat(lat, zoom), zoom) - lat))
+      jump = Math.max(jump, Math.abs(flat(lat, zoom * 1.001) - flat(lat, zoom)))
+    }
+  }
+  check('a place on the page reads back as itself at every zoom', off < 1e-9, String(off))
+  check('and none jumps between one zoom and the next', jump < 0.05, String(jump))
 }
 
 

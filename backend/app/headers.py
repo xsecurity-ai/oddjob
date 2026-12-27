@@ -22,7 +22,8 @@ purpose:
   img-src     'self' data: https:
                             avatars from Google sign-in, and data: for
                             inline SVG icons
-  connect-src 'self' + the configured origins
+  connect-src 'self' + the configured origins, and the street tiles the
+                            overview map asks for once zoomed in close
   frame-ancestors           nothing, unless configured — clickjacking
   form-action 'self'        a form cannot be made to post off-site
   base-uri    'none'        a <base> tag cannot re-point relative URLs
@@ -40,6 +41,9 @@ from starlette.requests import Request
 #: Cached per (base_url, extra, hsts, frame) so the policy string is not
 #: rebuilt on every single request.
 _cache: dict[tuple, dict[str, str]] = {}
+
+#: Streets and buildings for the overview map (frontend streets.ts).
+MAP_TILES = "https://tiles.openfreemap.org"
 
 
 def origins(raw: str) -> list[str]:
@@ -60,7 +64,7 @@ def build(base_url: str, extra: str = "", hsts_days: int = 365,
     bits = urlsplit(base_url or "")
     secure = bits.scheme == "https"
     allowed = origins(extra)
-    connect = " ".join(["'self'", *allowed])
+    connect = " ".join(["'self'", MAP_TILES, *allowed])
     frames = " ".join(origins(frame_ancestors)) or "'none'"
 
     csp = [

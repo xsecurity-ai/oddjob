@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react'
-import { Box, ButtonBase, Stack } from '@mui/material'
+import { useEffect, useRef, useState } from 'react'
+import { Box, ButtonBase, Link, Stack } from '@mui/material'
 import type * as Detail from './mapDetail'
+import type { Streets } from './streets'
+import { acrossAt, flat, unflat } from '../lib/projection'
 import { feature } from 'topojson-client'
 import type { Topology, GeometryCollection } from 'topojson-specification'
 import atlas from 'world-atlas/land-110m.json'
@@ -9,7 +11,8 @@ import { neon } from '../theme'
 export interface Arc { from: [number, number]; to: [number, number]; live: boolean
   kind: string; host: string; ghost: string; found: boolean }
 export interface Point { lat: number; lon: number; count: number; found: boolean
-  country: string | null; hosts: string[] }
+  country: string | null; hosts: string[]
+  accuracy_km?: number | null }
 export interface Base { id: number; name: string; lat: number | null; lon: number | null
   online: boolean; busy: boolean }
 
@@ -36,18 +39,24 @@ const RINGS: [number, number][][] = (() => {
 const GHOST = '#ffe13d', IDLE = '#ffffff', CLEAR = '#39ff14', FOUND = '#ff3b4e'
 
 // How far in each layer appears, and how far in one can go.
-const BORDERS_AT = 1.6, STATES_AT = 2.5, CAPITALS_AT = 3.5, CITIES_AT = 6, MAX_ZOOM = 40
+const BORDERS_AT = 1.6, STATES_AT = 2.5, CAPITALS_AT = 3.5, CITIES_AT = 6
+// Pixels to a degree of longitude: where streets come in (about a state across
+// the box), and as close as one can go (a city block).
+const STREETS_AT = 180, CLOSEST = 512 * 2 ** 18 / 360
 
 // The part of the world drawn, widened if something is located beyond it.
 const NORTH = 84, SOUTH = -58
 
 /** A flat network map, in the style of an old hacking game: where the ghosts
  *  are, where the targets are, and the connections between them. Click a
- *  square for its hosts. */
+ *  square for its hosts. Zoomed in close, streets and buildings from
+ *  OpenFreeMap are drawn beneath it (streets.ts). */
 export function WorldMap({ arcs, points, ghosts, onPick }: {
   arcs: Arc[]; points: Point[]; ghosts: Base[]; onPick: (p: Point) => void
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
+  const under = useRef<HTMLDivElement>(null)
+  const [close, setClose] = useState(false)
   const data = useRef({ arcs, points, ghosts, onPick })
   const zoomBy = useRef<(factor: number | null) => void>(() => {})
   // The draw loop reads the newest data without being torn down for it.
@@ -63,15 +72,18 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
     // Zoom 1 is the whole world; `lon`/`lat` is what sits in the middle.
     const view = { zoom: 1, lon: 0, lat: (NORTH + SOUTH) / 2 }
     let moved = true, detail: typeof Detail | null = null, loading = false, gone = false
+    let roads: Streets | null = null, asked = false, shown = false
     /** Degrees to pixels, and the size, as last drawn. */
     let k = 1, size = { w: 1, h: 1 }
     let home = (NORTH + SOUTH) / 2
     const zoomAt = (factor: number, x = size.w / 2, y = size.h / 2) => {
-      const zoom = Math.min(MAX_ZOOM, Math.max(1, view.zoom * factor))
-      // What is under the pointer stays under it.
       const fit = k / view.zoom
-      view.lon += (x - size.w / 2) * (1 / k - 1 / (fit * zoom))
-      view.lat -= (y - size.h / 2) * (1 / k - 1 / (fit * zoom))
+      const zoom = Math.min(CLOSEST / fit, Math.max(1, view.zoom * factor))
+      // What is under the pointer stays under it.
+      const dx = x - size.w / 2, dy = y - size.h / 2
+      const lon = view.lon + dx / k, lat = unflat(flat(view.lat, view.zoom) - dy / k, view.zoom)
+      view.lon = lon - dx / (fit * zoom)
+      view.lat = unflat(flat(lat, zoom) + dy / (fit * zoom), zoom)
       view.zoom = zoom; k = fit * zoom; moved = true
       if (zoom === 1) { view.lon = 0; view.lat = home }
       if (zoom >= BORDERS_AT && !detail && !loading) {
@@ -79,8 +91,16 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
         import('./mapDetail').then((m) => { if (!gone) { detail = m; moved = true } })
           .catch(() => { loading = false })
       }
+      if (k >= STREETS_AT && !asked) {
+        asked = true
+        import('./streets').then((m) => {
+          if (gone || !under.current) return
+          roads = m.streets(under.current, () => { moved = true })
+          moved = true
+        }).catch(() => { /* no WebGL, or offline: the drawn map stays */ })
+      }
     }
-    zoomBy.current = (factor) => (factor === null ? zoomAt(1 / MAX_ZOOM) : zoomAt(factor))
+    zoomBy.current = (factor) => zoomAt(factor ?? 0)
     let hits: { x: number; y: number; p: Point }[] = []
 
     const draw = (now: number) => {
@@ -98,9 +118,6 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
         canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio)
       }
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-      // Its own dark screen, whatever the theme.
-      ctx.fillStyle = '#020a1c'
-      ctx.fillRect(0, 0, w, h)
       // Degrees to pixels, the same both ways, centred in the box.
       const lats = [...data.current.points.map((p) => p.lat),
                     ...data.current.ghosts.flatMap((g) => g.lat ?? [])]
@@ -112,8 +129,18 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
       if (view.zoom === 1) view.lat = home
       view.lon = Math.max(-180, Math.min(180, view.lon))
       view.lat = Math.max(south, Math.min(north, view.lat))
+      const middle = flat(view.lat, view.zoom)
       const see = ([lat, lon]: [number, number]): [number, number] =>
-        [w / 2 + (lon - view.lon) * k, h / 2 - (lat - view.lat) * k]
+        [w / 2 + (lon - view.lon) * k, h / 2 - (flat(lat, view.zoom) - middle) * k]
+      if (roads && k >= STREETS_AT) roads.look(view.lon, view.lat, k)
+      const onStreets = !!roads?.ready() && k >= STREETS_AT
+      if (onStreets !== shown) { shown = onStreets; setClose(onStreets) }
+      ctx.clearRect(0, 0, w, h)
+      if (!onStreets) {
+        // Its own dark screen, whatever the theme.
+        ctx.fillStyle = '#020a1c'
+        ctx.fillRect(0, 0, w, h)
+      }
       const [left, top] = see([north, -180])
       /** Whether any of a box, shifted by `turn` degrees, is on screen. */
       const shows = (box: Detail.Path['box'], turn: number) => {
@@ -140,10 +167,14 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
       for (let y = 0; y <= h; y += 24) { ctx.moveTo(0, y + 0.5); ctx.lineTo(w, y + 0.5) }
       ctx.stroke()
 
+      const bottom = see([south, -180])[1]
       ctx.save()
-      ctx.beginPath(); ctx.rect(left, top, 360 * k, (north - south) * k); ctx.clip()
+      ctx.beginPath(); ctx.rect(left, top, 360 * k, bottom - top); ctx.clip()
       // The finer coastline once zoomed in and loaded; the coarse one until then.
-      if (detail && view.zoom >= BORDERS_AT) {
+      ctx.beginPath()
+      if (onStreets) {
+        // Everything from here to the cities is in the picture beneath.
+      } else if (detail && view.zoom >= BORDERS_AT) {
         trace(detail.LAND, true)
       } else {
         ctx.beginPath()
@@ -160,15 +191,15 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
       }
       ctx.fillStyle = '#10276b'; ctx.fill()
       ctx.strokeStyle = '#4a72d9'; ctx.lineWidth = 0.8; ctx.stroke()
-      if (detail && view.zoom >= STATES_AT) {
+      if (!onStreets && detail && view.zoom >= STATES_AT) {
         trace(detail.STATES, false)
         ctx.strokeStyle = 'rgba(122,156,240,0.45)'; ctx.lineWidth = 0.6; ctx.stroke()
       }
-      if (detail && view.zoom >= BORDERS_AT) {
+      if (!onStreets && detail && view.zoom >= BORDERS_AT) {
         trace(detail.BORDERS, false)
         ctx.strokeStyle = '#9db8ff'; ctx.lineWidth = 1; ctx.stroke()
       }
-      if (detail && view.zoom >= CAPITALS_AT) {
+      if (!onStreets && detail && view.zoom >= CAPITALS_AT) {
         ctx.font = "10px 'Share Tech Mono', monospace"
         const taken: [number, number, number, number][] = []
         for (const c of detail.CITIES) {
@@ -212,6 +243,13 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
       hits = []
       for (const p of P) {
         const [x, y] = see([p.lat, p.lon])
+        if (onStreets && p.accuracy_km) {
+          // How far off it may be, which at this distance is what matters.
+          const r = p.accuracy_km / 111.32 * k / acrossAt(p.lat)
+          ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2)
+          ctx.strokeStyle = p.found ? FOUND : CLEAR
+          ctx.lineWidth = 1; ctx.setLineDash([4, 6]); ctx.stroke(); ctx.setLineDash([])
+        }
         const size = 4 + Math.min(7, Math.log2(p.count) * 1.5)
         ctx.fillStyle = p.found ? FOUND : CLEAR
         ctx.fillRect(x - size / 2, y - size / 2, size, size)
@@ -252,7 +290,7 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
         if (before > 0) zoomAt(after / before, (now.x + other.x) / 2, (now.y + other.y) / 2)
       } else if (view.zoom > 1) {
         view.lon -= (now.x - was.x) / k
-        view.lat += (now.y - was.y) / k
+        view.lat = unflat(flat(view.lat, view.zoom) + (now.y - was.y) / k, view.zoom)
         moved = true
       }
       travelled += Math.abs(now.x - was.x) + Math.abs(now.y - was.y)
@@ -274,10 +312,14 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
     const key = (e: KeyboardEvent) => {
       const pan = ({ ArrowLeft: [-60, 0], ArrowRight: [60, 0], ArrowUp: [0, 60],
                      ArrowDown: [0, -60] } as Record<string, [number, number]>)[e.key]
-      if (pan) { view.lon += pan[0] / k; view.lat += pan[1] / k; moved = true }
+      if (pan) {
+        view.lon += pan[0] / k
+        view.lat = unflat(flat(view.lat, view.zoom) + pan[1] / k, view.zoom)
+        moved = true
+      }
       else if (e.key === '+' || e.key === '=') zoomAt(1.5)
       else if (e.key === '-') zoomAt(1 / 1.5)
-      else if (e.key === '0') zoomAt(1 / MAX_ZOOM)
+      else if (e.key === '0') zoomAt(0)
       else return
       e.preventDefault()
     }
@@ -289,6 +331,7 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
     canvas.addEventListener('keydown', key)
     return () => {
       gone = true
+      roads?.remove()
       cancelAnimationFrame(frame)
       canvas.removeEventListener('pointerdown', down)
       canvas.removeEventListener('pointermove', move)
@@ -302,9 +345,11 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
   return (
     <Box sx={{ position: 'relative', width: '100%', height: '100%', borderRadius: 'inherit',
                overflow: 'hidden' }}>
+      <div ref={under} aria-hidden style={{ position: 'absolute', inset: 0,
+                                            visibility: close ? 'visible' : 'hidden' }} />
       <canvas ref={ref} role="img" tabIndex={0}
         aria-label="World map of current activity. Plus and minus zoom, arrow keys move; pick a location from the list."
-        style={{ width: '100%', height: '100%', display: 'block', cursor: 'grab',
+        style={{ position: 'relative', width: '100%', height: '100%', display: 'block', cursor: 'grab',
                  touchAction: 'none' }} />
       <Stack sx={{ position: 'absolute', right: 8, bottom: 8, bgcolor: 'rgba(2,10,28,0.85)',
                    border: '1px solid #4a72d9', borderRadius: 1 }}>
@@ -316,6 +361,22 @@ export function WorldMap({ arcs, points, ghosts, onPick }: {
                     '&:focus-visible': { outline: '2px solid #9db8ff' } }}>{sign}</ButtonBase>
           ))}
       </Stack>
+      {close && (
+        <Box sx={{ position: 'absolute', left: 10, top: 8, px: 1, py: 0.5, borderRadius: 1,
+                   bgcolor: 'rgba(2,10,28,0.85)', color: '#cfdcff', fontSize: 11 }}>
+          A place comes from an IP address: right to about a city, not a building.
+          <Box sx={{ color: '#9fb4e8' }}>
+            © {([['OpenFreeMap', 'https://openfreemap.org'],
+                 ['OpenMapTiles', 'https://www.openmaptiles.org/'],
+                 ['OpenStreetMap', 'https://www.openstreetmap.org/copyright']] as const)
+              .map(([who, href], i) => (
+                <span key={who}>{i > 0 && ' · '}
+                  <Link href={href} target="_blank" rel="noreferrer" color="inherit">{who}</Link>
+                </span>
+              ))}
+          </Box>
+        </Box>
+      )}
     </Box>
   )
 }

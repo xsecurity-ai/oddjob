@@ -372,7 +372,7 @@ check("max-age of 0 disables it",
       "Strict-Transport-Security" not in _build("https://x.example", "", 0, ""))
 e = _build("https://x.example", "https://ui.example, https://alt.example")
 check("extra origins reach connect-src",
-      "connect-src 'self' https://ui.example https://alt.example"
+      "connect-src 'self' https://tiles.openfreemap.org https://ui.example https://alt.example"
       in e["Content-Security-Policy"],
       [p for p in e["Content-Security-Policy"].split("; ") if "connect" in p])
 check("a garbage origin is dropped rather than injected",
