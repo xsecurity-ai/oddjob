@@ -183,7 +183,7 @@ RUN set -eu; \
 # Pinned to a tag, like the Go tools above: this binary sends packets
 # at a client's estate at 11,600 pps, and "whatever main was that
 # morning" is not an acceptable answer to which version did that.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:05d24163df148be377275af8374c16523a1dc7e19bf4f1c689784791553c5e45 AS masscan
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc AS masscan
 ARG MASSCAN_VERSION=1.3.2
 RUN apk add --no-cache build-base git libpcap-dev linux-headers \
  && git clone --depth 1 --branch "${MASSCAN_VERSION}" \
@@ -206,7 +206,7 @@ RUN apk add --no-cache build-base git libpcap-dev linux-headers \
 # Pinned by digest for the reason given in the oddjob image: the free
 # tier publishes only mutable `latest`, and this repository's rule is
 # that a mutable reference gets pinned.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:05d24163df148be377275af8374c16523a1dc7e19bf4f1c689784791553c5e45 AS runtime
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc AS runtime
 
 # nmap pulls its NSE library with it, which is the only way scripts get
 # here — a Ghost cannot fetch individual scripts.

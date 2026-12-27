@@ -2589,8 +2589,8 @@ check("availability reports trufflehog either way",
 #     WITH RLIMIT_AS=3.5G    rc=2  panic: cannot allocate memory
 #
 # RLIMIT_AS bounds ADDRESS SPACE; a Go runtime reserves a huge virtual
-# arena it never makes resident. opengrep is unaffected -- OCaml does
-# not reserve that way.
+# arena it never makes resident. opengrep fits because OPENGREP_ENV keeps
+# its startup reservation small.
 import inspect as _inspect
 
 _src = _inspect.getsource(_asw.scan_batch)
@@ -2601,6 +2601,9 @@ check("trufflehog is run WITHOUT the address-space ceiling",
 # the half that stops a runaway opengrep taking the API down.
 check("_run still bounds memory unless told not to",
       _inspect.signature(_asx._run).parameters["bound_memory"].default is True)
+check("opengrep's startup reservation leaves room for its jobs",
+      _asx.OPENGREP_ENV["OCAMLRUNPARAM"] == "d=8" and _asx.JOBS < 8,
+      _asx.OPENGREP_ENV)
 check("...and opengrep is NOT exempted",
       "bound_memory=False" not in _src[:_src.index("TRUFFLEHOG")]
       if "TRUFFLEHOG" in _src else False)

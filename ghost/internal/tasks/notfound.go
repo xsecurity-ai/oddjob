@@ -741,7 +741,7 @@ func sweepTransport(args map[string]any, legacyTLS bool) *http.Transport {
 		InsecureSkipVerify: !boolArg(args, "verify_tls", false), //nolint:gosec // G402: the task's own switch
 	}
 	if legacyTLS {
-		conf.MinVersion = tls.VersionTLS10
+		conf.MinVersion = tls.VersionTLS10 //nolint:gosec // G402: only for a target that speaks nothing newer
 	}
 	return &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,

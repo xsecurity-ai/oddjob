@@ -197,7 +197,7 @@ func repoHTTP(insecure bool, redirect func(*http.Request, []*http.Request) error
 	}
 	// Only for an exposed .git, read from the target's own site with no
 	// credential, where a broken certificate is the target's and usual.
-	conf.InsecureSkipVerify = insecure
+	conf.InsecureSkipVerify = insecure //nolint:gosec // G402: see above; never with a credential
 	return &http.Client{CheckRedirect: redirect, Transport: &http.Transport{
 		DialContext: d.DialContext, TLSClientConfig: conf,
 		TLSHandshakeTimeout: 20 * time.Second, ResponseHeaderTimeout: 2 * time.Minute,
