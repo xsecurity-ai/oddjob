@@ -114,7 +114,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version: '26'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -219,7 +219,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version: '26'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -801,6 +801,15 @@ jobs:
           docker compose exec -T app /opt/venv/bin/python -c \
             "import pathlib, sys; p = pathlib.Path('/app/backend/skills/oddjob-software/SKILL.md'); sys.exit(0 if p.is_file() and p.stat().st_size > 0 else 'missing: ' + str(p))"
 
+      # A scanner that cannot start looks the same as a clean file: the
+      # app records no findings either way. opengrep 2 did exactly that,
+      # aborting under the memory limit the app sets, and every test
+      # passed, because they run where there is no opengrep.
+      - name: The scanners in the image find something
+        run: |
+          set -euo pipefail
+          docker compose exec -T app /opt/venv/bin/python - < scripts/check-image-scanners.py
+
       - name: The image reports a release version
         run: |
           set -euo pipefail
@@ -949,8 +958,8 @@ jobs:
           cp -r backend /tmp/stripped
           # Same interpreter the runtime image uses, so a 3.14-only syntax parses
           # the same way here as it will when the image is built.
-          uv run --no-project --python 3.14 python scripts/strip_comments.py /tmp/stripped
-          uv run --no-project --python 3.14 python -m compileall -q /tmp/stripped
+          uv run --no-project --python 3.15 python scripts/strip_comments.py /tmp/stripped
+          uv run --no-project --python 3.15 python -m compileall -q /tmp/stripped
           # The script already aborts if any file's AST changed; here we also
           # prove it actually removed comments. A '#' inside a docstring or a
           # string literal legitimately survives, so this is "fewer", not "zero".
@@ -988,7 +997,7 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
         with:
-          version: v2.14.0
+          version: v2.16.0
           working-directory: ghost
 
   repository-lint:

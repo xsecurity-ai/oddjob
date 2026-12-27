@@ -1,6 +1,6 @@
 module github.com/xsecurity-ai/oddjob/ghost
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/OJ/gobuster/v3 v3.8.2
@@ -20,8 +20,8 @@ require (
 	github.com/praetorian-inc/titus v1.2.11
 	github.com/projectdiscovery/dnsx v1.3.1
 	github.com/projectdiscovery/goflags v0.2.5
-	github.com/projectdiscovery/httpx v1.12.0
-	github.com/projectdiscovery/katana v1.8.0
+	github.com/projectdiscovery/httpx v1.13.1
+	github.com/projectdiscovery/katana v1.9.0
 	github.com/projectdiscovery/retryabledns v1.1.1
 	github.com/projectdiscovery/wappalyzergo v0.3.15
 	github.com/refraction-networking/utls v1.8.2
@@ -41,7 +41,6 @@ require (
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/Mzack9999/gcache v0.0.0-20230410081825-519e28eab057 // indirect
-	github.com/Mzack9999/jsluice v0.0.0-20260306161058-30114a312f98 // indirect
 	github.com/ProtonMail/go-crypto v1.1.6 // indirect
 	github.com/VividCortex/ewma v1.2.0 // indirect
 	github.com/VividCortex/gohistogram v1.0.0 // indirect
@@ -111,7 +110,7 @@ require (
 	github.com/dominikbraun/graph v0.23.0 // indirect
 	github.com/dop251/goja v0.0.0-20260311135729-065cd970411c // indirect
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
-	github.com/dustin/go-humanize v1.0.1 // indirect
+	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/elazarl/goproxy v1.7.2 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
@@ -121,7 +120,7 @@ require (
 	github.com/geziyor/geziyor v0.0.0-20240812061556-229b8ca83ac1 // indirect
 	github.com/glebarez/go-sqlite v1.22.0 // indirect
 	github.com/glebarez/sqlite v1.11.0 // indirect
-	github.com/go-faker/faker/v4 v4.11.0 // indirect
+	github.com/go-faker/faker/v4 v4.12.0 // indirect
 	github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376 // indirect
 	github.com/go-gorp/gorp/v3 v3.1.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260623181947-01eb4420fa68 // indirect
@@ -129,9 +128,8 @@ require (
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-ole/go-ole v1.2.6 // indirect
-	github.com/go-rod/rod v0.116.2 // indirect
 	github.com/go-sourcemap/sourcemap v2.1.3+incompatible // indirect
-	github.com/go-sql-driver/mysql v1.10.2 // indirect
+	github.com/go-sql-driver/mysql v1.11.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/gobwas/httphead v0.1.0 // indirect
 	github.com/gobwas/pool v0.2.1 // indirect
@@ -194,29 +192,31 @@ require (
 	github.com/pjbgf/sha1cd v0.8.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/power-devops/perfstat v0.0.0-20260916203055-22a1a467d9f0 // indirect
-	github.com/projectdiscovery/asnmap v1.1.1 // indirect
+	github.com/projectdiscovery/asnmap v1.2.0 // indirect
 	github.com/projectdiscovery/awesome-search-queries v0.0.0-20260104120501-961ef30f7193 // indirect
 	github.com/projectdiscovery/blackrock v0.0.4 // indirect
-	github.com/projectdiscovery/cdncheck v1.2.51 // indirect
-	github.com/projectdiscovery/clistats v0.1.6 // indirect
-	github.com/projectdiscovery/dsl v0.9.0 // indirect
+	github.com/projectdiscovery/cdncheck v1.4.0 // indirect
+	github.com/projectdiscovery/clistats v0.1.11 // indirect
+	github.com/projectdiscovery/dsl v0.9.5 // indirect
 	github.com/projectdiscovery/fastdialer v0.6.6 // indirect
 	github.com/projectdiscovery/fdmax v0.0.8 // indirect
-	github.com/projectdiscovery/freeport v0.0.7 // indirect
-	github.com/projectdiscovery/goconfig v0.0.1 // indirect
+	github.com/projectdiscovery/freeport v0.0.8 // indirect
+	github.com/projectdiscovery/goconfig v0.0.2 // indirect
 	github.com/projectdiscovery/gologger v1.1.78 // indirect
 	github.com/projectdiscovery/gostruct v0.0.2 // indirect
 	github.com/projectdiscovery/govaluate v0.0.0-20261208164851-3660bd5ec956 // indirect
 	github.com/projectdiscovery/hmap v0.0.108 // indirect
 	github.com/projectdiscovery/jarm-go v0.0.0-20261024230946-287503242a0b // indirect
+	github.com/projectdiscovery/jsluice v0.0.0-20261020151924-eaf407744890 // indirect
 	github.com/projectdiscovery/machineid v0.0.0-20250715113114-c77eb3567582 // indirect
 	github.com/projectdiscovery/mapcidr v1.1.97 // indirect
 	github.com/projectdiscovery/networkpolicy v0.1.61 // indirect
-	github.com/projectdiscovery/ratelimit v0.0.94 // indirect
-	github.com/projectdiscovery/rawhttp v0.1.92 // indirect
+	github.com/projectdiscovery/ratelimit v0.1.1 // indirect
+	github.com/projectdiscovery/rawhttp v0.3.3 // indirect
 	github.com/projectdiscovery/retryablehttp-go v1.3.38 // indirect
-	github.com/projectdiscovery/tlsx v1.5.0 // indirect
-	github.com/projectdiscovery/useragent v0.0.109 // indirect
+	github.com/projectdiscovery/rod v0.117.0 // indirect
+	github.com/projectdiscovery/tlsx v1.5.1 // indirect
+	github.com/projectdiscovery/useragent v0.0.110 // indirect
 	github.com/projectdiscovery/utils v0.12.1 // indirect
 	github.com/prometheus/client_golang v1.23.2 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
@@ -260,12 +260,8 @@ require (
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	github.com/yl2chen/cidranger v1.0.2 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
-	github.com/ysmood/fetchup v0.2.3 // indirect
-	github.com/ysmood/goob v0.4.0 // indirect
-	github.com/ysmood/got v0.40.0 // indirect
 	github.com/ysmood/gson v0.7.3 // indirect
-	github.com/ysmood/leakless v0.9.0 // indirect
-	github.com/yuin/goldmark v1.7.17 // indirect
+	github.com/yuin/goldmark v1.8.6 // indirect
 	github.com/yuin/goldmark-emoji v1.0.3 // indirect
 	github.com/yuin/gopher-lua v1.1.2 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
@@ -292,7 +288,7 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
-	gopkg.in/ini.v1 v1.67.0 // indirect
+	gopkg.in/ini.v1 v1.68.0 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	gorm.io/datatypes v1.2.7 // indirect
