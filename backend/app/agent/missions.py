@@ -17,6 +17,7 @@ rules of engagement and the noise governor apply where they always do.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -55,6 +56,7 @@ from . import (
 )
 from .accounting import llm_call_from_reply, usage_breakdown, usage_totals
 from .budget import fit as budget_fit
+from .inteltools import LOCAL_INTEL_TOOLS
 from .llmcontent import add_call
 from .providers import Reply, anthropic_chat, explain, openai_chat
 from .taskbudget import Budget as TaskBudget
@@ -127,7 +129,9 @@ MISSION_ON = """
 ## You are running a mission
 
 Nobody is reading along or will answer a question. Work toward the goal in
-small steps with the tools. Queued Ghost tasks run while you are away: once
+small steps with the tools. Record what you learn as you go (`record_fact`,
+`add_exploration_step`): a turn can end at its limit without warning, and later
+turns see only the start of each earlier result. Queued Ghost tasks run while you are away: once
 you have queued what you need, say what you are waiting for and end your
 turn; you will be called again when they finish. When the goal is met, or
 nothing more can be done within your limits, call `mission_complete` with a
@@ -195,7 +199,7 @@ def last_turn(m: AgentMission) -> str | None:
         return None
     if m.max_turns >= 3 and m.turns_used == m.max_turns - 1:
         return "the turn budget is used up"
-    if m.max_tokens - m.tokens_used <= turnbudget.reserve(m.max_tokens):
+    if m.max_tokens and m.max_tokens - m.tokens_used <= turnbudget.reserve(m.max_tokens):
         return "the token budget is used up"
     if (m.deadline - _now() <= WRAP_UP_TIME
             and m.deadline - m.created_at > 3 * WRAP_UP_TIME):
@@ -426,7 +430,7 @@ async def _turn(mission_id: int, token: str) -> None:
             over = ("exhausted", "the time budget ran out")
         elif m.turns_used >= m.max_turns:
             over = ("exhausted", "the turn budget ran out")
-        elif m.tokens_used >= m.max_tokens:
+        elif m.max_tokens and m.tokens_used >= m.max_tokens:
             over = ("exhausted", "the token budget ran out")
         if over:
             if over[0] == "exhausted":
@@ -466,11 +470,13 @@ async def _turn(mission_id: int, token: str) -> None:
                 await _put_down(s, m, job)
                 return
             steps = verdict.step_ceiling
-        left = m.max_tokens - m.tokens_used
+        left = (m.max_tokens - m.tokens_used if m.max_tokens
+                else turnbudget.TURN_TOKENS + turnbudget.WRAP_UP_TOKENS)
         if last:
             steps = min(steps, turnbudget.WRAP_UP_STEPS)
         else:
-            left -= turnbudget.reserve(m.max_tokens)
+            left -= (turnbudget.reserve(m.max_tokens) if m.max_tokens
+                     else turnbudget.WRAP_UP_TOKENS)
         share = min(left, turnbudget.TURN_TOKENS)
 
         # A slot, a Ghost and the target's lease, or not yet.
@@ -500,7 +506,8 @@ async def _turn(mission_id: int, token: str) -> None:
             job.steer = None
         prompt += await _goals(s, job.id)
         if m.last_turn_at is not None:
-            prompt += "\n\nContinue the mission.\n" + (news or "Nothing new has arrived.")
+            prompt += ("\n\nContinue the mission from where you stopped.\n"
+                       + (news or "Nothing new has arrived."))
         elif news:
             prompt += "\n\n" + news
         # The hosts the goal and the finished tasks name, so the turn starts
@@ -514,8 +521,9 @@ async def _turn(mission_id: int, token: str) -> None:
         supplied: set[int] = set()
         records = missionscrub.scrub(await preload(
             s, " ".join(x or "" for x in named), [pr.id], supplied), secrets)
-        prompt += (f"\n\n(Turn {m.turns_used + 1} of {m.max_turns}; "
-                   f"{max(0, m.max_tokens - m.tokens_used)} tokens left.)")
+        prompt += f"\n\n(Turn {m.turns_used + 1} of {m.max_turns}" + (
+            f"; {max(0, m.max_tokens - m.tokens_used)} tokens left.)"
+            if m.max_tokens else ".)")
         if last:
             prompt += LAST_TURN.format(why=last, tools=", ".join(sorted(RECORDING)))
             if n:
@@ -600,6 +608,7 @@ async def _turn(mission_id: int, token: str) -> None:
             title="Sleep", summary="Puts the AI job to sleep until a time."))
         if not is_session:
             tools += await mcpclient.tools_for(ts, pr, user, role, "mission", allow)
+        tools = [_no_preview(t) if t.name == "get_host" else t for t in tools]
         if focus is not None:
             tools = [_own_packets(ts, t, focus) if t.name == "get_web_packet"
                      else _own_repository(t, repo_id) if t.name in sessions.REPO_READ
@@ -761,7 +770,8 @@ async def _turn(mission_id: int, token: str) -> None:
         copied = gate_ctx.known.get("copied", set())
         withheld = released_secrets(reply) | copied
         text, history, _live, stored = shareable(reply, messages, threaded=True,
-                                                 copied=copied)
+                                                 copied=copied,
+                                                 intel=LOCAL_INTEL_TOOLS)
         call = llm_call_from_reply(
             reply, provider=provider, model=model, project_id=project_id,
             session_id=thread, user_id=owner_id, started_at=started,
@@ -870,6 +880,21 @@ def _own_repository(tool: Tool, repo_id: int) -> Tool:
             return {"error": f"this session reads repository {repo_id} only"}
         return await inner(repository_id=repo_id, **kw)
     return Tool(tool.name, tool.description, tool.schema, call)
+
+
+def _no_preview(tool: Tool) -> Tool:
+    """`get_host` without the preview of the target's files. A turn that read
+    one is stored without its calls, and the next would start over."""
+    async def call(**kw):
+        out = await tool.fn(**kw)
+        if isinstance(out, dict) and isinstance(out.get("intel"), dict):
+            out["intel"] = {k: v for k, v in out["intel"].items()
+                            if k != "readme_preview"}
+        return out
+
+    same = copy.copy(tool)
+    same.fn = call
+    return same
 
 
 def _own_packets(session, tool: Tool, focus) -> Tool:

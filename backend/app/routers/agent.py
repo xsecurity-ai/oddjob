@@ -729,12 +729,14 @@ def _stored_intel_steps(steps, text: str) -> list[dict]:
                 {"kind": "text", "text": text}]
 
 
-def shareable(reply, messages: list, *, threaded: bool, copied=frozenset()):
+def shareable(reply, messages: list, *, threaded: bool, copied=frozenset(),
+              intel=INTEL_TRACE_TOOLS):
     """What of one reply may be shown and stored.
 
     -> (text, history, live tool trace, stored tool trace). Shared by the
     chat route and the mission worker, so a thread written by either one
-    withholds the same things.
+    withholds the same things. `intel` names the tools whose results can hold
+    target files: a turn that used one is stored without its calls.
     """
     steps_out = _redact_steps(reply.steps)
     stored_steps = steps_out
@@ -748,7 +750,7 @@ def shareable(reply, messages: list, *, threaded: bool, copied=frozenset()):
         history = [*messages, {"role": "assistant", "content": shared_text}]
         steps_out = [{"kind": "text", "text": shared_text}]
         stored_steps = steps_out
-    elif threaded and any(step.tool in INTEL_TRACE_TOOLS for step in reply.steps):
+    elif threaded and any(step.tool in intel for step in reply.steps):
         # Keep the answer for the authorized conversation, and send the
         # live tool trace to the requestor, but don't store replayable raw
         # calls/results in the shared thread. An unshare or revision purge
