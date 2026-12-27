@@ -32,7 +32,7 @@ LAST = ("Challenge every place you concluded there was nothing. Say what would h
 
 #: Calls that say nothing about whether a pass did anything.
 _KEEPING = frozenset({
-    "mission_complete", "sleep", "list_goals", "set_goal", "goal_met",
+    "mission_complete", "sleep", "ask_person", "list_goals", "set_goal", "goal_met",
     "ghost_task_status", "list_ghost", "ghost_task_kinds", "whoami",
     "list_agents", "steer_agent", "pause_agent", "resume_agent",
 })

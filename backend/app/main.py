@@ -58,6 +58,7 @@ from .routers import (
     overview,
     planner,
     projects,
+    questions,
     reports,
     reports_bulk,
     reports_draft,
@@ -963,7 +964,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           rest.router, api_index.router,
           # Before `agents`, whose `/tasks/{task_id}` would take "failures".
           taskbulk.router, agents.router, enumerate_routes.router,
-          approvals.router, missions.router, sessions.router,
+          approvals.router, questions.router, missions.router, sessions.router,
           jobs_router.router, llmconnections.router,
           browser_sessions.router,
           c2.router,

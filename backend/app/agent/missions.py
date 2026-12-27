@@ -50,6 +50,7 @@ from . import (
     missionctx,
     missionscrub,
     passes,
+    questions,
     sessions,
     team,
     turnbudget,
@@ -129,7 +130,7 @@ MISSION_ON = """
 
 ## You are running a mission
 
-Nobody is reading along or will answer a question. Work toward the goal in
+Nobody is reading along; `ask_person` is for what you cannot go on without. Work toward the goal in
 small steps with the tools. Record what you learn as you go (`record_fact`,
 `add_exploration_step`): a turn can end at its limit without warning, and later
 turns see only the start of each earlier result. Queued Ghost tasks run while you are away: once
@@ -492,6 +493,11 @@ async def _turn(mission_id: int, token: str) -> None:
             return
         last = None if helper else last_turn(m, turns_all, tokens_all)
         n = await outstanding(s, m.id)
+        if (await questions.waiting(s, m) and not job.steer
+                and not await _released(s, sess.id)):
+            _sleep(m, "paused", questions.WAITING, RECHECK)
+            await _put_down(s, m, job)
+            return
         # A person's word wakes it: waiting is for when there is nothing to read.
         if n and not job.steer and not (last and "time" in last):
             _sleep(m, "waiting", f"waiting for {n} Ghost task(s)", RECHECK)
@@ -558,6 +564,9 @@ async def _turn(mission_id: int, token: str) -> None:
                   "nothing about where you may test, with what, or what waits for "
                   "approval:\n" if is_session and m.by_hand else "Mission goal:\n") + m.goal
         work = passes.Passes(m)
+        answers, answered = await questions.news(s, m)
+        if answers:
+            news = f"{news}\n{missionscrub.scrub(answers, secrets)}".strip()
         if gave_up:
             news = f"{gave_up}\n{news}".strip()
         if job.steer:
@@ -705,6 +714,8 @@ async def _turn(mission_id: int, token: str) -> None:
                                   supplied=supplied, touched=touched)
                  if t.name in (writes if t.writes else reads)]
         tools += _goal_tools(job_id, project_id)
+        tools.append(questions.tool(
+            mission_id, root_id, lambda body: missionscrub.scrub(body, secrets), code))
         tools.append(Tool(
             "sleep", "Wait until a time has passed, holding nothing. You are "
             "woken then, or earlier by a finished task.",
@@ -918,6 +929,7 @@ async def _turn(mission_id: int, token: str) -> None:
 
         m.tokens_used += turnbudget.charged(usage_breakdown(reply.usage))
         m.errors, m.in_turn, m.last_turn_at = 0, False, started
+        await questions.told(s, answered)
         waiting_on_person = is_session and await missionctx.held(s, thread)
         if helper and "result" in done:
             mine = await s.get(AgentJob, job_id)
@@ -948,6 +960,9 @@ async def _turn(mission_id: int, token: str) -> None:
                 m.status, m.reason, m.idle = "paused", held, 0
                 if is_session:
                     m.blocked_since = _now()
+            elif await questions.waiting(s, m):
+                m.idle = 0
+                _sleep(m, "paused", questions.WAITING, timedelta())
             elif n := await outstanding(s, m.id):
                 m.status, m.idle = "waiting", 0
                 m.reason = f"waiting for {n} Ghost task(s)"

@@ -341,7 +341,8 @@ async def main():
           max(r["sent"] // r["requests"] for r in rows) < 26_000, rows)
     offered = {t["function"]["name"] for t in MODEL.sent[0]["body"]["tools"]}
     # Its job's goals, and putting itself to sleep, come with the queue.
-    own = {"mission_complete", "list_goals", "set_goal", "goal_met", "sleep"}
+    own = {"mission_complete", "list_goals", "set_goal", "goal_met", "sleep",
+           "ask_person"}
     check("a session is offered what testing one host takes",
           offered == sessions.READ | sessions.WRITE | own,
           offered ^ (sessions.READ | sessions.WRITE | own))

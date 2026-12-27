@@ -3,6 +3,7 @@ import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, 
   Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
+import { QuestionBox } from '../components/QuestionBox'
 import { api, type WaitingApproval } from '../lib/api'
 import type { ColumnDef } from '../lib/columns'
 import { push } from '../lib/route'
@@ -42,6 +43,11 @@ export function ApprovalsView({ task }: { task?: { project: string; id: number }
     queryKey: ['approvals', 'waiting'],
     queryFn: () => api.waitingApprovals(),
     refetchInterval: 5000,
+  })
+  // A task's own are on its page, above the tabs.
+  const questions = useQuery({
+    queryKey: ['approvals', 'questions'], queryFn: () => api.questions(),
+    refetchInterval: 5000, enabled: !task,
   })
   const [only, setOnly] = useState('')
   const id = task?.id
@@ -155,6 +161,12 @@ export function ApprovalsView({ task }: { task?: { project: string; id: number }
     <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0,
                display: 'flex', flexDirection: 'column' }}>
       {decide.error && <Alert severity="error">{decide.error.message}</Alert>}
+      {questions.error && <Alert severity="error">{questions.error.message}</Alert>}
+      {!task && !!questions.data?.length && (
+        <Stack spacing={1} sx={{ mb: 1, maxHeight: '50%', overflow: 'auto', flexShrink: 0 }}>
+          {questions.data.map((q) => <QuestionBox key={q.id} q={q} named />)}
+        </Stack>
+      )}
       {refused && <Alert severity="warning" onClose={() => setRefused(null)}>{refused}</Alert>}
       <DataTable rows={rows} columns={columns as ColumnDef[]} tableId="waiting-approvals"
         loading={waiting.isLoading || own.isLoading} error={waiting.error ?? own.error} selectable

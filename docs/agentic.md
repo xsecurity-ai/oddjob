@@ -275,6 +275,30 @@ under **AI → Approval Rules**. A rule that refuses always wins over it, and it
 covers nothing that is refused outright. Only a signed-in person who may approve
 the call can make one.
 
+### When a task asks you
+
+A task, or one of its minions, may ask a person what it cannot go on without
+(`ask_person`). It then waits, without a slot, and the wait is not charged to its
+deadline. The question is on the task's page, above the tabs, and on **AI → Waiting
+Approvals**; the menu's badge counts it.
+
+- Anyone with the user role on the project may answer, or press **Let it decide**.
+  A question ends with its task.
+- An answer is information. It approves no held call, widens no scope and adds no
+  tool. Never answer with a password or a key.
+- One open question per agent, five per task.
+- Without an answer the agent decides by itself after 24 hours, or after 15 minutes
+  where auto-approve is on, since nobody may be watching.
+- No model answers another model. What an API key or an MCP client sends
+  (`answer_question`) is kept as a suggestion, and a signed-in person sends it.
+
+### The traffic behind a finding
+
+A finding can link up to 20 captured exchanges of its own target, each as `proof`,
+`control` or `related`: `evidence_web_ids` on `add_finding` and `edit_finding`, or
+`POST /api/vulns/{id}/traffic`. The finding opens each request and response, and a
+report's evidence section lists them. Only the link is stored, never the text.
+
 ## The queue
 
 All of this runs through [the AI work queue](ai-queue.md): limits, sleep and
@@ -306,7 +330,7 @@ A campaign matches skills to the highest-ranked hosts:
 | "No provider" or an authentication error | **Site Config → Agent**: the provider, and the token for that provider |
 | It answers but never looks anything up | The model does not support tool calls |
 | It says it cannot change data | `agent.allow_writes`, then your role on the project |
-| A task is stuck | **AI → Waiting Approvals**, then whether a Ghost is online |
+| A task is stuck | **AI → Waiting Approvals** for a held call or a question, then whether a Ghost is online |
 | It stopped halfway | `agent.max_steps` and the budgets |
 
 **AI → Tasks** shows what is running. **AI → Chat → Usage** lists every model call

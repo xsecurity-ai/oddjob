@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import db
+from .. import db, findingtraffic
 from ..db import get_session
 from ..models import Project, ReportPack, Target, User, Vuln
 from ..reports import drafting
@@ -231,7 +231,7 @@ def _clip(value: str | None, limit: int, empty: str) -> str:
     return re.sub(r"(?m)^([ \t]{0,3})#", r"\1\\#", value)
 
 
-def _compose(sections: list[str], findings: list) -> str:
+def _compose(sections: list[str], findings: list, traffic: dict | None = None) -> str:
     """A report body from stored facts. What is not stored is left to write."""
     limit = max(200, min(MAX_FIELD, 200_000 // max(1, len(findings))))
 
@@ -266,6 +266,9 @@ def _compose(sections: list[str], findings: list) -> str:
             body = each(rating)
         elif "remediation" in name:
             body = each(lambda f: _clip(f.remediation, limit, "No remediation is recorded."))
+        elif traffic and ("evidence" in name or "proof" in name or "reproduc" in name):
+            body = each(lambda f: "\n".join(map(findingtraffic.line, traffic.get(f.id, [])))
+                        or "No captured exchange is linked.")
         else:
             body = "Not yet written."
         out.append(f"## {section}\n\n{body}")
@@ -306,7 +309,9 @@ async def _create_one(item: _Item, body: BulkReport, pack_id: int,
         sections = [str(s) for s in (pack.manifest.get("required_sections") or [])]
         report = await store._insert_report(
             session, project, user, title=item.title,
-            markdown=body.markdown or _compose(sections, rows), severity=item.severity,
+            markdown=body.markdown or _compose(
+                sections, rows, await findingtraffic.of(session, [r.id for r in rows])),
+            severity=item.severity,
             pack_rev=pack, targets=await store._target_labels(session, project_id, targets))
         await session.commit()
         return report.id

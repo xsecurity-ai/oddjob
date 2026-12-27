@@ -78,6 +78,7 @@ ALWAYS = {
     "set_ghost_routing": "changes to how much runs at once",
     "start_agentic_session": "starting an AI task on a target",
     "test_from_source": "starting an AI task on a target",
+    "unlink_finding_traffic": "taking evidence off a finding",
 }
 #: Held for some arguments only; see `_what`.
 SOMETIMES = frozenset({

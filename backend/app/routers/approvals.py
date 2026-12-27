@@ -2,7 +2,7 @@
 
     GET    /api/approvals            decisions on this engagement (pending by default)
     GET    /api/approvals/waiting    everything waiting, on every engagement you can see
-    GET    /api/approvals/waiting/count   how many that is, for the sidebar
+    GET    /api/approvals/waiting/count   how many that is, questions included, for the sidebar
     POST   /api/approvals/bulk       approve or deny several at once
     POST   /api/approvals/{id}/decide  approve or deny a held action (human)
     POST   /api/approvals/turbo      turn a thread's auto-approve on or off
@@ -582,8 +582,10 @@ def _visible(ids: list[int] | None, user: User):
 async def waiting_count(user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
     ids = await visible_project_ids(session, user)
+    from .questions import count_open
     return CountOut(count=(await session.execute(
-        select(func.count(Approval.id)).where(*_visible(ids, user)))).scalar_one())
+        select(func.count(Approval.id)).where(*_visible(ids, user)))).scalar_one()
+        + await count_open(session, ids))
 
 
 @router.get("/api/approvals/waiting", response_model=list[WaitingOut])

@@ -13,7 +13,7 @@ import {
 import CloseIcon from '@mui/icons-material/Close'
 import DeleteIcon from '@mui/icons-material/Delete'
 import IconButton from '@mui/material/IconButton'
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api, type SecretValidationDetail } from '../lib/api'
 import { fate, sayTrashed, useRetention } from '../lib/trash'
@@ -33,6 +33,8 @@ import { CvssField } from './CvssField'
 import { AddRepositoryDialog } from './RepositoryDialogs'
 import { DraftCheck } from './SourceChecks'
 import { openRepository, shortCommit } from '../lib/repositories'
+
+const FindingTraffic = lazy(() => import('./FindingTraffic').then((m) => ({ default: m.FindingTraffic })))
 
 function Prose({ label, text }: { label: string; text: string | null | undefined }) {
   if (!text?.trim()) return null
@@ -620,6 +622,11 @@ export function VulnModal({ id, onClose, onHost }: {
             </Box>
 
 
+            {!!data.traffic?.length && (
+              <Suspense fallback={null}>
+                <FindingTraffic vuln={data.id} rows={data.traffic} canWrite={canWrite(data.project_code)} />
+              </Suspense>
+            )}
             <Prose label="Description" text={data.description} />
             <IntelBacklinks target={data.target_id} finding={data.id} project={data.project_code} onFollow={onClose} />
 
