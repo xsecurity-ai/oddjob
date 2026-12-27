@@ -53,6 +53,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       ghost: ${{ steps.f.outputs.ghost }}
+      ghidra: ${{ steps.f.outputs.ghidra }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,6 +79,7 @@ jobs:
              || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "no usable base ref; treating everything as changed"
             echo "ghost=true" >> "$GITHUB_OUTPUT"
+            echo "ghidra=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(git diff --name-only "$BASE" "${{ github.sha }}")
@@ -91,10 +93,18 @@ jobs:
           else
             echo "ghost=false" >> "$GITHUB_OUTPUT"
           fi
+          # The worker, the server's half of what they say to each other, and
+          # the container it runs in.
+          if echo "$files" | grep -qE \
+              '^(ghidra/|backend/app/binaries\.py$|docker-compose\.yml$|\.github/workflows/ci\.yml$)'; then
+            echo "ghidra=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ghidra=false" >> "$GITHUB_OUTPUT"
+          fi
 
-  # The ~60 backend suites, sharded four ways so they run on four runners in
+  # The ~60 backend suites, sharded five ways so they run on five runners in
   # parallel rather than one after another. Each shard gets its OWN Postgres
-  # service and runs a quarter of the suites (`runtests.py --shard I/4`,
+  # service and runs a fifth of the suites (`runtests.py --shard I/5`,
   # interleaved so adjacent related suites spread across shards). The suites
   # are independent — each creates and drops its own databases on the
   # server, and each starts by creating the admin through /api/auth/setup,
@@ -106,11 +116,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
-      # Not fast: one failing shard must not cancel the other three, or a
+      # Not fast: one failing shard must not cancel the others, or a
       # second failure elsewhere hides until the next push.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     services:
       postgres:
         # The same image and digest the compose file deploys, so the
@@ -157,7 +167,7 @@ jobs:
         working-directory: backend
         run: uv sync --locked --extra tracing
 
-      # This shard's quarter of the suites. runtests.py creates a database
+      # This shard's fifth of the suites. runtests.py creates a database
       # per suite on the server, runs it against its own uvicorn on its own
       # port, and drops it. migrationtest runs on shard 1 only — it is a
       # prerequisite check, not one of the interleaved suites.
@@ -165,9 +175,9 @@ jobs:
         working-directory: backend
         env:
           ODDJOB_TEST_PG: postgresql://oddjob:oddjob@127.0.0.1:5432/postgres
-        run: uv run python runtests.py --shard ${{ matrix.shard }}/4
+        run: uv run python runtests.py --shard ${{ matrix.shard }}/5
 
-  # The gate over the four shards, under the name the single job had. It
+  # The gate over the shards, under the name the single job had. It
   # runs nothing; it reports their verdict. `if: always()` so a failed shard
   # is reported as a failure here rather than leaving this skipped (a skipped
   # gate says nothing), the same shape as the ghost gate below.
@@ -438,7 +448,8 @@ jobs:
           # #68 -- this guard was simply never updated to match, and has
           # failed every run since. Still compared as an exact set, so a
           # capability nobody meant to grant still fails the build.
-          if set(over["ghost"].get("cap_add") or []) != {"NET_RAW", "NET_ADMIN", "NET_BIND_SERVICE"}:
+          if set(over["ghost"].get("cap_add") or []) != {
+                  "NET_RAW", "NET_ADMIN", "NET_BIND_SERVICE", "SETUID", "SETGID"}:
               fail.append(f"cap_add is now {over['ghost'].get('cap_add')}")
 
           if LABEL in base["ghost"].get("labels", {}):
@@ -696,6 +707,51 @@ jobs:
             exit 1
           fi
 
+      # Same binary, in the image's own browser: whether a parameter's value
+      # runs as script is decided there, so a desktop Chrome proves nothing.
+      - name: The script injection check, in the image's browser
+        run: |
+          docker run --rm -v /tmp/tasks.test:/tmp/tasks.test:ro \
+            -e ODDJOB_NEED_BROWSER=1 \
+            --entrypoint /tmp/tasks.test ghost-agent \
+            -test.run 'XSSBrowser' -test.v | tee /tmp/xss.log
+          grep -q '^--- PASS' /tmp/xss.log
+          if grep -q '^--- SKIP' /tmp/xss.log; then
+            echo "::error::the script injection tests skipped — the image has no browser"
+            exit 1
+          fi
+
+      - name: Browser scripts, in the image's browser
+        run: |
+          docker run --rm -v /tmp/tasks.test:/tmp/tasks.test:ro \
+            -e ODDJOB_NEED_BROWSER=1 \
+            --entrypoint /tmp/tasks.test ghost-agent \
+            -test.run 'BrowseBrowser' -test.v | tee /tmp/browse.log
+          grep -q '^--- PASS' /tmp/browse.log
+          if grep -q '^--- SKIP' /tmp/browse.log; then
+            echo "::error::the browser script tests skipped — the image has no browser"
+            exit 1
+          fi
+
+      - name: The file share check, against a real Samba
+        run: |
+          docker run -d --rm --name oddjob-smb-test \
+            -v "$PWD/scripts/smb-test-server.sh:/run.sh:ro" alpine:3 sh /run.sh
+          trap 'docker stop oddjob-smb-test >/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            docker exec oddjob-smb-test nc -z 127.0.0.1 445 && break
+            sleep 1
+          done
+          docker run --rm -v /tmp/tasks.test:/tmp/tasks.test:ro \
+            --network container:oddjob-smb-test -e ODDJOB_TEST_SMB=127.0.0.1:445 \
+            --entrypoint /tmp/tasks.test ghost-agent \
+            -test.run 'SambaLive' -test.v | tee /tmp/smb.log
+          grep -q '^--- PASS' /tmp/smb.log
+          if grep -q '^--- SKIP' /tmp/smb.log; then
+            echo "::error::the Samba test skipped"
+            exit 1
+          fi
+
       # The image is what most deployments run, so its version is checked
       # the same way the binary's is: an image that reports a dev version
       # must never be publishable, and images.yml builds it identically.
@@ -768,6 +824,32 @@ jobs:
             exit 1
           fi
           echo "all ghost build jobs passed"
+
+  # The optional Ghidra worker: built, then run as the compose file runs it on
+  # two programs compiled here. Not a required check, so it may be skipped.
+  ghidra-image:
+    name: ghidra worker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: changes
+    if: needs.changes.outputs.ghidra == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      # No layer cache: this runs only when the worker changes, and the layers
+      # would push everything else out of the repository's 10 GB.
+      - name: Build the worker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v6
+        with:
+          context: ./ghidra
+          load: true
+          tags: oddjob-ghidra:local
+      - name: It reads a program, and reaches nothing
+        run: uv run --project backend --locked python ghidra/test/check.py
 
   docker:
     name: image builds and the stack comes up
@@ -1116,4 +1198,11 @@ jobs:
         uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
         with:
           dockerfile: ghost/Dockerfile
+          config: .hadolint.yaml
+
+      - name: Ghidra worker image
+        if: '!cancelled()'
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: ghidra/Dockerfile
           config: .hadolint.yaml

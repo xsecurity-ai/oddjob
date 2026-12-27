@@ -13,7 +13,7 @@ import { PriorityChip, TaskQueueMenu, type MenuAnchor } from './TaskQueueMenu'
 import { useAuth } from '../lib/auth'
 import { DataTable } from './DataTable'
 import { CancelTaskDialog, type CancelTarget } from './CancelTaskDialog'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 /**
  * Every task on the engagement, under the fleet it runs on.
@@ -32,14 +32,15 @@ import { neon } from '../theme'
  * to watch it, and stop it from there too.
  */
 
-const STATE_COLOR: Record<string, string> = {
+const STATE_COLOR: Record<string, string> = themed(() => ({
   'complete': neon.green,
   'in progress': neon.cyan,
   'cancelling': neon.orange,
   'awaiting': neon.yellow,
+  'not tested': neon.orange,
   'failed': neon.red,
   'cancelled': neon.muted,
-}
+}))
 
 /** States a task is still on a ghost in: the clock ticks for both. */
 const LIVE = new Set(['in progress', 'cancelling'])
@@ -356,7 +357,7 @@ export function GhostTasksTable({ project }: { project: string }) {
     },
     {
       field: 'kind', headerName: 'Kind', width: 110,
-      type: 'singleSelect', valueOptions: ['nmap', 'masscan', 'portscan', 'amass', 'gobuster', 'vhost', 'katana', 'screenshot', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'nuclei_dast', 'httpx', 'dnsx', 'testssl', 'replay', 'nslookup', 'reverse_ip', 'semgrep', 'trufflehog', 'osv', 'poc', 'secret_validate', 'shell', 'install'],
+      type: 'singleSelect', valueOptions: ['nmap', 'masscan', 'portscan', 'amass', 'gobuster', 'vhost', 'katana', 'screenshot', 'browse', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'nuclei_dast', 'httpx', 'dnsx', 'testssl', 'params', 'xss', 'jwt', 'jwt_active', 'graphql', 'smb_shares', 'replay', 'nslookup', 'reverse_ip', 'semgrep', 'trufflehog', 'osv', 'poc', 'secret_validate', 'shell', 'install'],
       renderCell: (p) => (
         <Chip size="small" label={p.value} sx={{
           height: 19, fontSize: 10.5, color: neon.cyan,
@@ -378,7 +379,7 @@ export function GhostTasksTable({ project }: { project: string }) {
       field: 'state', headerName: 'Status', width: 124,
       type: 'singleSelect', // The words the rows carry (agents.py `_STATE`), not the stored
       // status: filtering on "done" matched nothing because rows say "complete".
-      valueOptions: ['awaiting', 'in progress', 'cancelling', 'complete', 'failed', 'cancelled'],
+      valueOptions: ['awaiting', 'in progress', 'cancelling', 'complete', 'not tested', 'failed', 'cancelled'],
       renderCell: (p) => {
         const c = STATE_COLOR[String(p.value)] ?? neon.muted
         return (
@@ -390,7 +391,12 @@ export function GhostTasksTable({ project }: { project: string }) {
                   : 'Asked to stop; the ghost hears on its next heartbeat.'}>
                   <span>cancelling…</span>
                 </Tooltip>)
-              : p.value}
+              : p.value === 'not tested'
+                ? (
+                  <Tooltip title="It ran, but the site answers a name that does not exist as it does a real one, so nothing can be said about it. Not a failure, and not 'nothing found'. Standing orders try it again after 7 days; Retry runs it now.">
+                    <span>not tested</span>
+                  </Tooltip>)
+                : p.value}
             {/* How long it has been going. A task that has run for
                 two minutes and one that has been wedged for three
                 hours look identical otherwise, and the second is
@@ -453,9 +459,9 @@ export function GhostTasksTable({ project }: { project: string }) {
       filterable: false, align: 'center', headerAlign: 'center',
       renderCell: (p) => {
         if (!canWrite(project)) return null
-        // Waiting (move, prioritize, cancel), running (terminate) or
-        // failed (retry). A finished or cancelling task has nothing.
-        if (!['awaiting', 'in progress', 'failed'].includes(p.row.state)) return null
+        // Waiting (move, prioritize, cancel), running (terminate),
+        // failed or not tested (retry). A finished or cancelling task has nothing.
+        if (!['awaiting', 'in progress', 'failed', 'not tested'].includes(p.row.state)) return null
         return (
           <TaskActions onOpen={(el) => setMenu({ row: p.row, anchor: { el } })} />
         )
@@ -477,7 +483,7 @@ export function GhostTasksTable({ project }: { project: string }) {
             + `${(state ? counts.data[state] ?? 0 : total).toLocaleString()} tasks` : undefined}
         extraActions={
           <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap' }}>
-            {[null, 'awaiting', 'in progress', 'cancelling', 'complete', 'failed', 'cancelled']
+            {[null, 'awaiting', 'in progress', 'cancelling', 'complete', 'not tested', 'failed', 'cancelled']
               .filter((s) => s === null || s === state || (counts.data?.[s] ?? 0) > 0)
               .map((s) => (
                 <Chip key={s ?? 'all'} size="small" clickable aria-pressed={state === s}
@@ -497,7 +503,7 @@ export function GhostTasksTable({ project }: { project: string }) {
           // Only where there is something to do; anywhere else the
           // browser's own menu (copy, inspect) is the useful one.
           if (!canWrite(project)) return
-          if (!['awaiting', 'in progress', 'failed'].includes(row.state)) return
+          if (!['awaiting', 'in progress', 'failed', 'not tested'].includes(row.state)) return
           e.preventDefault()
           setMenu({ row, anchor: { x: e.clientX, y: e.clientY } })
         }}
@@ -506,7 +512,8 @@ export function GhostTasksTable({ project }: { project: string }) {
           // cancelled one included, for its partial output. A running
           // one opens it too: that is where it is watched and stopped.
           if (LIVE.has(row.state)
-              || ((row.state === 'complete' || row.state === 'cancelled') && row.has_output)) {
+              || (['complete', 'cancelled', 'not tested'].includes(row.state)
+                  && row.has_output)) {
             setSelectedTask(row.id)
           }
         }}
@@ -521,7 +528,7 @@ export function GhostTasksTable({ project }: { project: string }) {
         task={menu && {
           id: menu.row.id,
           queued: menu.row.state === 'awaiting',
-          failed: menu.row.state === 'failed',
+          failed: menu.row.state === 'failed' || menu.row.state === 'not tested',
           running: menu.row.state === 'in progress',
           kind: menu.row.kind,
           subject: menu.row.subject,

@@ -719,7 +719,7 @@ _gtid = _gq["task_id"]
 _tk = _take(_gtid)
 # The target dies while the task is still in the ghost's hand.
 st, _del = call(f"/api/targets/{_X}/203.0.113.78", "DELETE", token=admin)
-check("the target can be deleted after queueing", st == 204, str(st))
+check("the target can be deleted after queueing", st == 200, str(st))
 _gout = {"status": 200, "elapsed_ms": 9,
          "response_b64": _b64.b64encode(
              b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").decode()}
@@ -1189,7 +1189,15 @@ if _route_ts.exists():
     _missing = _views - _server
     check("every view the app routes is served on a deep link",
           not _missing, f"server will 404 on: {sorted(_missing)}")
-    _extra = _server - _views
+    # Pages that became part of another: still served, for old links.
+    _mv = _re.search(r"const MOVED\b[^=]*=\s*\{(.*?)\}", _src, _re.S)
+    _moved = dict(_re.findall(r"'?([a-z-]+)'?\s*:\s*'([a-z-]+)'",
+                              _mv.group(1))) if _mv else {}
+    check("the pages that moved could be read", bool(_moved), str(_mv))
+    check("each moved to a page the app renders", set(_moved.values()) <= _views,
+          str(_moved))
+    check("and its old link is still served", set(_moved) <= _server, str(_moved))
+    _extra = _server - _views - set(_moved)
     check("and the server claims no page the app cannot render",
           not _extra, f"server serves the app for: {sorted(_extra)}")
 

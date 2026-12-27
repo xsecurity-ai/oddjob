@@ -13,6 +13,7 @@ import re
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding
 from .hosts import canonical_ip
 from .models import LogbookEntry, Project, Target, Vuln
 from .targetshare import in_project
@@ -84,6 +85,7 @@ async def finding(session: AsyncSession, pr: Project, text: str, source: str) ->
         # Decepticon filed these itself; a second copy would be a duplicate.
         mine = (await session.execute(
             select(Vuln.id).join(Target).where(Vuln.id.in_(ids), in_project(pr.id))
+            .execution_options(**holding.SEE)
         )).scalars().all()
         if mine:
             return f"already filed as {', '.join(f'#{i}' for i in sorted(mine))}"

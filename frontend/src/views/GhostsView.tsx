@@ -41,7 +41,7 @@ import { GhostQueueDialog } from '../components/GhostQueueDialog'
 import { GhostTasksTable } from '../components/GhostTasksTable'
 import { GhostTrafficPanel } from '../components/GhostTrafficPanel'
 import { PortPicker } from '../components/PortPicker'
-import { neon, glow, TAB_SX } from '../theme'
+import { neon, glow, TAB_SX, themed } from '../theme'
 import { ProxySetupDialog } from '../components/ProxySetupDialog'
 // Lazy, like C2View: xterm is a heavy dependency and most visits to the
 // Ghosts page never open a terminal.
@@ -58,7 +58,7 @@ import { parse, push, replace, useRouteParam, useTab } from '../lib/route'
  *  one list, so they cannot drift. */
 const GHOST_TABS = ['fleet', 'tasks', 'debug', 'traffic'] as const
 
-const STATUS_COLOR: Record<string, string> = {
+const STATUS_COLOR: Record<string, string> = themed(() => ({
   // `busy` is its own color because it is not a degraded state: the
   // agent is working. It stopped heartbeating only because it runs one
   // task at a time, and showing it grey alongside genuinely dead
@@ -70,7 +70,7 @@ const STATUS_COLOR: Record<string, string> = {
   // come back, and a lost one has had its work taken off it.
   online: neon.green, busy: neon.cyan, offline: neon.muted,
   disabled: neon.red, lost: neon.orange,
-}
+}))
 
 const OS_LABEL: Record<string, string> = {
   linux: 'Linux', darwin: 'macOS', windows: 'Windows',
@@ -93,10 +93,10 @@ const IP_SOURCE: Record<string, string> = {
 
 /** A provisioned ghost's instance state. `running` is the healthy
  *  one; `cycling` is a fresh address being bound and is not a fault. */
-const CLOUD_COLOR: Record<string, string> = {
+const CLOUD_COLOR: Record<string, string> = themed(() => ({
   provisioning: neon.cyan, running: neon.green, cycling: neon.yellow,
   error: neon.red, terminating: neon.orange, terminated: neon.muted,
-}
+}))
 
 /** Whether the instance is there to act on. A cycle or terminate
  *  against one already going away would only come back refused. */
@@ -633,8 +633,8 @@ const MODE_HELP: Record<string, string> = {
  *  a slot does not describe. The server accepts any task kind. */
 const LIMITABLE_KINDS = [
   'nuclei_dast', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'katana',
-  'screenshot', 'amass', 'httpx', 'semgrep', 'trufflehog', 'osv', 'nmap',
-  'masscan', 'gobuster',
+  'screenshot', 'browse', 'amass', 'httpx', 'semgrep', 'trufflehog', 'osv', 'nmap',
+  'masscan', 'gobuster', 'params', 'xss', 'graphql', 'smb_shares',
 ]
 
 export function Routing({ project, routing: served }:
@@ -1986,6 +1986,22 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           </Tooltip>
         );
       },
+    },
+    {
+      field: 'ipv6_ok', headerName: 'IPv6', width: 150,
+      valueGetter: (_v, row) => row.outbound_ipv6
+        ?? (row.ipv6_ok === true ? 'yes' : row.ipv6_ok === false ? 'no' : ''),
+      renderCell: (p) => (
+        <Tooltip title={p.row.ipv6_note ?? (p.row.ipv6_ok == null
+          ? 'This ghost has not said. It gets no work that needs IPv6.' : '')}>
+          <Box component="span" sx={{ fontSize: 12,
+            fontFamily: 'ui-monospace, monospace',
+            color: p.row.ipv6_ok ? neon.text : alpha(neon.muted, 0.6) }}>
+            {p.row.ipv6_ok ? (p.row.outbound_ipv6 ?? 'yes')
+              : p.row.ipv6_ok === false ? 'no' : '—'}
+          </Box>
+        </Tooltip>
+      ),
     },
     {
       // The agent's own answer, not the source address of its

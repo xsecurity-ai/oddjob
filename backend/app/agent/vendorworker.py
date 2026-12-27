@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select, update
 
-from .. import dossiercache
+from .. import dossiercache, jobs, llmroute
 from ..db import SessionLocal
 from ..events import broker
 from ..models import KnownSoftware, Project, utcnow
@@ -59,6 +59,7 @@ class _Job:
     token: str
     model: str
     base_url: str | None
+    source: str = ""
 
 
 async def _claim(asked: set[int], blocked: dict[int, float]) -> _Job | None:
@@ -83,10 +84,11 @@ async def _claim(asked: set[int], blocked: dict[int, float]) -> _Job | None:
                 # Each project's own provider and key, as every agent call uses.
                 if r.project_id not in ready:
                     project = await session.get(Project, r.project_id)
-                    provider, token, model, _src, base_url, cfg = await _resolve(session, project)
+                    provider, token, model, src, base_url, cfg = await _resolve(session, project)
                     ready[r.project_id] = (
                         (project.code, provider, token,
-                         modelroute.route(cfg, modelroute.REMEDIATION, model), base_url)
+                         modelroute.route(cfg, modelroute.REMEDIATION, model), base_url,
+                         src)
                         if (base_url if provider == "local" else token) else None)
                 if ready[r.project_id]:
                     pid = r.project_id
@@ -96,12 +98,13 @@ async def _claim(asked: set[int], blocked: dict[int, float]) -> _Job | None:
             names = {r.id: parsed[r.id].catalog["name"]
                      for r in [r for r in blank if r.project_id == pid][:BATCH]}
             asked.update(names)
-            code, provider, token, model, base_url = ready[pid]
-            return _Job(pid, code, names, provider, token, model, base_url)
+            code, provider, token, model, base_url, src = ready[pid]
+            return _Job(pid, code, names, provider, token, model, base_url, src)
     return None
 
 
 async def _ask(job: _Job):
+    from . import untrusted
     from .accounting import llm_call_from_reply
     from .providers import anthropic_chat, openai_chat
 
@@ -109,14 +112,20 @@ async def _ask(job: _Job):
         return "{}"
 
     args = (job.token, job.model, SYSTEM, [{
-        "role": "user", "content": json.dumps(sorted(job.names.values()))}], [], no_tools, 0)
-    started = datetime.now(UTC)
-    reply = (await anthropic_chat(*args) if job.provider == "anthropic"
-             else await openai_chat(*args, base_url=job.base_url))
+        "role": "user", "content": untrusted.frame(
+            json.dumps(sorted(job.names.values())))}], [], no_tools, 0)
+    async with jobs.slot(job.project_id, "triage",
+                         f"Vendors of {len(job.names)} product(s)",
+                         sessions=SessionLocal) as slot:
+        started = datetime.now(UTC)
+        reply = (await anthropic_chat(*args) if job.provider == "anthropic"
+                 else await openai_chat(*args, base_url=job.base_url))
     call = llm_call_from_reply(
         reply, provider=job.provider, model=job.model, project_id=job.project_id,
         kind="vendor", label=f"software:{len(job.names)}",
         started_at=started, finished_at=datetime.now(UTC))
+    call.job_id = slot and slot.id
+    call.connection = llmroute.name_of(job.source) or None
     return (reply.text or ""), call
 
 

@@ -29,12 +29,14 @@ from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from . import audit, redact, targetshare, tooldefs
+from . import audit, holding, redact, targetshare, tooldefs, trash
+from .hosts import normalise_host
 from .models import (
     ROLE_ORDER,
     Agent,
     ApiKey,
     Base,
+    Binary,
     BrowserSession,
     Category,
     CloudAccount,
@@ -66,6 +68,7 @@ from .models import (
     TargetWafObservation,
     TestAccount,
     ToolConfirmation,
+    TrashItem,
     User,
     Vuln,
     WebAddress,
@@ -192,10 +195,12 @@ ENTITIES: dict[str, Entity] = {
     "shell session": Entity(ShellSession, _own(ShellSession), lambda r: f"shell {r.id}"),
     "WAF observation": Entity(TargetWafObservation, _own(TargetWafObservation),
                               lambda o: _s(o.endpoint)),
+    "program": Entity(Binary, _own(Binary), lambda b: _s(b.name)),
     # A ghost's row changes with every heartbeat.
     "ghost": Entity(Agent, _own(Agent), lambda a: f"{a.name} ({a.status})",
                     stamp=("name", "platform", "created_at")),
     "skill": Entity(SkillEntry, None, lambda e: e.slug, key="slug"),
+    "trash item": Entity(TrashItem, _own(TrashItem), lambda i: f"{i.kind} {_s(i.name)}"),
     "project": Entity(Project, lambda pid: Project.id == pid,
                       lambda p: _s(p.name), stamp=("code", "created_at"), key="code"),
     "access grant": Entity(ProjectACL, _own(ProjectACL), lambda a: (
@@ -238,7 +243,7 @@ async def _rows(session: AsyncSession, op: Op, args: dict, caller: Caller) -> li
     named = named if isinstance(named, list) else [named]
     by_id = op.key == "target_id" or ent.key == "id"
     if op.entity == "target" and not by_id:
-        named = [str(h).strip().rstrip(".").lower() for h in named]
+        named = [normalise_host(str(h)) for h in named]
     elif op.entity == "user":
         named = [str(n).strip().lower() for n in named]
     col = getattr(ent.model, "id" if by_id else ent.key)
@@ -376,8 +381,13 @@ async def _preview(session: AsyncSession, op: Op, rows: list,
         if sent:
             notes.append(f"{len(sent)} were shared with somebody; the record "
                          "of that goes too")
+    if op.entity in ("target", "finding", "report") and doomed:
+        keep = await trash.retention(session, caller.project.id)
+        notes.append(f"each {keep.says}")
     counts: dict[str, int] = {}
     if op.entity == "project":
+        if n := await trash.held(session, rows[0].id):
+            notes.append(f"{n} items in its trash go too")
         held = (await session.execute(select(func.count()).select_from(Agent).where(
             Agent.project_id == rows[0].id, Agent.retired_at.is_(None)))).scalar_one()
         if held:
@@ -478,11 +488,16 @@ def _check(op: Op, raw: dict) -> dict:
         if p.enum and v not in p.enum:
             raise Refused(f"{name} is one of {', '.join(p.enum)}")
         out[name] = v
-    if op.two_step and isinstance(out.get(op.key), list):
+    if (op.two_step or op.bulk) and isinstance(out.get(op.key), list):
         if not out[op.key]:
             raise Refused(f"{op.key} is empty")
         if len(out[op.key]) > MAX_IDS:
             raise Refused(f"at most {MAX_IDS} at a time; {len(out[op.key])} given")
+    if op.bulk:
+        if not any(p.field.startswith("fields.") and p.name in out for p in op.params):
+            raise Refused(f"{op.name} needs something to change")
+        if op.key not in out and not any(n.startswith("where_") for n in out):
+            raise Refused(f"{op.name} needs ids, or a where_ condition")
     return out
 
 
@@ -565,8 +580,12 @@ async def prepare(op: Op, raw: dict, caller: Caller) -> Ready:
         try:
             args = ready.args = _check(op, raw)
             await _authorised(s, op, caller)
+            if caller.focus is not None and not op.in_focus:
+                raise Refused(f"this conversation is about {caller.focus.host} only")
             if op.entity == "held import":
                 view, stamp = await _held_preview(op, args, caller)
+            elif op.name == "get_records" or (op.bulk and op.key not in args):
+                _keep_to_focus(op, args, caller)
             elif op.key:
                 ready.rows = await _rows(s, op, args, caller)
                 ready.target_ids = tuple({
@@ -597,7 +616,71 @@ async def prepare(op: Op, raw: dict, caller: Caller) -> Ready:
                 ready.token_id, ready.preview = row.id, describe(view)
         except Refused as e:
             ready.reply = {"error": str(e)}
-        return ready
+    if op.bulk and ready.reply is None and not _dry(op, ready.args):
+        await _bulk_preview(ready, caller)
+    return ready
+
+
+def _dry(op: Op, args: dict) -> bool:
+    return op.bulk and args.get("dry_run") is True
+
+
+def _keep_to_focus(op: Op, args: dict, caller: Caller) -> None:
+    """A conversation about one host reads and changes rows of that host only,
+    when it names them by condition or by an id nothing has looked up yet."""
+    if caller.focus is None:
+        return
+    host = caller.focus.host
+    named = args.get("where_host") or args.get("where_host_contains")
+    if args.get("kind") in ("reports", "software", "scope") or not any(
+            p.name.startswith("where_host") for p in op.params):
+        raise Refused(f"this conversation is about {host}; name rows of that host")
+    if named and not caller.focus.allows(named):
+        raise Refused(f"this conversation is about {host}; that belongs to another host")
+    args.pop("where_host_contains", None)
+    if op.name == "update_targets":
+        raise Refused(f"this conversation is about {host}; name it in ids")
+    args["where_host"] = host
+
+
+async def _bulk_preview(ready: Ready, caller: Caller) -> None:
+    """What a bulk change would do, for the person who is asked to allow it. A
+    call that would be refused ends here, before anybody is asked."""
+    op, args = ready.op, ready.args
+    path, query = _path(op, caller, args, None)
+    # Without the count: the answer says it, and what it must be.
+    body = _body(op, {k: v for k, v in args.items() if k != "confirm_count"}, caller)
+    status, view = await request(caller, "POST", path, query, body | {"dry_run": True})
+    if status >= 400:
+        ready.reply = _error(status, view)
+        return
+    matched = view["matched"]
+    # Always, not only above ten: an approval is for these arguments, so the
+    # number has to be one of them.
+    if op.key not in args and args.get("confirm_count") != matched:
+        ready.reply = {"error": f"this matches {matched}; send confirm_count={matched} "
+                                "to change them. Nothing was changed",
+                       "matched": matched, "sample": view["sample"]}
+        return
+    lines = [f"Change {view['changed']} of {matched} {op.entity}(s):"]
+    lines += [f"  {s['id']}: {_s(s['label'], 120)}" for s in view["sample"]]
+    if view["changed"] > len(view["sample"]):
+        lines.append(f"  and {view['changed'] - len(view['sample'])} more")
+    ready.preview = "\n".join(lines)
+
+
+def _body(op: Op, args: dict, caller: Caller) -> dict:
+    """The JSON a route is sent. `fields.status` goes inside `fields`."""
+    body: dict = {}
+    for p in op.params:
+        if p.where == "body" and p.name in args:
+            group, _, name = (p.field or p.name).rpartition(".")
+            (body.setdefault(group, {}) if group else body)[name] = args[p.name]
+    if op.bulk:
+        body["project"] = caller.project.code
+    if op.name == "get_records":
+        body = {"limit": 100, "max_chars": 4000} | body
+    return body | {k: v for k, v in op.fixed.items() if not k.startswith("?")}
 
 
 def describe(view: dict) -> str:
@@ -641,6 +724,17 @@ async def _spend(ready: Ready) -> bool:
         return done.rowcount == 1
 
 
+def _channel(caller: Caller) -> tuple[str, str | None]:
+    """How a delete came in, for the trash to record."""
+    if caller.via == "mcp":
+        return "mcp", caller.key
+    from .agent import gate
+    ctx = gate.current()
+    sid = f"#{ctx.session_id}" if ctx is not None and ctx.session_id else None
+    # A run with nobody reading along is a session or a mission.
+    return ("session" if ctx is not None and ctx.sticky_denials else "chat"), sid
+
+
 async def request(caller: Caller, method: str, path: str,
                   query: dict | None = None, body: Any = None) -> tuple[int, Any]:
     """Call one of the app's own routes as this person. -> (status, answer)."""
@@ -650,6 +744,9 @@ async def request(caller: Caller, method: str, path: str,
 
     auth = caller.authorization or f"Bearer {create_access_token(caller.user)}"
     token = IN_TOOL.set(True)
+    # Whatever this writes, a model wrote: findings are held (app/holding.py).
+    wrote = holding.ORIGIN.set("agent")
+    came = trash.CHANNEL.set(_channel(caller))
     actor = audit.ACTOR_SOURCE.set("agent" if caller.via == "agent"
                                    else audit.ACTOR_SOURCE.get())
     try:
@@ -659,7 +756,9 @@ async def request(caller: Caller, method: str, path: str,
             r = await c.request(method, path, params=query or None, json=body,
                                 headers={"Authorization": auth})
     finally:
+        trash.CHANNEL.reset(came)
         audit.ACTOR_SOURCE.reset(actor)
+        holding.ORIGIN.reset(wrote)
         IN_TOOL.reset(token)
     try:
         return r.status_code, r.json() if r.content else None
@@ -749,15 +848,13 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
             out = await _delete_all(ready, caller)
         else:
             path, query = _path(op, caller, args, None)
-            body: dict = {}
+            body = _body(op, args, caller)
             for p in op.params:
-                if p.name in args and p.where != "path":
-                    (query if p.where == "query" else body)[p.field or p.name] = args[p.name]
+                if p.name in args and p.where == "query":
+                    query[p.field or p.name] = args[p.name]
             for k, v in op.fixed.items():
                 if k.startswith("?"):
                     query[k[1:]] = v
-                else:
-                    body[k] = v
             if op.merge:
                 status, now = await request(caller, "GET", path, query)
                 if status >= 400:
@@ -786,16 +883,19 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
             else:
                 out = _clean(redact.for_model(answer))
                 if paged:
+                    # A route that pages itself has more to say than its rows.
+                    about = out if isinstance(out, dict) else {}
+                    out = about.pop("items") if about else out
                     more, out = len(out) > size, out[:size]
                     end = query["offset"] + len(out)
                     out = {"items": out, "returned": len(out),
-                           "total": None if more else end, "has_more": more,
+                           "total": None if more else end, **about, "has_more": more,
                            "next_offset": end if more else None}
                 out = out if isinstance(out, dict) else {
                     "items": out, "total": len(out) if isinstance(out, list) else None}
     except Refused as e:
         return {"error": str(e)}
-    if op.writes:
+    if op.writes and not _dry(op, args):
         await _record(ready, caller, approval, out)
     return out
 
@@ -803,7 +903,7 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
 async def _delete_all(ready: Ready, caller: Caller) -> dict:
     op = ready.op
     rows = ready.rows or [ready.args[op.key]]
-    gone, failed = [], []
+    gone, failed, kept, trashed = [], [], [], []
     for row in rows:
         more = {}
         if op.entity == "report file":
@@ -811,13 +911,24 @@ async def _delete_all(ready: Ready, caller: Caller) -> dict:
         path, query = _path(op, caller, ready.args, row, **more)
         if more:
             query["expected_revision"] = revision
+        if ready.args.get("reason"):
+            query["reason"] = ready.args["reason"]
         name = row if isinstance(row, str) else ENTITIES[op.entity].label(row)
         status, answer = await request(caller, "DELETE", path, query)
         if status >= 400:
             failed.append({op.entity: name, **_error(status, answer)})
         else:
             gone.append(name)
+            if isinstance(answer, dict):
+                trashed += answer.get("trash_ids") or []
+                if answer.get("kept_elsewhere"):
+                    kept.append(name)
     out: dict = {"deleted": len(gone), op.entity: gone}
+    if trashed:
+        out["trash_ids"] = trashed
+        out["undo"] = "restore_from_trash with these trash_ids"
+    if kept:
+        out["only_taken_out_of_this_project"] = kept
     if failed:
         out["failed"] = failed
         if not gone:
@@ -850,7 +961,7 @@ async def call(op: Op, raw: dict, caller: Caller) -> dict:
     if ready.reply is not None:
         return ready.reply
     decision = (await gate.decide(op.name, ready.args, preview=ready.preview)
-                if op.writes else None)
+                if op.writes and not _dry(op, ready.args) else None)
     if decision is not None and not decision.allow:
         if decision.decided_by is None:
             await keep(ready)
@@ -865,11 +976,17 @@ async def call(op: Op, raw: dict, caller: Caller) -> dict:
 
 
 # ------------------------------------------------------------------ policy
-async def requires_approval(session: AsyncSession, name: str) -> bool:
-    """The Require Approval setting of a tool, by its catalog name."""
+async def approval_setting(session: AsyncSession, name: str) -> bool | None:
+    """What a site admin set for a tool, or None for the default."""
     from .models import ToolPolicy
     row = await session.get(ToolPolicy, name)
-    return row.require_approval if row else tooldefs.default_approval(name)
+    return row.require_approval if row else None
+
+
+async def requires_approval(session: AsyncSession, name: str) -> bool:
+    """The Require Approval setting of a tool, by its catalog name."""
+    said = await approval_setting(session, name)
+    return tooldefs.default_approval(name) if said is None else said
 
 
 async def policies(session: AsyncSession) -> dict[str, bool]:

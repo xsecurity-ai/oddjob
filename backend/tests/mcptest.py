@@ -1770,19 +1770,17 @@ NEVER_EXPOSED = {
                       "first slice ships the endpoint and UI only, with no "
                       "MCP tool (an agent-facing `identity_diff` is a "
                       "follow-up), so there is nothing to reach yet",
-    "/exploration": "the coverage ledger is a computed read model for the "
-                    "UI and the feat-06 planner, filled from the lineage "
-                    "write-back seams; the first slice ships no MCP tool for "
-                    "it (the agent's `add_exploration_step` write is a "
-                    "follow-up), so there is nothing to reach yet",
     "/planner": "the autonomous planner (feat-06) is an engine that drives "
                 "the agent -- an MCP client reaching it would be a model "
                 "steering a model, the same reason `/agent` is withheld -- "
                 "and `step` is an operator's decision to let the engine act. "
                 "The first slice ships the endpoints and no MCP tool, so "
                 "there is nothing to reach yet",
-    **dict.fromkeys(("/categories", "/templates", "/browser-sessions",
-                     "/settings", "/users", "/groups", "/site"),
+    "/llm-connections": "which model sees an engagement, and its key: a site "
+                        "admin signed in to the UI decides, never a model",
+    "/ghidra": "the Ghidra worker's three calls, with a secret of its own",
+    **dict.fromkeys(("/binaries", "/categories", "/templates", "/browser-sessions",
+                     "/settings", "/users", "/groups", "/site", "/jobs", "/mcp-servers"),
                     "reached through POST /api/tools/run, which holds the list "
                     "in app/tooldefs.py; tests/toolcoverage.py accounts for "
                     "every one of its routes"),
@@ -1830,7 +1828,8 @@ check("every API surface is either reachable from MCP or deliberately not",
 _EXPOSED_UNDER_WITHHELD = {"/api/tools/run", "/api/tools/gate",
                            "/api/tools/approvals/{int", "/api/secrets/finding", "/api/agent/missions",
                            "/api/agent/missions/warnings",
-                           "/api/agent/missions/{int"}
+                           "/api/agent/missions/{int",
+                           "/api/agent/missions/{int(mission_id)}/agents"}
 _called_paths = set(re.findall(r'/api/[a-z0-9\-_{}/]+', _src))
 _leaked = sorted(p for p in _called_paths
                  if "/" + p.split("/")[2] in NEVER_EXPOSED
@@ -2051,6 +2050,26 @@ check("raw_b64 that is not base64 is refused",
       "error" in run(M.replay_request("MCPR", url="https://app.acme.example/",
                                       raw_b64="***")))
 
+# A browser script, by the same Ghost once its build can run one.
+_look = {"url": "https://app.acme.example/", "steps": [{"action": "read"}]}
+check("a browser script needs a ghost that can run one",
+      run(M.browse_page("MCPR", **_look)).get("error") == "HTTP 409")
+_gcall("/api/ghosts/register",
+       {"platform": "linux", "arch": "amd64", "version": "test", "hostname": "rp",
+        "privileged": False, "tools": {}, "runner_kinds": ["replay", "browse", "poc"]})
+b1 = run(M.browse_page("MCPR", ghost=_GNAME, **_look))
+check("browse_page queues", b1.get("task_id") and b1.get("agent_id") == _GID, b1)
+check("browse_result refuses a task from another engagement",
+      "error" in run(M.browse_result("MCPT", b1["task_id"])))
+_take(b1["task_id"])
+_report(b1["task_id"], {"url": _look["url"], "final_url": _look["url"], "title": "Home",
+                        "status": 200, "steps": [{"action": "goto", "ok": True}]})
+b2 = run(M.browse_result("MCPR", b1["task_id"]))
+check("browse_result reads the answer", b2.get("state") == "done"
+      and b2["result"]["title"] == "Home", b2)
+check("a browser script off its origin is refused", "error" in run(M.browse_page(
+    "MCPR", _look["url"], [{"action": "goto", "url": "https://old.acme.example/"}])))
+
 # The gates. A URL on a host the engagement does not have is refused
 # rather than resolved by creating one; a Host header naming one is
 # refused even when the URL is fine; and a target the scope list has
@@ -2074,62 +2093,50 @@ check("a target the scope list excludes is refused",
       str(oos3.get("error", "")).startswith("HTTP 4")
       and "refused" in str(oos3.get("detail")), oos3)
 
-# A nuclei template, created and run in one call, and its verdict read.
-_TPL = ("id: mcp-banner\ninfo:\n  name: banner\n  severity: info\n"
-        "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n"
-        "    matchers:\n      - type: status\n        status:\n          - 200\n")
-pr_ = run(M.run_poc_template("MCPR", "app.acme.example",
-                             "https://app.acme.example/", _TPL, "Banner"))
-check("run_poc_template records and queues a proof",
-      pr_.get("poc_id") and pr_.get("task_id"), pr_)
-ps0 = run(M.poc_status("MCPR", pr_.get("poc_id")))
+# A script proof: recorded over MCP, approved by a person, run over MCP.
+_SCRIPT = "#!/usr/bin/env bash\necho mcp-banner\nexit 0\n"
+_made = run(M.create_poc("MCPR", "app.acme.example", "Banner", template=_SCRIPT))
+_pid = (_made or {}).get("id")
+check("create_poc records a script proof", _pid, _made)
+check("running it before a person approved it is refused",
+      "approved" in str(run(M.run_poc("MCPR", _pid))))
+_sha = call(f"/api/pocs/{_pid}?project=MCPR", token=admin)[1]["script_sha256"]
+call(f"/api/pocs/{_pid}/approve?project=MCPR", "POST", {"sha256": _sha},
+     token=admin)
+pr_ = run(M.run_poc("MCPR", _pid, "https://app.acme.example/"))
+check("run_poc queues it", pr_.get("task_id"), pr_)
+ps0 = run(M.poc_status("MCPR", _pid))
 check("poc_status before the run: never validated, run queued",
       ps0.get("exit_code") is None
       and (ps0.get("last_run") or {}).get("state") == "queued", ps0)
 _tp = _take(pr_.get("task_id"))
-check("the ghost is handed the template",
+check("the ghost is handed the script",
       _tp is not None and "mcp-banner" in _tp.get("args", {}).get("template", ""))
 _report(pr_["task_id"], {"poc": {
     "target": "https://app.acme.example/", "exit_code": 0,
-    "verdict": "reproduced", "why": "",
-    "hits": [{"template-id": "mcp-banner",
-              "matched-at": "https://app.acme.example/",
-              "matcher-name": "status"}]}})
-ps1 = run(M.poc_status("MCPR", pr_["poc_id"]))
+    "verdict": "reproduced", "why": "", "output": "mcp-banner"}})
+ps1 = run(M.poc_status("MCPR", _pid))
 check("poc_status reports the verdict",
       ps1.get("exit_code") == 0 and "Confirmed" in (ps1.get("state") or ""), ps1)
-_lr = ps1.get("last_run") or {}
-check("...without the run's matches",
-      _lr.get("state") == "done" and not _lr.get("hits")
-      and "https://app.acme.example" not in json.dumps(ps1), ps1)
-_full = call(f"/api/pocs/{pr_['poc_id']}?project=MCPR", token=admin)[1]
-check("...which an operator still reads",
-      (_full.get("last_run") or {}).get("hits", [{}])[0].get("matched-at")
-      == "https://app.acme.example/", _full)
-check("...without the template body in the answer", "template" not in ps1)
-# A proof run from run_poc_template reports back through the same
-# pocwork.apply_result as any other, so the log book gets its entry
-# from there -- one per run, keyed on the task, written by the ghost.
+check("...without the script body in the answer", "template" not in ps1)
 _lb = run(M.list_logbook("MCPR", host="app.acme.example", technique="poc"))
 _lbr = [i for i in (_lb.get("items") or []) if i.get("task_id") == pr_["task_id"]]
-check("run_poc_template's run writes a log book entry when it reports back",
+check("the run writes a log book entry when it reports back",
       len(_lbr) == 1 and _lbr[0].get("outcome") == "success"
       and _lbr[0].get("source") == "ghost"
-      and _lbr[0].get("poc_id") == pr_["poc_id"], _lb)
-_d = " ".join(M.MANIFEST["run_poc_template"].description.split())
-check("run_poc_template tells the model to check and record the log book",
+      and _lbr[0].get("poc_id") == _pid, _lb)
+_d = " ".join(M.MANIFEST["run_poc"].description.split())
+check("run_poc tells the model to check and record the log book",
       "logbook_check" in _d and "add_logbook_entry" in _d, _d[-240:])
-bad_ = run(M.run_poc_template("MCPR", "app.acme.example",
-                              "https://app.acme.example/", "id: x\n", "Bad"))
-check("a template that cannot run is refused at create, nothing recorded",
-      bad_.get("stage") == "create" and bad_.get("error") == "HTTP 422", bad_)
-oos_ = run(M.run_poc_template("MCPR", "app.acme.example",
-                              "https://evil.example.net/", _TPL, "Off scope"))
+bad_ = run(M.create_poc("MCPR", "app.acme.example", "Bad",
+                        template="id: x\ninfo:\n  name: x\nhttp: []\n"))
+check("a nuclei template is refused at create",
+      bad_.get("error") == "HTTP 422", bad_)
+oos_ = run(M.run_poc("MCPR", _pid, "https://evil.example.net/"))
 check("a run against an out-of-scope URL is refused before it queues",
-      oos_.get("stage") == "run" and oos_.get("poc_id")
-      and str(oos_.get("error", "")).startswith("HTTP 4"), oos_)
+      str(oos_.get("error", "")).startswith("HTTP 4"), oos_)
 check("poc_status on a proof from another engagement is not found",
-      "error" in run(M.poc_status("MCPT", pr_["poc_id"])))
+      "error" in run(M.poc_status("MCPT", _pid)))
 
 # ------------------------------------------- linking a proof to its finding
 # Issue #493: the REST API could link a proof to the finding it proves
@@ -2162,9 +2169,9 @@ check("create_poc without vuln_id still records an unlinked proof",
       (_cu or {}).get("id") and (_cu or {}).get("vuln_id") is None, _cu)
 _UID = (_cu or {}).get("id")
 
-# The confirmed proof from run_poc_template above: linking it must not
+# The confirmed proof from run_poc above: linking it must not
 # cost it its verdict, which is the whole reason template is optional.
-_e1 = run(M.edit_poc("MCPR", pr_["poc_id"], vuln_id=_FV))
+_e1 = run(M.edit_poc("MCPR", _pid, vuln_id=_FV))
 check("edit_poc links an existing confirmed proof",
       _e1.get("vuln_id") == _FV, _e1)
 check("...and keeps its confirmation",
@@ -2172,9 +2179,9 @@ check("...and keeps its confirmation",
       _e1)
 _lv = call(f"/api/vulns/{_FV}?project=MCPR", token=admin)[1] or {}
 check("...and the finding now has a proof against it",
-      _lv.get("poc_id") in (pr_["poc_id"], (_cp or {}).get("id")),
+      _lv.get("poc_id") in (_pid, (_cp or {}).get("id")),
       _lv.get("poc_id"))
-_e2 = run(M.edit_poc("MCPR", pr_["poc_id"], vuln_id=_FO))
+_e2 = run(M.edit_poc("MCPR", _pid, vuln_id=_FO))
 check("edit_poc refuses a finding on another target",
       _e2.get("error") == "HTTP 422", _e2)
 

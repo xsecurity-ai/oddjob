@@ -40,7 +40,8 @@ export const PROVIDER_FORMS: Record<CloudProvider, ProviderForm> = {
   reserved_ip:create, reserved_ip:read, reserved_ip:update, reserved_ip:delete
   firewall:create, firewall:read, firewall:update
   project:create, project:read, tag:create, tag:read
-  image:read, vpc:read, ssh_key:read`,
+  image:read, vpc:read, ssh_key:read
+For IPv6: nothing more`,
   },
   gcp: {
     name: 'Google Cloud', region: 'us-central1', instanceType: 'e2-medium',
@@ -56,7 +57,9 @@ export const PROVIDER_FORMS: Record<CloudProvider, ProviderForm> = {
   compute.subnetworks.get/use/useExternalIp
   compute.firewalls.create/get/update
   compute.projects.get, compute.regions.get/list, compute.machineTypes.list
-  compute.zoneOperations.get, compute.globalOperations.get`,
+  compute.zoneOperations.get, compute.globalOperations.get
+For IPv6, also:
+  compute.subnetworks.create, compute.regionOperations.get`,
   },
   azure: {
     name: 'Azure', region: 'eastus', instanceType: 'Standard_B2s',
@@ -74,7 +77,9 @@ export const PROVIDER_FORMS: Record<CloudProvider, ProviderForm> = {
   Microsoft.Network/networkSecurityGroups/read, write, join/action
   Microsoft.Network/networkInterfaces/read, write, delete, join/action
   Microsoft.Network/publicIPAddresses/read, write, delete, join/action
-  Microsoft.Network/locations/usages/read, operations/read`,
+  Microsoft.Network/locations/usages/read, operations/read
+For IPv6 on a subnet of your own, also:
+  Microsoft.Network/virtualNetworks/subnets/read`,
   },
 }
 

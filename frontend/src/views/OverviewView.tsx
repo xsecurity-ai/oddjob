@@ -7,7 +7,7 @@ import {
 import CloseIcon from '@mui/icons-material/Close'
 import { useQuery } from '@tanstack/react-query'
 import { req } from '../lib/api'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 import { FindingCharts, TokenSeries, type Host } from '../components/OverviewCharts'
 import { WorldMap, type Arc, type Base, type Point } from '../components/WorldMap'
 
@@ -34,9 +34,9 @@ interface Overview {
 }
 
 const when = (s: string | null) => (s ? new Date(s).toLocaleString() : '—')
-const SEVERITY: Record<string, string> = {
+const SEVERITY: Record<string, string> = themed(() => ({
   critical: neon.pink, high: neon.orange, medium: neon.yellow, low: neon.cyan,
-}
+}))
 
 function Panel({ title, onOpen, children }: {
   title: string; onOpen: () => void; children: ReactNode }) {
@@ -88,7 +88,8 @@ export function OverviewView({ project }: { project: string | null }) {
 
   const cards: { key: string; title: string; value: ReactNode; sub: string; body: ReactNode }[] = [
     { key: 'tasks', title: 'Active tasks', value: active,
-      sub: `${d.tasks.queued ?? 0} queued · ${d.tasks.done ?? 0} done · ${d.tasks.failed ?? 0} failed`,
+      sub: `${d.tasks.queued ?? 0} queued · ${d.tasks.done ?? 0} done · ${d.tasks.failed ?? 0} failed`
+        + (d.tasks.not_tested ? ` · ${d.tasks.not_tested} not tested` : ''),
       body: <Grid empty="Nothing is running."
         head={['Task', 'Kind', 'Subject', 'Ghost', 'Started']}
         rows={d.running.map((r) => [r.id, r.kind, r.subject, r.ghost ?? '—', when(r.started_at)])} /> },

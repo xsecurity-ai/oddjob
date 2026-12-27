@@ -84,6 +84,11 @@ PUBLIC_EXACT = {
     # The one-time token is the credential here; there is no identity yet.
     "/api/ghosts/enroll",
     "/api/ghosts/enrol",      # the old spelling, still answered
+    # The Ghidra worker, which holds a secret of its own and no session. All
+    # three check it (`routers/binaries.py`), and it opens nothing else.
+    "/api/ghidra/next",
+    "/api/ghidra/file",
+    "/api/ghidra/result",
 }
 
 PUBLIC_PREFIX = (
@@ -112,7 +117,8 @@ PUBLIC_PREFIX = (
 # it was assigned (`routers/accounts.py`), and both seal their reply. Named
 # here rather than opened as a prefix, for the reason above.
 PUBLIC_AGENT_ROUTE = re.compile(
-    r"^/api/ghosts/tasks/\d+/(start|result|secret|plan|browser-session)$"
+    r"^/api/ghosts/tasks/\d+/(start|result|secret|plan|browser-session"
+    r"|repository|repository/part)$"
     r"|^/api/ghosts/tasks/\d+/session/\d+$")
 
 

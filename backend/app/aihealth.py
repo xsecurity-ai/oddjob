@@ -31,8 +31,8 @@ from urllib.parse import urlsplit
 import httpx
 from sqlalchemy import case, func, or_, select
 
-from . import servicehealth, workers
-from .models import HealthSample, LlmCall, LlmProfile, Project, ServiceHealth
+from . import llmroute, servicehealth, workers
+from .models import HealthSample, LlmCall, LlmConnection, LlmProfile, Project, ServiceHealth
 
 log = logging.getLogger("oddjob.aihealth")
 
@@ -161,6 +161,9 @@ async def connections(session) -> list[Connection]:
     for pr in own:
         for entry in await _resolve_with_failover(session, pr):
             add(entry, pr.code)
+    for row in (await session.execute(select(LlmConnection).where(
+            LlmConnection.enabled.is_(True)))).scalars():
+        add(llmroute.entry(row, site[5]), row.name)
     return sorted(found.values(), key=lambda c: ("site" not in c.used_by, c.provider, c.id))
 
 

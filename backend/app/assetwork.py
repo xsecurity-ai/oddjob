@@ -42,13 +42,23 @@ import logging
 import os
 import re
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Protocol
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import Select, exists, func, literal, literal_column, or_, select, text
+from sqlalchemy import (
+    Select,
+    exists,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import (
@@ -56,9 +66,12 @@ from . import (
     assetlinks,
     assetorigin,
     assetscan,
+    assetversions,
     collateral,
     dsworker,
+    fileidentity,
     heap,
+    holding,
     lifecycle,
     lockfiles,
     manifest,
@@ -299,6 +312,7 @@ async def fetch_project(session: AsyncSession, project_id: int, *,
     before the governor -- one request at a time per host, several hosts
     at once -- so an unset profile changes nothing. See app/noise.py."""
     out = Swept()
+    replaced: dict[str, str] = {}
     # Spread across hosts, not `ORDER BY id`.
     #
     # Insertion order groups a host's assets together, so a batch
@@ -407,10 +421,18 @@ async def fetch_project(session: AsyncSession, project_id: int, *,
                         out.blocked_by.get(got.blocked_by, 0) + 1)
                 continue
             a.fetch_error = None
+            # NULL is a row from before this was kept, whose findings may name
+            # another address than the one that served them (#58).
+            reread = a.final_url is None or got.final_url != a.final_url
+            if reread:
+                a.final_url = got.final_url
+                await _rename_served(session, a, got)
             for origin, path, body in got.files:
                 sha, n = assetfetch.digest(body)
                 if origin == "raw":
                     a.sha256, a.bytes, a.body = sha, n, body
+                    if was := assetversions.read_banner(a, body):
+                        replaced[a.url] = was
                 existing = (await session.execute(
                     select(WebAssetFile).where(
                         WebAssetFile.asset_id == a.id,
@@ -427,9 +449,57 @@ async def fetch_project(session: AsyncSession, project_id: int, *,
                     existing.body, existing.sha256 = body, sha
                     existing.bytes, existing.scanned_at = n, None
                     out.files += 1
+            if reread:
+                # Read again, so that each finding is filed again and its
+                # title, URL and file follow the address that served it.
+                await session.execute(update(WebAssetFile).where(
+                    WebAssetFile.asset_id == a.id).values(scanned_at=None))
             out.fetched += 1
+    if replaced:
+        from .software import retract_versions
+        await retract_versions(session, project_id, replaced)
     await session.commit()
     return out
+
+
+async def _rename_served(session: AsyncSession, a: WebAsset,
+                         got: assetfetch.Recovered) -> None:
+    """The served file, and our rendering of it, are named after the address.
+    When that turns out to be another one, the stored rows are the same files
+    under a new name, not old files beside new ones."""
+    for origin, path, _body in got.files:
+        if origin == "source":
+            continue
+        rows = (await session.execute(select(WebAssetFile).where(
+            WebAssetFile.asset_id == a.id, WebAssetFile.origin == origin)
+            .order_by(WebAssetFile.id))).scalars().all()
+        if len(rows) == 1:
+            rows[0].path = path
+    await session.flush()
+
+
+async def recheck_locations(session: AsyncSession, project_id: int,
+                            limit: int) -> dict[str, int]:
+    """Queue again the files whose findings may name the wrong address (#58).
+
+    What a redirect led to was not kept before `final_url` was, and nothing
+    stored says it, so the only way to know is to ask once more. Fetching is
+    the worker's, under the scope check and pace of any other fetch.
+    -> {"queued", "left"}
+    """
+    todo = (WebAsset.project_id == project_id, WebAsset.fetched_at.is_not(None),
+            WebAsset.fetch_error.is_(None), WebAsset.final_url.is_(None),
+            WebAsset.kind.in_(tuple(assetfetch.FETCHABLE_KINDS)),
+            exists().where(Vuln.asset_id == WebAsset.id))
+    ids = (await session.execute(select(WebAsset.id).where(*todo)
+                                 .order_by(WebAsset.id).limit(limit))).scalars().all()
+    if ids:
+        await session.execute(update(WebAsset).where(WebAsset.id.in_(ids))
+                              .values(fetched_at=None, updated_at=WebAsset.updated_at))
+    left = (await session.execute(select(func.count()).select_from(WebAsset)
+                                  .where(*todo))).scalar_one()
+    await session.commit()
+    return {"queued": len(ids), "left": left}
 
 
 def _severity_floor(sev: str) -> str:
@@ -734,14 +804,16 @@ async def scan_project(session: AsyncSession, project_id: int, *,
         tid = place.target_id
         if ok:
             swept.add(tid)
-        for fi in findings:
+        for fi in fileidentity.per_file(findings):
             # A library's own code, wherever it is served from. Its
             # sinks and test fixtures are the library's; whether the
             # VERSION is vulnerable is the CVE matcher's question.
-            if assetorigin.vendored_path(fi.path, asset.url):
+            if assetorigin.vendored_path(fi.path, asset.url, asset.final_url):
                 out.vendored_skipped += 1
                 continue
-            if await _file_vuln(session, tid, fi, asset.url, asset.id):
+            if await _file_vuln(session, tid, fi, served_from(asset), asset.id,
+                                key=fileidentity.file_key(asset.url, f.origin, f.path),
+                                sha256=f.sha256):
                 out.findings += 1
 
     # Only the scanners that were actually PRESENT, and only when the
@@ -778,7 +850,11 @@ async def scan_project(session: AsyncSession, project_id: int, *,
     return out
 
 
-async def scan_batch(items: list[tuple[int, str, str]]
+ALL_TOOLS = frozenset({"opengrep", "trufflehog", "detect-secrets"})
+
+
+async def scan_batch(items: list[tuple[int, str, str]],
+                     tools: frozenset[str] = ALL_TOOLS,
                      ) -> tuple[dict[int, list[assetscan.Finding]], bool]:
     """Scan many files in ONE invocation of each scanner.
 
@@ -842,7 +918,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
                 if r not in rules:
                     rules.append(r)
 
-        if have.get("opengrep") and rules:
+        if "opengrep" in tools and have.get("opengrep") and rules:
             argv = [assetscan.OPENGREP, "scan", "--json",
                     f"--max-memory={assetscan.MAX_MEMORY_MB}",
                     f"--jobs={assetscan.JOBS}"]
@@ -855,11 +931,15 @@ async def scan_batch(items: list[tuple[int, str, str]]
                 log.warning("assetwork: opengrep rc=%s (%s): %s",
                             rc, "TIMED OUT" if rc == -1 else "failed",
                             se[-200:])
+            raw: dict[int, bytes] = {}
             for f in assetscan.parse_opengrep(so, ""):
                 fid = owner(f.path)
                 if fid is not None and not assetscan.public_token_match(
                         f, bodies[fid]):
-                    out[fid].append(_reseat(f, real[fid]))
+                    if fid not in raw:
+                        raw[fid] = bodies[fid].encode("utf-8", "replace")
+                    out[fid].append(replace(_reseat(f, real[fid]),
+                                            matched=fileidentity.matched(raw[fid], f.span)))
 
         # trufflehog over the whole directory, one invocation like
         # opengrep. `filesystem` walks it; `--no-update` keeps a
@@ -872,7 +952,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
         # and can confirm a live one with the provider. Running both
         # and deduplicating on fingerprint costs one subprocess and
         # catches what either alone would miss.
-        if have.get("trufflehog"):
+        if "trufflehog" in tools and have.get("trufflehog"):
             rc, so, se = await assetscan._run(
                 [assetscan.TRUFFLEHOG, "filesystem", d,
                  "--json", "--no-update"], b"",
@@ -923,7 +1003,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
         # A file the worker could not scan (timeout, crash, a raise)
         # comes back None and fails the batch's `ok`: the batch stays
         # queued, exactly as for an opengrep timeout. Never clean.
-        if have.get("detect-secrets"):
+        if "detect-secrets" in tools and have.get("detect-secrets"):
             on_disk = {fid: name for name, fid in by_name.items()}
             for fid, fpath, _ in items:
                 got = await dsworker.worker.scan(
@@ -1050,7 +1130,8 @@ async def prune_shared_secrets(session: AsyncSession,
                # Same restriction as the test that produced `shared`: only
                # the plaintext rows it could actually have matched.
                FindingSecret.secret_enc.is_(None),
-               FindingSecret.secret.in_(shared)))).all()
+               FindingSecret.secret.in_(shared))
+        .execution_options(**holding.SEE))).all()
     for v, _fs in rows:
         if v.triage != "needs_investigating":
             out["kept_triaged"] += 1
@@ -1073,10 +1154,25 @@ def origin_block(asset_url: str, path: str, line: int | None) -> str:
     return (out + f":{line}") if line else out
 
 
+def served_from(asset: WebAsset) -> str:
+    """Where this file's bytes came from: after redirects, when there were any."""
+    return asset.final_url or asset.url
+
+
 async def _file_vuln(session: AsyncSession, target_id: int,
                      f: assetscan.Finding, asset_url: str,
-                     asset_id: int | None = None) -> bool:
-    """Record one finding. -> True if it is new.
+                     asset_id: int | None = None, *, key: str | None = None,
+                     sha256: str | None = None) -> bool:
+    """`file_finding`, for a caller that only counts. -> True if new."""
+    return (await file_finding(session, target_id, f, asset_url, asset_id,
+                               key=key, sha256=sha256))[1]
+
+
+async def file_finding(session: AsyncSession, target_id: int,
+                       f: assetscan.Finding, asset_url: str,
+                       asset_id: int | None = None, *, key: str | None = None,
+                       sha256: str | None = None) -> tuple[Vuln, bool]:
+    """Record one finding. -> (the row, whether it is new).
 
     Keyed on the scanner fingerprint via `external_id`, which is the
     project's existing upsert key for vulns. Re-running a sweep over
@@ -1084,6 +1180,13 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     copy of every finding.
     """
     eid = f"{f.scanner}:{f.fingerprint}"[:128]
+    # A rule on a line is one finding or several, by the code it matched. A
+    # credential is the same one wherever it is, and a repository's findings
+    # have ids of their own: no `key` (app/fileidentity.py).
+    spot = None
+    if key and (f.scanner == "opengrep" or (f.scanner == "trufflehog" and not f.secret)):
+        spot = await fileidentity.settle(session, target_id, eid, key, f, sha256)
+        eid = spot.external_id
 
     async def _keep_secret(vuln_id: int) -> None:
         """Store the credential beside the finding, never inside it.
@@ -1125,7 +1228,8 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     prefix = f"{f.rule} in "
     repair: str | None = None
     had = (await session.execute(select(Vuln.title, Vuln.file_path).where(
-        Vuln.target_id == target_id, Vuln.external_id == eid))).first()
+        Vuln.target_id == target_id, Vuln.external_id == eid)
+        .execution_options(**holding.SEE))).first()
     if had and had.file_path is None and had.title.startswith(prefix):
         held = await session.scalar(select(WebAssetFile.id).where(
             WebAssetFile.project_id == select(Target.project_id).where(
@@ -1133,9 +1237,17 @@ async def _file_vuln(session: AsyncSession, target_id: int,
             # cut as the title was: a long path is only partly in it
             func.substr(literal(prefix) + WebAssetFile.path, 1, 1000)
             == had.title).limit(1))
+        if held is None and (base := had.title[len(prefix):]):
+            # Or a file we held under that name until a redirect gave it
+            # another (`_rename_served`).
+            held = await session.scalar(select(WebAsset.id).where(
+                WebAsset.project_id == select(Target.project_id).where(
+                    Target.id == target_id).scalar_subquery(),
+                WebAsset.final_url != WebAsset.url,
+                WebAsset.url.contains(f"/{base}", autoescape=True)).limit(1))
         repair = had.title if held is not None else None
 
-    def _amend(v: Vuln) -> None:
+    def _move(v: Vuln) -> None:
         # One finding can be seen in many files (a secret is keyed on its
         # value), so the title, URL, file and line all move together to the
         # latest sighting. Only the exact title generated for the previous
@@ -1150,7 +1262,13 @@ async def _file_vuln(session: AsyncSession, target_id: int,
                 or (previous and v.title == f"{prefix}{previous}"[:1000])):
             v.title = f.title
         v.description = body[:8000]
+        v.asset_id = asset_id
         v.file_path, v.line_number = where["file_path"], where["line_number"]
+
+    def _amend(v: Vuln) -> None:
+        # Another file of a finding that lists its files leaves it where it is.
+        if spot is None or spot.main:
+            _move(v)
         # An operator's severity stands (#526).
         scanner_says(v, _severity_floor(f.severity))
         v.last_seen_at = now
@@ -1159,7 +1277,6 @@ async def _file_vuln(session: AsyncSession, target_id: int,
         if not v.scanner:
             v.scanner = f.scanner[:64]
         v.found_by_manifest = manifest.build(f.scanner)[0]
-        v.asset_id = asset_id
 
     def _build() -> Vuln:
         return Vuln(
@@ -1178,10 +1295,12 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     # existing row instead of racing past the check and duplicating it;
     # the returned vuln is flushed, so its id is ready for the secret.
     v, created = await upsert_vuln(session, target_id, eid, _build, _amend)
+    if spot:
+        await fileidentity.note(session, v, spot, asset_url, f, asset_id)
     await _keep_secret(v.id)
     if f.secret and f.verified:
         await _record_tool_verified(session, v, f)
-    return created
+    return v, created
 
 
 async def _record_tool_verified(session: AsyncSession, v: Vuln,
@@ -1535,7 +1654,7 @@ async def scan_pages(session: AsyncSession, project_id: int, *,
         out.scanned += 1
         if ok:
             w.scanned_at = assetfetch.now()
-        for fi in (found.get(w.id) or []):
+        for fi in fileidentity.per_file(found.get(w.id) or []):
             # Entropy is not a finding on a page.
             #
             # `assetscan` already says why for a bundle -- "a
@@ -1564,7 +1683,8 @@ async def scan_pages(session: AsyncSession, project_id: int, *,
             # `WebAddress.target_id` is NOT NULL, which is why there
             # is no `unattributable` count here as there is for
             # assets.
-            if await _file_vuln(session, w.target_id, fi, w.url or ""):
+            if await _file_vuln(session, w.target_id, fi, w.url or "",
+                                key=fileidentity.page_key(w.url or "")):
                 out.findings += 1
     await session.commit()
     return out
@@ -1976,6 +2096,9 @@ async def library_leads(session: AsyncSession, project_id: int,
     """Raise a finding per (library version, CVE). -> counts."""
     from .vulnfeed import reset_lead_cache
 
+    # A version that is only the site's cache-buster is matched to nothing.
+    await assetversions.settle(session, project_id)
+
     # One sweep, one set of answers. Without this the same library at
     # the same version is asked about once per asset that ships it.
     reset_lead_cache()
@@ -2015,6 +2138,15 @@ async def library_leads(session: AsyncSession, project_id: int,
                                     members, out)
     await session.commit()
     return out
+
+
+async def library_leads_for(session: AsyncSession, project_id: int,
+                            asset: WebAsset) -> int:
+    """The same for one file, whose version was just recorded. -> new findings."""
+    out = {"with_cves": 0, "findings": 0, "unattributable": 0}
+    await _library_findings(session, project_id, asset.name, asset.version, [asset], out)
+    await session.commit()
+    return out["findings"]
 
 
 async def _library_assets(session: AsyncSession, project_id: int,

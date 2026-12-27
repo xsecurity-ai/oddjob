@@ -6,9 +6,9 @@
 |---|---|
 | **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
-| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **AI** | [Agentic usage](agentic.md) · [AI work queue](ai-queue.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · **Importing** · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · **Importing** · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Binaries](binaries.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -33,6 +33,7 @@ POST /api/scans/import/upload?project=CODE    multipart file
 | `metasploit` | `db_export -f xml` |
 | `burp` | Scanner → Report issues → XML |
 | `burphistory` | Proxy → HTTP history → select all → Save items |
+| `bbot` | BBOT `-om json`. Only events in its scope (`scope_distance` 0) are read. |
 | `nuclei` | `-jsonl` |
 | `httpx` | `-json`. Also reads naabu JSONL. |
 | `sarif` | SARIF 2.1, from semgrep, CodeQL, grype or osv |
@@ -124,6 +125,13 @@ curl -X POST localhost:8000/api/bulk -H "Authorization: Bearer msk_…" \
 
 Rows with an unusable host are skipped and listed in `errors`, and the rest are
 saved. `created`, `updated` and `skipped` add up to what you sent.
+
+`notes` says what the counts cannot. An address that is also in the
+`ip_addresses` of a named target is still created as a target of its own, and the
+note names the other one. A reverse lookup may later fold it into that target. Its
+address keeps working in every path: it opens the one target that has it, or, when
+several do, answers `404` with their names. Editing or deleting needs the target's
+own name.
 
 ## Importing from Faraday
 

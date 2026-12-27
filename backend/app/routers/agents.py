@@ -61,6 +61,7 @@ from .. import (
     amassargs,
     audit,
     browserkinds,
+    bulkops,
     cloudaws,
     cloudblock,
     clouds,
@@ -69,12 +70,17 @@ from .. import (
     geoip,
     ghostip,
     heap,
+    holding,
+    httpxargs,
+    ipv6,
     katanaargs,
     listeners,
     livebrowser,
+    loginguess,
     lookuphistory,
     nmapscripts,
     nmaptimeout,
+    pocapproval,
     pocscript,
     portargs,
     proxyauth,
@@ -93,6 +99,7 @@ from .. import (
     slack,
     taskqueue,
     useragents,
+    webscans,
 )
 from ..agent import missionctx, writeback
 from ..automation import CRED_TASK_KINDS
@@ -116,6 +123,8 @@ from ..models import (
     Project,
     ProxyConnection,
     ProxyGrant,
+    Repository,
+    RepositoryPull,
     Setting,
     ShellSession,
     Target,
@@ -125,6 +134,11 @@ from ..models import (
     WebAsset,
 )
 from ..query import parse_when
+from ..repos import creds as repo_creds
+from ..repos import paths as repo_paths
+from ..repos import service as repo_service
+from ..repos import urls as repo_urls
+from ..repos.work import worker as repo_worker
 from ..scopegate import as_host, check_task_targets, index_for, refuse, task_hosts
 from ..security import (
     effective_role,
@@ -135,7 +149,13 @@ from ..security import (
     verify_key,
 )
 from ..targetshare import in_project
-from ..tasking import outstanding_subjects, tasked_subjects
+from ..tasking import (
+    NOT_TESTED,
+    finished_as,
+    has_findings,
+    outstanding_subjects,
+    tasked_subjects,
+)
 from ..taskqueue import (
     PRIORITY_HIGH,
     PRIORITY_LAUNCH,
@@ -596,6 +616,16 @@ TASK_KINDS: dict[str, str | None] = {
     #: becomes a Vuln through its own importer. read-only in ROE — it only
     #: negotiates TLS and reads the certificate, sending no payload.
     "testssl": "testssl",
+    #: The Ghost's own checks: hidden parameters, script injection
+    #: confirmed in a browser, JSON Web Tokens (read, and replayed unsigned
+    #: to where they were seen), GraphQL endpoints, and Windows file shares
+    #: open to a null session. One document format, one importer.
+    "params": "ghostcheck",
+    "xss": "ghostcheck",
+    "jwt": "ghostcheck",
+    "jwt_active": "ghostcheck",
+    "graphql": "ghostcheck",
+    "smb_shares": "ghostcheck",
     #: Source code analysis: SAST (semgrep), secret scanning (trufflehog),
     #: and SCA (osv-scanner). All output SARIF or native JSON that the
     #: corresponding importers parse into findings with file:line.
@@ -617,6 +647,8 @@ TASK_KINDS: dict[str, str | None] = {
     #: which is the same shape `replay` uses.
     "poc": None,
     "replay": None,
+    #: One script of steps in a browser. Filed by `web.apply_browse`.
+    "browse": None,
     #: A recorded sign-in, replayed in a fresh browser on the ghost
     #: (ghost/internal/tasks/browser.go). `None` because there is no scan
     #: FILE: the verdict is `credsession.judge`'s and it is filed onto the
@@ -632,6 +664,9 @@ TASK_KINDS: dict[str, str | None] = {
     #: `secretvalidate.apply_result` in `submit_result`. Queued ONLY by
     #: `POST /api/vulns/{id}/secret/validate` -- see OWN_ROUTE_KINDS.
     "secret_validate": None,
+    #: Fetch a repository's objects and send them home (app/repos/). Queued
+    #: ONLY from the repository -- see OWN_ROUTE_KINDS.
+    "repo_pull": None,
     "install": None,
     "shell": None,
 }
@@ -670,6 +705,11 @@ class AgentOut(BaseModel):
     #: a real egress address are the same shape.
     outbound_ip_source: str | None = None
     outbound_ip_note: str | None = None
+    #: Whether its IPv6 works, proven by a connection. None: the build is
+    #: too old to say, and it gets no IPv6-only work.
+    ipv6_ok: bool | None = None
+    outbound_ipv6: str | None = None
+    ipv6_note: str | None = None
     #: What `outbound_ip` is CALLED, from a PUBLIC resolver -- the
     #: agent asks 8.8.8.8, not its own, because its own answers about
     #: its own network and this server's answers about a third one.
@@ -886,7 +926,24 @@ class EnrollIn(BaseModel):
                           "install snippet to hand the operator")
 
 
-class RegisterIn(BaseModel):
+class IPv6In(BaseModel):
+    """What a Ghost found out about its own IPv6. All None from a build
+    too old to look. Cut to fit, not refused: a refusal would lose the beat."""
+    ipv6_ok: bool | None = None
+    outbound_ipv6: str | None = None
+    ipv6_note: str | None = None
+
+    def store(self, a: Agent) -> None:
+        """Only what changed: a quiet beat writes nothing."""
+        for k in ("ipv6_ok", "outbound_ipv6", "ipv6_note"):
+            v = getattr(self, k)
+            if isinstance(v, str):
+                v = v[:45 if k == "outbound_ipv6" else 600] or None
+            if getattr(a, k) != v:
+                setattr(a, k, v)
+
+
+class RegisterIn(IPv6In):
     """What Ghost reports about itself when it connects."""
     platform: str | None = None
     arch: str | None = None
@@ -1202,6 +1259,7 @@ def _agent_out(a: Agent, code: str, queued: int = 0,
         interfaces=_jlist(a.interfaces),
         outbound_ip_source=a.outbound_ip_source,
         outbound_ip_note=a.outbound_ip_note,
+        ipv6_ok=a.ipv6_ok, outbound_ipv6=a.outbound_ipv6, ipv6_note=a.ipv6_note,
         public_name=a.public_name, public_name_note=a.public_name_note,
         can_bind_privileged=a.can_bind_privileged, bind_note=a.bind_note,
         host_shell=a.host_shell,
@@ -1309,12 +1367,15 @@ def _task_out(t: AgentTask, code: str, operator: bool = True) -> TaskOut:
         except ValueError:
             return None
     replay = t.kind == browserkinds.REPLAY
+    # Said while it waits too; a finished one has it in its summary.
+    waiting = (loginguess.left_out(t.kind, j(t.args))
+               if t.kind == "nmap" and not (t.summary or t.error) else None)
     return _served(TaskOut(
         id=t.id, agent_id=t.agent_id, project_code=code, kind=t.kind,
         args=redact.args(browserkinds.task_args(t.kind, j(t.args) or {})),
         status=t.status,
         summary=(browserkinds.task_note(t.status, t.summary) if replay
-                 else t.summary),
+                 else t.summary or waiting),
         exit_code=t.exit_code,
         error=(browserkinds.task_note(t.status, t.error) if replay
                else t.error),
@@ -1873,8 +1934,12 @@ SCOPED_KINDS = tuple(k for k in TASK_KINDS if k not in ("install",))
 #: task queued through the generic routes could write them itself, so
 #: those routes must never queue one.
 OWN_ROUTE_KINDS: dict[str, str] = {
+    "browse": ("run a browser script with browse_page: "
+               "POST /api/web/browse"),
     "secret_validate": ("queue secret validation from the finding: "
                         "POST /api/vulns/{id}/secret/validate"),
+    "repo_pull": ("pull a repository from its own record: "
+                  "POST /api/repositories/{id}/pull"),
 }
 
 #: The external tool each kind needs on the agent. The authoritative
@@ -1977,7 +2042,8 @@ def _can_take(a: Agent, kind: str) -> bool:
 
 
 async def _nobody_can_run(session: AsyncSession, project_id: int, kind: str,
-                          agent: Agent | None = None) -> str | None:
+                          agent: Agent | None = None,
+                          args: dict | None = None) -> str | None:
     """A warning when no online ghost that could be handed this kind can
     run it, else None.
 
@@ -1987,8 +2053,12 @@ async def _nobody_can_run(session: AsyncSession, project_id: int, kind: str,
     take it until one does. A ghost that never said what it can run
     counts as able -- this warns on what is known, not on silence.
     """
+    needs6 = args is not None and await ipv6.Needs(session, project_id)(kind, args)
     if agent is not None:
         if _can_take(agent, kind):
+            if needs6 and not agent.ipv6_ok:
+                return (f"{agent.name} has no working IPv6 and the targets have no "
+                        f"IPv4 address; the task will wait until it has")
             return None
         return (f"{agent.name} cannot run {kind} (its build has no runner "
                 f"for it, or it lacks the tool); the task will wait until "
@@ -1999,6 +2069,8 @@ async def _nobody_can_run(session: AsyncSession, project_id: int, kind: str,
         return (f"0 of {len(online)} online ghosts can run {kind}; queued "
                 f"anyway -- it waits in the pool for a ghost whose build "
                 f"has a runner for it")
+    if needs6 and not any(x.ipv6_ok and _can_take(x, kind) for x in online):
+        return f"queued, but {ipv6.WAIT_REASON}; it waits for one that has"
     return None
 
 
@@ -2014,7 +2086,7 @@ _UNSET = object()
 #: argument the runner ignores, which reads to anyone later as though
 #: the setting applies there when it does not.
 UA_KINDS = ("nmap", "gobuster", "katana", "nuclei", "nuclei_dast", "httpx",
-            "screenshot")
+            "screenshot", "params", "xss", "jwt_active", "graphql", "browse")
 
 
 def nmap_skip_discovery(args: dict) -> dict:
@@ -2156,8 +2228,9 @@ def _too_old(a: Agent, task: AgentTask) -> bool:
     """Is this a task this Ghost's build does not understand?
 
     A script proof on a Ghost from before scripts existed would be
-    handed to nuclei as a template. Left queued for a newer Ghost
-    instead. app/pocscript.py.
+    handed to nuclei as a template; an UNATTENDED one needs a Ghost that
+    can cage it (`script_sandbox`). Left queued for one that can.
+    app/pocscript.py.
     """
     if task.kind != "poc":
         return False
@@ -2165,8 +2238,11 @@ def _too_old(a: Agent, task: AgentTask) -> bool:
         args = json.loads(task.args or "{}")
     except ValueError:
         return False
-    return pocscript.is_script(args.get("language")) and not \
-        pocscript.version_ok(a.version)
+    if not pocscript.is_script(args.get("language")):
+        return False
+    if args.get("unattended"):
+        return not holding.has_sandbox(a.tools)
+    return not pocscript.version_ok(a.version)
 
 
 async def _script_refusal(session: AsyncSession, task: AgentTask) -> str | None:
@@ -2185,16 +2261,25 @@ async def _script_refusal(session: AsyncSession, task: AgentTask) -> str | None:
     except ValueError:
         return None
     if not pocscript.is_script(args.get("language")):
-        return None
-    poc = await session.get(Poc, int(args.get("poc_id") or 0)) \
+        return ("nuclei templates are no longer run as proofs; ask for a new "
+                "proof and it will be written as a script")
+    poc = await session.get(Poc, int(args.get("poc_id") or 0),
+                            execution_options=holding.SEE) \
         if str(args.get("poc_id") or "").isdigit() else None
     if poc is None:
         return "a script proof must name the proof it belongs to (poc_id)"
     if (poc.language != args.get("language")
             or not pocscript.approved(poc)
+            or (poc.auto_approved and not args.get("unattended"))
             or pocscript.sha256(args.get("template")) != poc.approved_sha256):
         return ("this script is not the text a person approved on proof "
                 f"{poc.id}; approve it in the proof's editor and run it again")
+    if poc.auto_approved:
+        # Asked again at the claim: the setting may have changed since it
+        # was queued.
+        why, _who = await pocapproval.ruling(session, poc, task.project_id)
+        if why:
+            return f"this script needs a person's approval: {why}"
     return None
 
 
@@ -2272,7 +2357,8 @@ def _retryable(error: str) -> bool:
 #: to another ghost answers a different question, and sending the same
 #: edited POST twice because the first ghost's report was lost is a
 #: second real request at a client.
-NO_REQUEUE_KINDS = ("replay",)
+#: `repo_pull` too: the person was told which address the provider would see.
+NO_REQUEUE_KINDS = ("replay", "browse", "repo_pull")
 
 #: How a ghost reports a task that was in flight when the ghost ITSELF
 #: stopped (ghost/internal/agent/runstate.go, `interruptedMark`). Every
@@ -2450,16 +2536,33 @@ def _prepare_args(kind: str, args: dict | None, project=None) -> dict:
     # see app/portargs.py for the batch that failed both ways.
     try:
         args = portargs.prepare(kind, args)
-    except portargs.PortArgError as e:
+        args = webscans.prepare(kind, args)
+    except (portargs.PortArgError, webscans.WebScanArgError) as e:
+        raise HTTPException(422, str(e)) from e
+    try:
+        args = httpxargs.prepare(kind, args)
+    except httpxargs.HttpxArgError as e:
         raise HTTPException(422, str(e)) from e
     # An nmap task's `scripts` mode (#558): a banner-only or no-scripts
     # scan that also asks for -A or names its own --script is refused
     # here, before it can queue, rather than one instruction silently
     # winning on the agent. See app/nmapscripts.py.
     try:
-        return nmapscripts.prepare(kind, args)
+        args = nmapscripts.prepare(kind, args)
     except nmapscripts.NmapScriptsError as e:
         raise HTTPException(422, str(e)) from e
+    return _no_guessing(kind, args)
+
+
+def _no_guessing(kind: str, args: dict | None) -> dict:
+    """The arguments, unless a model is asking to guess a login with them."""
+    try:
+        return loginguess.task_args(kind, args)
+    except loginguess.LoginGuess as e:
+        raise HTTPException(
+            403, f"refused: {e}. Guessing logins is for a person to start, "
+                 f"from the Ghosts page; approving this call does not "
+                 f"release it") from e
 
 
 async def _assert_task_in_scope(session: AsyncSession, pr: Project,
@@ -2646,8 +2749,20 @@ DISPATCH_BUSY = "busy"
 DISPATCH_ABSENT = "absent"
 
 
+def _refuses(a: Agent) -> set[str]:
+    """The kinds this ghost's last beat said its host cannot run now."""
+    try:
+        note = json.loads(a.last_dispatch or "{}")
+    except ValueError:
+        return set()
+    said = note.get("unaffordable") if isinstance(note, dict) else None
+    return set(said) if isinstance(said, list) else set()
+
+
 async def pick_ghost(session: AsyncSession, project_id: int,
-                     only: int | None = None) -> tuple[Agent | None, str]:
+                     only: int | None = None,
+                     host: str | None = None,
+                     kind: str = "replay") -> tuple[Agent | None, str]:
     """The ghost to put one piece of interactive work on.
 
     -> (agent, where it stands) or (None, DISPATCH_ABSENT).
@@ -2678,6 +2793,9 @@ async def pick_ghost(session: AsyncSession, project_id: int,
     `only` narrows the choice to one named agent -- still required to
     be an enabled ghost OF THIS PROJECT, so naming another engagement's
     ghost answers None exactly as an empty fleet does.
+
+    `host` is where the request goes: one with only an IPv6 address is
+    sent from a Ghost with working IPv6 when there is one.
     """
     stmt = select(Agent).where(Agent.project_id == project_id,
                                Agent.status != "disabled",
@@ -2695,7 +2813,15 @@ async def pick_ghost(session: AsyncSession, project_id: int,
     # EVERY replay: 35 on one engagement, pinned to a ghost that had
     # completed nothing and failed nothing, all sitting `awaiting`.
     # If none can (all of them predate saying), the old order stands.
-    able = [a for a in rows if _can_take(a, "replay")] or list(rows)
+    able = [a for a in rows if _can_take(a, kind)]
+    if kind != "replay":
+        # Every build that has a kind this new also says which it has.
+        able = [a for a in able if a.runner_kinds is not None and kind not in _refuses(a)]
+        if not able:
+            return None, DISPATCH_ABSENT
+    able = able or list(rows)
+    if host and await ipv6.Needs(session, project_id)(kind, {"host": host}):
+        able = [a for a in able if a.ipv6_ok] or able
     busy = {aid for (aid,) in (await session.execute(
         select(AgentTask.agent_id).where(
             AgentTask.project_id == project_id,
@@ -2794,8 +2920,13 @@ async def _may_claim(session: AsyncSession, project: Project, agent: Agent,
         # no runner for it skips the task, and without this filter it
         # would still win the election for it -- so nobody would ever
         # take it.
+        # The same goes for one without IPv6 on work that needs it, and the
+        # dispatcher has already asked that about this agent.
         eligible = [e for e in await _eligible_agents(session, project.id)
                     if _can_take(e, task.kind)]
+        if not all(e.ipv6_ok for e in eligible) and await ipv6.Needs(
+                session, project.id)(task.kind, task.args):
+            eligible = [e for e in eligible if e.ipv6_ok]
         if not eligible:
             return False
         # The election, such as it is: the best-ranked agent that is
@@ -3948,7 +4079,7 @@ async def create_task(agent_id: int, body: TaskIn,
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
     out = _task_out(t, pr.code)
-    out.warning = await _nobody_can_run(session, pr.id, body.kind, a)
+    out.warning = await _nobody_can_run(session, pr.id, body.kind, a, task_args)
     return out
 
 
@@ -4288,7 +4419,8 @@ async def queue_per_host(session: AsyncSession, pr: Project, kind: str,
     # Said with the receipt rather than discovered from the queue
     # depth: "71 queued" read as success while every ghost in the
     # project was a build with no runner for the kind.
-    warning = (await _nobody_can_run(session, pr.id, kind, agent)
+    warning = (await _nobody_can_run(session, pr.id, kind, agent,
+                                     {"targets": sorted(seen - set(refused))})
                if created else None)
     return {"ids": created, "refused": refused, "queued": len(created),
             "warning": warning,
@@ -4405,7 +4537,7 @@ async def create_pooled_task(body: TaskIn,
     await session.refresh(t)
     await broker.publish("agents", action="task", project=pr.code)
     out = _task_out(t, pr.code)
-    out.warning = await _nobody_can_run(session, pr.id, body.kind)
+    out.warning = await _nobody_can_run(session, pr.id, body.kind, None, task_args)
     return out
 
 
@@ -4461,6 +4593,8 @@ def _subject(kind: str, args: dict) -> str:
         if isinstance(v, list) and v:
             head = ", ".join(str(x) for x in v[:3])
             return head + (f" and {len(v) - 3} more" if len(v) > 3 else "")
+    if kind == repo_service.KIND:
+        return str(args.get("repository") or "repository")
     if kind == "install":
         return ", ".join(str(x) for x in (args.get("tools") or [])) or "tools"
     return "—"
@@ -4676,8 +4810,8 @@ class TaskRow(BaseModel):
     id: int
     kind: str
     subject: str
-    #: awaiting | in progress | complete | failed. The stored words are
-    #: queued/claimed/running/done/failed; these are what an operator
+    #: awaiting | in progress | complete | not tested | failed. The stored words
+    #: are queued/claimed/running/done/not_tested/failed; these are what an operator
     #: reading a table means by them.
     state: str
     raw_status: str
@@ -4760,7 +4894,7 @@ class TaskDetail(TaskRow):
 #: would be a distinction nobody is acting on.
 _STATE = {"queued": "awaiting", "claimed": "in progress",
           "running": "in progress", "done": "complete", "failed": "failed",
-          "cancelled": "cancelled"}
+          "cancelled": "cancelled", NOT_TESTED: "not tested"}
 
 
 def _state(t: AgentTask) -> str:
@@ -5219,14 +5353,15 @@ async def retry_task(task_id: int,
     looked at why, they can send it round again. The counter resets —
     they have made a judgement the counter was standing in for.
 
-    Only a failed task. One that is queued is already going to run,
-    and one in flight would then exist twice. Browser work must be
-    requested from Credentials, where account and scope are rechecked.
+    Only a failed task, or one that could not test its site. One that is
+    queued is already going to run, and one in flight would then exist
+    twice. Browser work must be requested from Credentials, where account
+    and scope are rechecked.
     """
     t = await session.get(AgentTask, task_id)
     if t is None or t.project_id != pr.id:
         raise HTTPException(404, "no such task")
-    if t.status != "failed":
+    if t.status not in ("failed", NOT_TESTED):
         raise HTTPException(
             409, f"task {task_id} is {_STATE.get(t.status, t.status)}, not "
                  f"failed. Only a failed task can be restarted — this one is "
@@ -5285,6 +5420,9 @@ def _restart(t: AgentTask, user: User) -> None:
     # or current scope/flow validation by being put straight back in the pool.
     if t.kind in browserkinds.BROWSER_KINDS:
         raise HTTPException(409, _BROWSER_RETRY_REFUSAL)
+    # A model may not send a person's password scan round again either.
+    if loginguess.by_model():
+        t.args = json.dumps(_no_guessing(t.kind, _task_args(t)))
     was = t.error
     t.status = "queued"
     t.agent_id = None
@@ -5341,7 +5479,11 @@ async def retry_tasks(body: BulkRetryIn,
                  "`error_contains`, or set `all_failed` to restart every "
                  "failed task on the engagement")
     q = select(AgentTask).where(AgentTask.project_id == pr.id,
-                                AgentTask.status == "failed")
+                                # A site that could not be tested would
+                                # answer the same, so only by name.
+                                AgentTask.status.in_(
+                                    ("failed", NOT_TESTED) if body.ids
+                                    else ("failed",)))
     if body.ids:
         q = q.where(AgentTask.id.in_(body.ids))
     if body.kind:
@@ -5360,15 +5502,21 @@ async def retry_tasks(body: BulkRetryIn,
     browser_ids = (await session.execute(
         q.with_only_columns(AgentTask.id).where(browser)
         .order_by(AgentTask.id).limit(skip_limit + 1))).scalars().all()
+    done, refused = [], {}
     for t in rows:
-        _restart(t, user)
-    done = [t.id for t in rows]
+        try:
+            _restart(t, user)
+            done.append(t.id)
+        except HTTPException as e:
+            refused[str(t.id)] = str(e.detail)
     # Named but not restarted, and why: a task that is already queued
     # or running is fine where it is, and one on another engagement or
     # gone is simply not there -- the caller asked about each by name.
-    skipped = {str(i): _BROWSER_RETRY_REFUSAL for i in browser_ids[:skip_limit]}
+    skipped = {**refused, **{
+        str(i): _BROWSER_RETRY_REFUSAL for i in browser_ids[:skip_limit]}}
     if body.ids:
-        rest = sorted(set(body.ids) - set(done) - set(browser_ids))
+        rest = sorted(set(body.ids) - set(done) - set(browser_ids)
+                      - {int(i) for i in refused})
         if rest:
             found = {t.id: t for t in (await session.execute(
                 select(AgentTask).where(AgentTask.project_id == pr.id,
@@ -5378,7 +5526,8 @@ async def retry_tasks(body: BulkRetryIn,
                 t = found.get(i)
                 skipped[str(i)] = ("no such task" if t is None else
                                    f"{_STATE.get(t.status, t.status)}, not "
-                                   f"failed" if t.status != "failed" else
+                                   f"failed"
+                                   if t.status not in ("failed", NOT_TESTED) else
                                    "did not match the filter")
     await session.commit()
     if done:
@@ -5510,6 +5659,76 @@ PINNED_KINDS = (*NO_REQUEUE_KINDS, "install", "shell", "browser_record",
                 "browser_replay")
 
 
+def _unpin(t: AgentTask) -> str | None:
+    """Give a locked task back to the pool, or say why it cannot be."""
+    if t.status != "queued":
+        return _not_queued(t, "unpinned").detail
+    if t.kind in PINNED_KINDS:
+        return (f"a {t.kind} task belongs to the ghost it was addressed to. "
+                f"Cancel it and queue it again on another one.")
+    t.agent_id = None
+    # Its place was among that Ghost's tasks, not the pool's.
+    t.queue_pos = None
+    args = _task_args(t)
+    if args.pop("addressed_to", None) is not None:
+        t.args = json.dumps(args)
+    return None
+
+
+class UnpinIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=bulkops.MAX_IDS)
+
+
+class UnpinItem(BaseModel):
+    id: int
+    #: unpinned | already in the pool | refused | missing
+    result: str
+    error: str | None = None
+
+
+class UnpinOut(BaseModel):
+    unpinned: int
+    results: list[UnpinItem]
+
+
+@router.post("/tasks/unpin", response_model=UnpinOut)
+async def unpin_tasks(body: UnpinIn,
+                      pr: Project = Depends(require_project("user")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Give many queued tasks back to the pool, so any Ghost can take them.
+
+    The rules are the one-task route's, for each task on its own: one that is
+    refused does not stop the others, and `results` says what became of each.
+    """
+    ids = list(dict.fromkeys(body.ids))
+    rows = {t.id: t for t in (await session.execute(
+        select(AgentTask).where(AgentTask.project_id == pr.id,
+                                AgentTask.id.in_([i for i in ids if 0 < i <= bulkops.MAX_ID]))
+        .order_by(AgentTask.id).with_for_update())).scalars()}
+    results = []
+    for i in ids:
+        t = rows.get(i)
+        if t is None:
+            results.append(UnpinItem(id=i, result="missing"))
+        elif t.status == "queued" and t.agent_id is None:
+            results.append(UnpinItem(id=i, result="already in the pool"))
+        elif why := _unpin(t):
+            results.append(UnpinItem(id=i, result="refused", error=why))
+        else:
+            results.append(UnpinItem(id=i, result="unpinned"))
+    done = [r.id for r in results if r.result == "unpinned"]
+    if done:
+        more = f" and {len(done) - 50} more" if len(done) > 50 else ""
+        await audit.record(session, "ui", "ghost.task.unpin", user=user, project_code=pr.code,
+                           detail=f"returned {len(done)} task(s) to the pool: "
+                                  f"{', '.join(map(str, done[:50]))}{more}")
+    await session.commit()
+    if done:
+        await broker.publish("agents", action="task", project=pr.code)
+    return UnpinOut(unpinned=len(done), results=results)
+
+
 @router.post("/tasks/{task_id}/unpin")
 async def unpin_task(task_id: int,
                      pr: Project = Depends(require_project("user")),
@@ -5528,22 +5747,12 @@ async def unpin_task(task_id: int,
         .with_for_update())
     if t is None:
         raise HTTPException(404, "no such task")
-    if t.status != "queued":
-        raise _not_queued(t, "unpinned")
-    if t.kind in PINNED_KINDS:
-        raise HTTPException(
-            409, f"a {t.kind} task belongs to the ghost it was addressed to. "
-                 f"Cancel it and queue it again on another one.")
-    if t.agent_id is None:
+    if t.status == "queued" and t.agent_id is None and t.kind not in PINNED_KINDS:
         return {"ok": True, "id": t.id, "unpinned": False,
                 "note": "already in the pool"}
-    was = await session.get(Agent, t.agent_id)
-    t.agent_id = None
-    # Its place was among that Ghost's tasks, not the pool's.
-    t.queue_pos = None
-    args = _task_args(t)
-    if args.pop("addressed_to", None) is not None:
-        t.args = json.dumps(args)
+    was = await session.get(Agent, t.agent_id) if t.agent_id else None
+    if why := _unpin(t):
+        raise HTTPException(409, why)
     await session.commit()
     await audit.record(session, "ui", "ghost.task.unpin", user=user,
                        project_code=pr.code,
@@ -5552,7 +5761,7 @@ async def unpin_task(task_id: int,
                        commit=True)
     await broker.publish("agents", action="task", project=pr.code)
     return {"ok": True, "id": t.id, "unpinned": True,
-            "note": await _nobody_can_run(session, pr.id, t.kind, None)
+            "note": await _nobody_can_run(session, pr.id, t.kind, None, _task_args(t))
                     or "any ghost on this project can take it now"}
 
 
@@ -6091,6 +6300,8 @@ async def register(body: RegisterIn, request: Request,
     a.outbound_ip = body.outbound_ip
     a.outbound_ip_source = body.outbound_ip_source or None
     a.outbound_ip_note = body.outbound_ip_note or None
+    # A build that does not say clears what a newer one said.
+    body.store(a)
     a.public_name = (body.public_name or None)
     a.public_name_note = (body.public_name_note or None)
     # NULL when the agent could not tell, not False. False is a claim
@@ -6211,7 +6422,7 @@ class BlockReport(BaseModel):
     cleared: bool = False
 
 
-class HeartbeatIn(BaseModel):
+class HeartbeatIn(IPv6In):
     """What the agent says about itself when it checks in.
 
     Optional in full: an older agent sends an empty body, and the
@@ -6648,6 +6859,9 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             and a.host_shell != body.host_shell:
         a.host_shell = body.host_shell
 
+    if body is not None and body.ipv6_ok is not None:
+        body.store(a)
+
     # The host shells this Ghost should be opening: the pending ones,
     # whole set every beat like the listeners, for the same reason --
     # reconciliation against a full list is what makes a Ghost that
@@ -7043,19 +7257,27 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # in line when the slot frees. (A session's replay is express, above.)
     scan_slots = max(1, allowed - 1)
 
+    def _ai(t: AgentTask) -> bool:
+        return t.mission_id is not None or t.job_id is not None
+
     def scans_full() -> bool:
-        running = sum(1 for h in held if h.mission_id is None
+        running = sum(1 for h in held if not _ai(h)
                       and h.status in ("claimed", "running")
                       and not _express(h))
-        running += sum(1 for c in chosen if c.mission_id is None
+        running += sum(1 for c in chosen if not _ai(c)
                        and c.id not in express_ids)
         return running >= scan_slots
+
+    needs_ipv6 = ipv6.Needs(session, a.project_id)
 
     async def ai_first(*where) -> list[AgentTask]:
         """The dispatch window, with AI work at its head. Asked separately
         because a window full of scans would not otherwise show it."""
+        if not a.ipv6_ok:
+            where = (*where, ipv6.visible(now))
         ai = (await session.execute(_next_up(
-            *where, AgentTask.mission_id.is_not(None)))).scalars().all()
+            *where, or_(AgentTask.mission_id.is_not(None),
+                       AgentTask.job_id.is_not(None))))).scalars().all()
         rest = (await session.execute(_next_up(*where))).scalars().all()
         seen = {t.id for t in ai}
         return [*ai, *(t for t in rest if t.id not in seen)]
@@ -7136,7 +7358,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                        f"that has it, or to the project pool.")
             passed_over("refused")
             continue
-        if not exp and cand.mission_id is None and scans_full():
+        if not exp and not _ai(cand) and scans_full():
             # After the two refusals above: a task that can never run here
             # fails now rather than waiting for a slot to say so.
             passed_over("reserved_for_ai")
@@ -7151,6 +7373,9 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # Left queued: a newer Ghost runs it as asked, and this one
             # would not understand it. See `_too_old`.
             passed_over("too_old")
+            continue
+        if await ipv6.holds_back(needs_ipv6, a, cand, claim_at):
+            passed_over("needs_ipv6")
             continue
         if _needs_privilege(cand) and not a.privileged:
             # Left queued, not dropped, unlike the missing-tool case
@@ -7204,7 +7429,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         for cand in pool:
             if slots_used() >= free:
                 break
-            if cand.mission_id is None and scans_full():
+            if not _ai(cand) and scans_full():
                 passed_over("reserved_for_ai")
                 continue
             why = (await scope_refusal(cand)
@@ -7230,6 +7455,9 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                 continue
             if _too_old(a, cand):
                 passed_over("too_old")
+                continue
+            if await ipv6.holds_back(needs_ipv6, a, cand, claim_at):
+                passed_over("needs_ipv6")
                 continue
             if _needs_privilege(cand) and not a.privileged:
                 # Same reasoning as the tool check: a privileged agent
@@ -7363,6 +7591,11 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
             # as they stand now, and the API keys are SECRETS that must
             # not sit in the AgentTask.args column. See amassargs.
             targs = await amassargs.for_handover(session, a.project_id, targs)
+        if t.kind in webscans.PACED_KINDS or t.kind in webscans.JWT_KINDS:
+            # The rate the project allows now, and a captured token, which
+            # like the keys above is never stored on the task.
+            targs = await webscans.for_handover(session, await engagement(),
+                                                t.kind, targs)
         out.append({"id": t.id, "kind": t.kind, "args": targs})
     await session.commit()
     # `task` singular is kept alongside `tasks`: an agent built before
@@ -7744,7 +7977,7 @@ async def task_secret(task_id: int, a: Agent = Depends(agent_from_key),
         poc_id = int(json.loads(t.args or "{}").get("poc_id") or 0)
     except (ValueError, TypeError):
         poc_id = 0
-    poc = await session.get(Poc, poc_id) if poc_id else None
+    poc = await session.get(Poc, poc_id, execution_options=holding.SEE) if poc_id else None
     if poc is None or not poc.needs_secret or poc.vuln_id is None:
         raise HTTPException(
             404, "that proof does not authenticate with a stored credential")
@@ -7829,6 +8062,97 @@ async def _validation_secret(session: AsyncSession, t: AgentTask,
     return {"secret": value,
             "detector": (secretdetector.validation_rule(sec.detector)
                          or sec.detector or "")}
+
+
+async def _repo_task(session: AsyncSession, task_id: int, a: Agent
+                     ) -> tuple[AgentTask, RepositoryPull, Repository, Project]:
+    """The pull a running `repo_pull` task of THIS agent is for.
+
+    The authorisation is asked again here, not trusted from queue time: a
+    repository taken out of scope since is not read, and its credential
+    does not leave this server.
+    """
+    t = await session.get(AgentTask, task_id)
+    if t is None or t.agent_id != a.id or t.kind != repo_service.KIND:
+        raise HTTPException(404, "no such task for this agent")
+    pull = (await session.execute(select(RepositoryPull).where(
+        RepositoryPull.task_id == t.id))).scalars().first()
+    if pull is None:
+        raise HTTPException(404, "that repository was deleted")
+    if t.status not in ("claimed", "running") or t.cancel_requested_at is not None \
+            or pull.status not in ("queued", "fetching"):
+        raise HTTPException(409, "that task is not a running pull")
+    repo = await session.get(Repository, pull.repository_id)
+    pr = await session.get(Project, repo.project_id)
+    if pr.id != t.project_id:
+        raise HTTPException(404, "no such task for this agent")
+    why = roe.refusal(pr, t.kind) or await repo_service.refusal(session, pr, repo)
+    if why:
+        raise HTTPException(403, f"not released: {why}")
+    return t, pull, repo, pr
+
+
+@router.get("/tasks/{task_id}/repository", response_model=dict)
+async def task_repository(task_id: int, a: Agent = Depends(agent_from_key),
+                          session: AsyncSession = Depends(get_session)):
+    """What a `repo_pull` fetches, and with what. Audited every time.
+
+    Held to what `task_secret` is: the agent's own identity, a task it was
+    assigned, only while it runs. The response travels sealed.
+    """
+    t, pull, repo, pr = await _repo_task(session, task_id, a)
+    lim = await repo_service.limits(session)
+    try:
+        got = await repo_creds.reveal(session, repo)
+    except repo_creds.CredentialError as e:
+        raise HTTPException(409, str(e)) from None
+    pull.status, repo.status = "fetching", "pulling"
+    if got:
+        await audit.record(
+            session, "agent", "repository.credential.release", project_code=pr.code,
+            detail=f"released the {got[0]} for repository {repo.id} to agent "
+                   f"{a.name!r} for pull {pull.id} (task {t.id})")
+    await session.commit()
+    await repo_service.changed(pr.code)
+    return {"url": repo.url, "ref": pull.ref or "", "full_history": pull.full_history,
+            "exposed": repo.access == "exposed_git", "max_bytes": lim["max_bytes"],
+            "cred_kind": got[0] if got else "",
+            "username": (repo_urls.token_username(repo.provider, got[1])
+                         if got and got[0] == "token" else ""),
+            "secret": got[2] if got else "", "host_key": repo.ssh_host_key or ""}
+
+
+class RepoPartIn(BaseModel):
+    offset: int = Field(ge=0)
+    data: str = Field(max_length=12 * 1024 * 1024)
+
+
+@router.post("/tasks/{task_id}/repository/part", response_model=dict)
+async def task_repository_part(task_id: int, body: RepoPartIn,
+                               a: Agent = Depends(agent_from_key),
+                               session: AsyncSession = Depends(get_session)):
+    """One piece of the pack, in order. Resending a piece is harmless."""
+    _, pull, _, _ = await _repo_task(session, task_id, a)
+    lim = await repo_service.limits(session)
+    try:
+        data = base64.b64decode(body.data, validate=True)
+    except ValueError:
+        raise HTTPException(422, "data is not base64") from None
+    if body.offset + len(data) > lim["max_bytes"]:
+        raise HTTPException(413, f"the repository is over the "
+                                 f"{lim['max_bytes'] >> 20} MB limit")
+    path = repo_paths.incoming() / f"{pull.id}.pack"
+
+    def put() -> int:
+        have = path.stat().st_size if path.exists() else 0
+        if body.offset > have:
+            return have
+        with open(path, "r+b" if path.exists() else "xb") as fh:
+            fh.seek(body.offset)
+            fh.write(data)
+            fh.truncate()
+        return body.offset + len(data)
+    return {"have": await asyncio.to_thread(put)}
 
 
 async def _late_cancelled_result(session: AsyncSession, a: Agent,
@@ -8066,6 +8390,9 @@ async def submit_result(task_id: int, body: ResultIn,
         return await _late_cancelled_result(session, a, t, body)
 
     t.output, t.stderr = body.output, body.stderr
+    if note := loginguess.left_out(t.kind, _task_args(t)):
+        body = body.model_copy(update={
+            "summary": f"{body.summary or ''}\n{note}".strip()})
     t.summary, t.exit_code, t.error = body.summary, body.exit_code, body.error
     a.last_seen = now
 
@@ -8114,7 +8441,7 @@ async def submit_result(task_id: int, body: ResultIn,
         if t.kind == "poc":
             await _log_cancelled_poc(session, t, a)
     elif body.status == "done":
-        t.status = "done"
+        t.status = finished_as(t.kind, body.error)
         t.finished_at = now
         if finished_anyway:
             t.cancel_requested_at = t.cancel_acked_at = None
@@ -8222,6 +8549,9 @@ async def submit_result(task_id: int, body: ResultIn,
                                  if requeued else "")
                               + (f" exit={t.exit_code}" if t.exit_code is not None else "")
                               + (f" import={t.import_as}" if t.import_as else ""))
+    if t.kind == repo_service.KIND:
+        # Finished either way; the unpacking is the worker's (app/repos/work.py).
+        repo_worker.wake()
     if t.kind == secretvalidate.KIND and t.status in ("failed", "cancelled"):
         # Ended with no verdict: the finding must not read `pending` for
         # ever. A requeued attempt stays pending -- it may yet answer.
@@ -8377,13 +8707,15 @@ async def submit_result(task_id: int, body: ResultIn,
                 "vulns", action="update",
                 project=await _project_code(session, t.project_id))
 
-    if t.status == "done" and t.kind == "replay" and (t.output or "").strip():
-        from .web import apply_replay
+    if t.status == "done" and t.kind in ("replay", "browse") and (t.output or "").strip():
+        from .web import apply_browse, apply_replay
+        file = apply_browse if t.kind == "browse" else apply_replay
+        what = t.kind
         try:
-            rep = await apply_replay(session, t, actor=f"ghost:{a.name}")
+            rep = await file(session, t, actor=f"ghost:{a.name}")
             t.import_result = json.dumps(rep)
             await session.commit()
-            imported = {**(imported or {}), "replay": rep}
+            imported = {**(imported or {}), what: rep}
         except Exception:                        # noqa: BLE001
             # Never fail the submission over it: the raw exchange is on
             # the task either way, which is the evidence. And the
@@ -8400,15 +8732,15 @@ async def submit_result(task_id: int, body: ResultIn,
             # integer does not detach.
             tid = t.id
             await session.rollback()
-            log.warning("filing the replay result for task %s failed",
-                        tid, exc_info=True)
+            log.warning("filing the %s result for task %s failed",
+                        what, tid, exc_info=True)
             fresh = await session.get(AgentTask, tid)
             if fresh is not None:
                 fresh.import_result = json.dumps(
                     {"error": "could not be filed; see the server log"})
                 await session.commit()
             imported = {**(imported or {}),
-                        "replay": {"error": "could not be filed"}}
+                        what: {"error": "could not be filed"}}
 
     # A finished DNS lookup resolves itself, here, rather than waiting
     # for somebody to open the Targets page. Most of what one returns
@@ -8453,7 +8785,7 @@ async def submit_result(task_id: int, body: ResultIn,
         from .. import importwork
         importwork.worker.wake()
         imported = {**(imported or {}), "deferred": True}
-    if t.status == "done" and t.import_as and (t.output or "").strip():
+    if has_findings(t) and t.import_as and (t.output or "").strip():
         pr = await session.get(Project, t.project_id)
         from .. import importwork
         # Parsing a scan file is the expensive, memory-heavy part of this

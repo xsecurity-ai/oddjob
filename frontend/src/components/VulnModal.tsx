@@ -13,9 +13,10 @@ import {
 import CloseIcon from '@mui/icons-material/Close'
 import DeleteIcon from '@mui/icons-material/Delete'
 import IconButton from '@mui/material/IconButton'
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api, type SecretValidationDetail } from '../lib/api'
+import { fate, sayTrashed, useRetention } from '../lib/trash'
 import { SECRET_VALIDATION_COLOR, SECRET_VALIDATION_LABEL } from '../lib/secretValidation'
 import { SEVERITY_COLOR, severityKey } from '../lib/severity'
 import { TRIAGE, triageKey } from '../lib/triage'
@@ -29,6 +30,11 @@ import { useAuth } from '../lib/auth'
  *  the line breaks in a tool's output usually mean something. */
 import { IntelBacklinks } from './IntelBacklinks'
 import { CvssField } from './CvssField'
+import { AddRepositoryDialog } from './RepositoryDialogs'
+import { DraftCheck } from './SourceChecks'
+import { openRepository, shortCommit } from '../lib/repositories'
+
+const FindingTraffic = lazy(() => import('./FindingTraffic').then((m) => ({ default: m.FindingTraffic })))
 
 function Prose({ label, text }: { label: string; text: string | null | undefined }) {
   if (!text?.trim()) return null
@@ -291,7 +297,7 @@ export function VulnModal({ id, onClose, onHost }: {
   onHost?: (project: string, host: string) => void
 }) {
   const qc = useQueryClient()
-  const { canWrite } = useAuth()
+  const { canWrite, roleOn } = useAuth()
   // The reason being typed for a verdict. Keyed by finding so a modal
   // reopened on another finding does not carry the last one's draft.
   const [noteDraft, setNoteDraft] = useState<{ id: number | null; text: string }>(
@@ -320,12 +326,14 @@ export function VulnModal({ id, onClose, onHost }: {
   // sits in front because the row is gone from every table, export
   // and report afterwards; proofs are kept (the server nulls their
   // link) as evidence it was real.
+  const [pulling, setPulling] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const del = useMutation({
     mutationFn: () => api.deleteVuln(id as number),
-    onSuccess: () => {
+    onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ['vulns'] })
       void qc.invalidateQueries({ queryKey: ['vuln', id] })
+      sayTrashed('Finding', data?.project_code ?? null, r.trash_ids)
       onClose()
     },
   })
@@ -340,7 +348,9 @@ export function VulnModal({ id, onClose, onHost }: {
     enabled: id != null,
   })
 
-  //: Writing a proof: a model composes a nuclei template for this
+  const retention = useRetention(data?.project_code, confirmingDelete)
+
+  //: Writing a proof: a model composes a script for this
   //: finding and a Ghost runs it. Refused with a 409 naming the
   //: missing half when either is absent -- a proof that silently
   //: never validates reads exactly like one that failed.
@@ -457,6 +467,29 @@ export function VulnModal({ id, onClose, onHost }: {
               ))}
             </Stack>
 
+            {data.repository_id != null && (
+              <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
+                <Button size="small" variant="outlined" onClick={() => {
+                  onClose()
+                  openRepository(data.project_code, data.repository_id!, data.file_path, data.line_number)
+                }}>View in repository</Button>
+                {roleOn(data.project_code) === 'admin' && <DraftCheck project={data.project_code} vulnId={data.id} />}
+                <Typography variant="caption" color="text.secondary">Read at commit {shortCommit(data.repo_commit)}</Typography>
+              </Stack>
+            )}
+            {data.code_confirmed_commit && (
+              <Alert severity="info">Confirmed in code at commit {shortCommit(data.code_confirmed_commit)}: a second reading
+                could not disprove it. This is not proof on a live target.</Alert>
+            )}
+            {data.recheck_commit && (
+              <Alert severity="warning">Code changed, check again. The verdict below was given before commit{' '}
+                {shortCommit(data.recheck_commit)} changed this code. It is kept until you set it again.</Alert>
+            )}
+            {data.exposed_git_url && canWrite(data.project_code) && (
+              <Alert severity="info" action={<Button size="small" onClick={() => setPulling(true)}>Pull repository</Button>}>
+                This site exposes a .git directory, so its source code can be read from {data.exposed_git_url}.</Alert>
+            )}
+
             <Divider sx={{ borderColor: alpha(neon.purple, 0.25) }} />
 
             {/* The same verdict control as the table, so a finding
@@ -487,6 +520,14 @@ export function VulnModal({ id, onClose, onHost }: {
               {/* Why, who and when (#533). The reason is what lets a
                   reviewer tell "verified safe" from "untested by policy"
                   without re-testing it. */}
+              {data.validation_state && (
+                <Box sx={{ fontSize: 11.5, mb: 0.5, color:
+                  data.validation_state === 'validated' ? neon.green : neon.muted }}>
+                  {data.validation_state === 'awaiting_approval'
+                    ? 'waiting for approval' : data.validation_state.replaceAll('_', ' ')}
+                  {data.validation_reason ? ` — ${data.validation_reason}` : ''}
+                </Box>
+              )}
               {data.triage_note && (
                 <Typography sx={{ fontSize: 12.5, mt: 1, whiteSpace: 'pre-wrap',
                                   wordBreak: 'break-word' }}>
@@ -572,7 +613,7 @@ export function VulnModal({ id, onClose, onHost }: {
                 </Alert>
               )}
               <Typography sx={{ fontSize: 11, color: neon.muted, mt: 0.5 }}>
-                A model writes a nuclei template for this finding and a
+                A model writes a bash or python proof for this finding and a
                 Ghost runs it against the host. Re-runnable, so the same
                 check later answers whether it has been fixed. Needs a
                 model configured and a Ghost online; it will say which is
@@ -581,6 +622,11 @@ export function VulnModal({ id, onClose, onHost }: {
             </Box>
 
 
+            {!!data.traffic?.length && (
+              <Suspense fallback={null}>
+                <FindingTraffic vuln={data.id} rows={data.traffic} canWrite={canWrite(data.project_code)} />
+              </Suspense>
+            )}
             <Prose label="Description" text={data.description} />
             <IntelBacklinks target={data.target_id} finding={data.id} project={data.project_code} onFollow={onClose} />
 
@@ -747,6 +793,11 @@ export function VulnModal({ id, onClose, onHost }: {
       </DialogContent>
     </Dialog>
 
+    {pulling && data?.exposed_git_url && (
+      <AddRepositoryDialog project={data.project_code} onClose={() => setPulling(false)}
+        initial={{ url: data.exposed_git_url, access: 'exposed_git', found_by_vuln_id: data.id }} />
+    )}
+
     {confirmingDelete && (
       <Dialog open onClose={() => !del.isPending && setConfirmingDelete(false)}>
         <DialogTitle sx={{ fontFamily: `'Orbitron', sans-serif`, fontSize: 14,
@@ -757,12 +808,12 @@ export function VulnModal({ id, onClose, onHost }: {
           <Typography sx={{ fontSize: 13, color: neon.text, mb: 1 }}>
             This finding is marked{' '}
             {data?.triage === 'false_positive' ? 'False positive' : 'Verified benign'}
-            . Removing it deletes the row from the database — it will no longer
-            appear in tables, exports or reports.
+            . It will no longer appear in tables, exports or reports.{' '}
+            {fate(retention.data)}
           </Typography>
           <Typography sx={{ fontSize: 12, color: neon.muted }}>
             The proof of concept, if one exists, is kept and unlinked rather
-            than destroyed. This cannot be undone.
+            than destroyed.
           </Typography>
         </DialogContent>
         <DialogActions sx={{ px: 2.5, pb: 2 }}>

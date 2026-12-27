@@ -469,6 +469,14 @@ def image_size(data: bytes) -> tuple[int, int] | None:
 
 
 # ------------------------------------------------------------------ crypto
+class BadKey(RuntimeError):
+    """The configured key cannot be used."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def blob_key() -> tuple[bytes, int] | None:
     """The configured key and its version, or None for "no key".
 
@@ -504,7 +512,7 @@ def blob_key() -> tuple[bytes, int] | None:
         except (binascii.Error, ValueError):
             key = None
     if not key or len(key) != 32:
-        raise RuntimeError(
+        raise BadKey(
             "ODDJOB_REPORT_KEY is set but is not 32 bytes: give it as 64 hex "
             "characters or base64 for 32 bytes, optionally prefixed 'v<n>:'")
     return key, version

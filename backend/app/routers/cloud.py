@@ -38,6 +38,8 @@ from ..models import Agent, CloudAccount, Project, User
 from ..security import (
     effective_role,
     get_current_user,
+    is_person,
+    require_person,
     require_project,
     require_site_admin,
 )
@@ -100,6 +102,9 @@ class CloudAccountIn(BaseModel):
     #: published `ghost_image` rolls out on its own. On by default; these are
     #: our instances, so the docker-socket grant it needs is on our own box.
     ghost_auto_update: bool = True
+    #: Give new Ghosts IPv6 as well as IPv4. May add a network to the account.
+    #: Left out: the stored value stays.
+    ghost_ipv6: bool = False
     ghost_memory_limit_mib: GhostMemoryLimit | None = None
     max_instances: int = Field(default=10, ge=1, le=MAX_INSTANCES_CAP)
     #: Minutes between automatic IP rotations of each running Ghost; 0
@@ -158,6 +163,7 @@ class CloudAccountOut(BaseModel):
     server_url: str | None
     ghost_insecure: bool
     ghost_auto_update: bool
+    ghost_ipv6: bool
     ghost_memory_limit_mib: int | None
     max_instances: int
     rotate_minutes: int
@@ -361,6 +367,7 @@ def _out(acct: CloudAccount, live: int,
         ghost_image=acct.ghost_image, server_url=acct.server_url,
         ghost_insecure=bool(acct.ghost_insecure),
         ghost_auto_update=bool(acct.ghost_auto_update),
+        ghost_ipv6=bool(acct.ghost_ipv6),
         ghost_memory_limit_mib=acct.ghost_memory_limit_mib,
         max_instances=acct.max_instances, rotate_minutes=acct.rotate_minutes,
         autoscale_enabled=bool(acct.autoscale_enabled),
@@ -482,6 +489,8 @@ def _apply(acct: CloudAccount, body: CloudAccountIn) -> None:
     acct.server_url = (body.server_url or "").strip() or None
     acct.ghost_insecure = body.ghost_insecure
     acct.ghost_auto_update = body.ghost_auto_update
+    if "ghost_ipv6" in body.model_fields_set:
+        acct.ghost_ipv6 = body.ghost_ipv6
     if "ghost_memory_limit_mib" in body.model_fields_set:
         acct.ghost_memory_limit_mib = body.ghost_memory_limit_mib
     acct.max_instances = body.max_instances
@@ -516,6 +525,7 @@ def _clone_account(src: CloudAccount, project_id: int) -> CloudAccount:
         ghost_image=src.ghost_image, server_url=src.server_url,
         ghost_insecure=src.ghost_insecure,
         ghost_auto_update=src.ghost_auto_update,
+        ghost_ipv6=src.ghost_ipv6,
         ghost_memory_limit_mib=src.ghost_memory_limit_mib,
         max_instances=src.max_instances, rotate_minutes=src.rotate_minutes,
         autoscale_enabled=src.autoscale_enabled,
@@ -551,6 +561,36 @@ def _set_detail(acct: CloudAccount, scope: str) -> str:
             f"{acct.access_key_id or '(no id)'} "
             f"region={acct.region} memory_limit_mib={acct.ghost_memory_limit_mib or 'automatic'}"
             + (" ghost_insecure" if acct.ghost_insecure else ""))
+
+
+def _settings(acct: CloudAccount) -> dict:
+    """The row's values, to tell a save that changed something from one that
+    did not."""
+    return {c.key: getattr(acct, c.key) for c in CloudAccount.__table__.columns
+            if c.key not in ("updated_at", "created_at", "failures_cleared_at")}
+
+
+def _end_wait(acct: CloudAccount, request: Request) -> bool:
+    """The autoscaler waits after launches that failed. A person who fixed or
+    tested the account ends that; a key or a model must not, or it could
+    launch in a loop."""
+    if not is_person(request):
+        return False
+    acct.failures_cleared_at = datetime.now(UTC)
+    return True
+
+
+def _tested_stored(acct: CloudAccount | None, body: CloudTestIn, res: dict) -> bool:
+    """Whether a test passed with the values that launches use, and Ghosts
+    could reach this server."""
+    if acct is None or not res.get("ok") or res.get("server_reachable") is False \
+            or (body.secret_key or "").strip():
+        return False
+    stored = {"access_key_id": acct.access_key_id, "region": acct.region,
+              **fleets.config_of(acct)}
+    return all(not (v := (getattr(body, k) or "").strip()) or v == stored.get(k)
+               for k in ("access_key_id", "region", "tenant_id",
+                         "subscription_id", "gcp_project"))
 
 
 async def _test(session: AsyncSession, request: Request,
@@ -670,6 +710,7 @@ async def set_account(body: CloudAccountIn, request: Request,
     else:
         await _refuse_move(session, acct, body)
     was_on = bool(acct.autoscale_enabled)
+    before = _settings(acct)
     _apply(acct, body)
     if new:
         session.add(acct)
@@ -677,6 +718,7 @@ async def set_account(body: CloudAccountIn, request: Request,
     # Server URL blank, pin the one this request resolves to so the unattended
     # floor is not a silent no-op.
     _pin_autoscale_server_url(acct, request)
+    ended = _settings(acct) != before and _end_wait(acct, request)
     await audit.record(session, "ui", "cloud.account", user=user,
                        project_code=pr.code, detail=_set_detail(acct, "project"))
     await session.commit()
@@ -685,7 +727,7 @@ async def set_account(body: CloudAccountIn, request: Request,
     # Autoscaling just turned on via the account PUT: poke the cloud loop
     # so the fleet starts scaling to its floor at once, not on the next
     # minute's sweep. Only on a real off->on change.
-    if acct.autoscale_enabled and not was_on:
+    if ended or (acct.autoscale_enabled and not was_on):
         from .. import autoscale
         autoscale.wake()
     return _out(acct, await _live_count(session, acct.id), request)
@@ -735,9 +777,14 @@ async def test_access(request: Request, body: CloudTestIn | None = None,
     body = body or CloudTestIn()
     acct = await _get_account(session, pr.id, provider)
     res = await _test(session, request, acct, body, provider)
+    ended = _tested_stored(acct, body, res) and _end_wait(acct, request)
     await audit.record(session, "ui", "cloud.test", user=user,
                        project_code=pr.code, detail=_test_detail(res))
     await session.commit()
+    if ended:
+        from .. import autoscale
+        autoscale.wake()
+        await broker.publish("agents", action="cloud", project=pr.code)
     return res
 
 
@@ -1069,6 +1116,32 @@ async def follow_site_policy(request: Request, project: str = Query(...),
     return await autoscale_policy.view(session, pr, _request_url(request))
 
 
+@router.post("/autoscale-try", response_model=dict)
+async def try_now(request: Request, project: str = Query(...),
+                  provider: str = Query(..., pattern=PROVIDER_RE),
+                  pr: Project = Depends(require_project("admin")),
+                  user: User = Depends(require_person),
+                  session: AsyncSession = Depends(get_session)):
+    """Skip what is left of a cloud's wait after a failed launch, for one try.
+    A person's button, once a minute: a key or a model gets 403. It launches
+    only if the fleet needs a Ghost and every maximum allows one. If it fails,
+    the next wait is longer. 409 if that cloud is not waiting."""
+    from .. import autoscale, fleetscale
+    v = await autoscale_policy.view(session, pr, _request_url(request))
+    cloud = next((c for c in v["clouds"] if c["provider"] == provider), None)
+    if not v["enabled"] or cloud is None or not cloud["waiting"]:
+        raise HTTPException(409, f"{_pname(provider)} is not waiting after a "
+                                 "failed launch")
+    if not await fleetscale.request_try(session, pr.id, provider):
+        raise HTTPException(429, "asked for less than a minute ago",
+                            headers={"Retry-After": "60"})
+    await audit.record(session, "ui", "cloud.autoscale_try", user=user,
+                       project_code=pr.code, detail=f"try {provider} now")
+    await session.commit()
+    autoscale.wake()
+    return v
+
+
 @site_router.get("/autoscale-policy", response_model=dict)
 async def get_site_policy(request: Request, _: User = Depends(require_site_admin),
                           session: AsyncSession = Depends(get_session)):
@@ -1370,14 +1443,19 @@ async def set_site_account(body: CloudAccountIn, request: Request,
         acct = CloudAccount(project_id=None, provider=provider)
     else:
         await _refuse_move(session, acct, body)
+    before = _settings(acct)
     _apply(acct, body)
     if new:
         session.add(acct)
+    ended = _settings(acct) != before and _end_wait(acct, request)
     await audit.record(session, "ui", "cloud.site_account", user=user,
                        detail=_set_detail(acct, "site"))
     await session.commit()
     await session.refresh(acct)
     await broker.publish("agents", action="cloud")
+    if ended:
+        from .. import autoscale
+        autoscale.wake()
     return _out(acct, await _live_count(session, acct.id), request)
 
 
@@ -1406,8 +1484,14 @@ async def test_site_access(request: Request, body: CloudTestIn | None = None,
     """The access test against the site account (or typed, unsaved values).
     Same answer shape as the project test; never returns the secret."""
     acct = await cloudaws.site_account(session, provider)
-    res = await _test(session, request, acct, body or CloudTestIn(), provider)
+    body = body or CloudTestIn()
+    res = await _test(session, request, acct, body, provider)
+    ended = _tested_stored(acct, body, res) and _end_wait(acct, request)
     await audit.record(session, "ui", "cloud.site_test", user=user,
                        detail=_test_detail(res))
     await session.commit()
+    if ended:
+        from .. import autoscale
+        autoscale.wake()
+        await broker.publish("agents", action="cloud")
     return res

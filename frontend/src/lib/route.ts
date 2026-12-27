@@ -112,6 +112,10 @@ export interface Route {
   /** The report editor and its selected pane, on the Reports page. */
   report?: number
   pane?: string
+  /** The file open in a repository's browser, and the line to show. Only
+   *  on the Repositories page, where `expand` names the repository. */
+  repoFile?: string
+  repoLine?: number
   /** A Ghost whose own-box terminal is open, by agent id. The same shape
    *  as `finding` — presence is the whole signal — and the same reason: a
    *  terminal is something open ON TOP of the Ghosts view, not an asset
@@ -131,14 +135,11 @@ export interface Route {
    *  what lets a pasted link reopen the exact session a teammate was on,
    *  not just the host. Absent means "the newest / a fresh one". */
   session?: number
-  /** The agentic testing session open on AI -> Sessions, by id. Not
-   *  `session`: that key is a shell in the terminal, a different record.
-   *  Also what the launch icon on Targets and Services lands on, opened
-   *  or newly started: it carries the id here and Sessions opens that one
-   *  rather than the list. */
-  agenticSession?: number
-  /** The task open on AI -> Tasks, by id. */
+  /** The task open on AI -> Tasks, by id. `?agenticSession=` on the old
+   *  `/sessions` page named the same records and is read as this. */
   aitask?: number
+  /** Whose session an open AI task shows: a job id, or `oversight`. */
+  agent?: string
 }
 
 /**
@@ -168,7 +169,7 @@ export const GLOBAL_VIEWS = ['projects', 'config', 'users', 'profile',
  *  screen and is global: `/projects/ACME/config` would read as a
  *  per-project copy of the deployment settings, and `/config` is already
  *  that page. */
-export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 'services', 'web', 'software', 'vulns',
+export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 'services', 'web', 'software', 'repositories', 'vulns',
                              // The exploration coverage ledger: which
                              // in-scope hosts have been looked at. Scoped,
                              // because the denominator is one engagement's
@@ -178,10 +179,11 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              // intent -> fact -> finding steps and how they
                              // link. Scoped, beside its coverage summary.
                              'lineage',
-                             // The agent's missions on this project.
+                             // The agent's tasks, across a project or on
+                             // one target or service.
                              'aitasks',
-                             // Agentic testing sessions.
-                             'sessions',
+                             // The rules that hold or refuse the agent's calls.
+                             'approval-rules',
                              'credentials', 'reports', 'ghosts',
                              'ghost-debug', 'import', 'settings',
                              // Shell sessions a Ghost caught. Scoped,
@@ -189,6 +191,8 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              'c2',
                              // Everything that happened, newest first.
                              'timeline',
+                             // Deleted targets, findings and reports.
+                             'trash',
                              // The agent's conversations filling a page.
                              // Not in the nav: it is reached from the
                              // panel's pop-out, which opens it in a window
@@ -204,7 +208,11 @@ export type View = GlobalView | ScopedView
 const GLOBAL: ReadonlySet<string> = new Set(GLOBAL_VIEWS)
 const SCOPED: ReadonlySet<string> = new Set(SCOPED_VIEWS)
 
+/** Pages that became part of another. `build` writes the new one. */
+const MOVED: Readonly<Record<string, View>> = { sessions: 'aitasks' }
+
 function asView(s: string): View | null {
+  if (Object.hasOwn(MOVED, s)) return MOVED[s]
   return GLOBAL.has(s) || SCOPED.has(s) ? (s as View) : null
 }
 
@@ -308,12 +316,19 @@ export function parse(pathname: string, search?: string): Route {
   if (Number.isInteger(jail) && jail > 0) r.jail = jail
   const sessionId = Number(q.get('session'))
   if (Number.isInteger(sessionId) && sessionId > 0) r.session = sessionId
+  if (r.view === 'repositories' && r.expand) {
+    const file = q.get('repoFile')
+    const line = Number(q.get('repoLine'))
+    if (file) r.repoFile = file
+    if (file && Number.isSafeInteger(line) && line > 0) r.repoLine = line
+  }
   // Each belongs to one page, so it does not outlive leaving it.
-  const agenticSession = Number(q.get('agenticSession'))
-  if (r.view === 'sessions' && Number.isSafeInteger(agenticSession)
-      && agenticSession > 0) r.agenticSession = agenticSession
-  const aitask = Number(q.get('aitask'))
-  if (r.view === 'aitasks' && Number.isSafeInteger(aitask) && aitask > 0) r.aitask = aitask
+  const aitask = Number(q.get('aitask') ?? q.get('agenticSession'))
+  if (r.view === 'aitasks' && Number.isSafeInteger(aitask) && aitask > 0) {
+    r.aitask = aitask
+    const agent = q.get('agent')
+    if (agent && /^(oversight|[1-9]\d{0,14})$/.test(agent)) r.agent = agent
+  }
   if (r.view === 'reports') {
     const report = Number(q.get('report'))
     if (Number.isInteger(report) && report > 0) {
@@ -402,6 +417,7 @@ function scopedRest(out: Route & { pathFinding?: number }, rest: string[]): Rout
 export function isAlias(pathname: string): boolean {
   const parts = pathname.split('/').map(clean).filter(Boolean)
   if (parts.length === 0) return false
+  if (Object.hasOwn(MOVED, (parts[0] === 'projects' ? parts[2] ?? '' : parts[0]).toLowerCase())) return true
   if (parts[0] !== 'projects') {
     return asView(parts[0].toLowerCase()) === null
       && parsePath(pathname).project !== null
@@ -517,10 +533,15 @@ function query(r: Route, base?: string): string {
   else q.delete('jail')
   if (r.session) q.set('session', String(r.session))
   else q.delete('session')
-  if (r.view === 'sessions' && r.agenticSession) q.set('agenticSession', String(r.agenticSession))
-  else q.delete('agenticSession')
+  for (const key of ['repoFile', 'repoLine'] as const) {
+    if (r.view === 'repositories' && r.expand && r.repoFile && r[key]) q.set(key, String(r[key]))
+    else q.delete(key)
+  }
+  q.delete('agenticSession')
   if (r.view === 'aitasks' && r.aitask) q.set('aitask', String(r.aitask))
   else q.delete('aitask')
+  if (r.view === 'aitasks' && r.aitask && r.agent) q.set('agent', r.agent)
+  else q.delete('agent')
   if (r.view === 'reports' && r.report) {
     q.set('report', String(r.report))
     if (r.pane) q.set('pane', r.pane)
@@ -750,7 +771,8 @@ export function useRouteFinding(): number | null {
 export function useRouteParam(
   key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell'
     | 'jail' | 'session' | 'pane' | 'intelTarget' | 'intelFile' | 'intelLine'
-    | 'poc' | 'secret' | 'filter' | 'logic' | 'agenticSession' | 'aitask',
+    | 'poc' | 'secret' | 'filter' | 'logic' | 'aitask' | 'agent'
+      | 'repoFile' | 'repoLine',
 ): string | null {
   const read = useCallback(() => {
     const v = parse(window.location.pathname, window.location.search)[key]
@@ -894,15 +916,15 @@ export function useRouteReport(): [
 
 /** A window opened on top of a view, by record id, in the URL.
  *
- *  `?poc=` and `?secret=` on the Vulns view, `?agenticSession=` and
- *  `?aitask=` on the AI pages. The same shape as
+ *  `?poc=` and `?secret=` on the Vulns view, `?aitask=` on AI, Tasks. The
+ *  same shape as
  *  `useRouteReport`: opening is a `push`, so Back closes it; closing is
  *  a `replace` that drops the key, so the bar never carries an empty
  *  value and Back does not walk through every open-and-close. A pasted
  *  link carrying the key opens the window, because the window renders
  *  from this and nothing else. */
 export function useRouteId(
-  key: 'poc' | 'secret' | 'agenticSession' | 'aitask',
+  key: 'poc' | 'secret' | 'aitask',
 ): [number | null, (id: number | null) => void] {
   const raw = useRouteParam(key)
   const n = raw == null ? NaN : Number(raw)

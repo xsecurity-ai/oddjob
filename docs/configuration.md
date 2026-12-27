@@ -6,9 +6,9 @@
 |---|---|
 | **Start** | [Overview](../README.md) · [Full setup](setup.md) · **Configuration** · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
-| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **AI** | [Agentic usage](agentic.md) · [AI work queue](ai-queue.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Binaries](binaries.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -79,6 +79,7 @@ Secrets are write-only: an empty box means "unchanged".
 | `audit.retain_days` | 7 | Audit log |
 | `tasks.output_retain_days` | 14 | Raw output of finished tasks. Imported data stays. |
 | `llm_call_contents.retain_days` | 30 | Text of model calls. `0` records none. |
+| `trash.retention_days` | 30 | Deleted targets, findings and reports: [Trash](trash.md). `0` keeps none. A project can set its own. |
 | `events.retain_days`, `agent_debug_logs.retain_days`, `task_resource_samples.retain_days` | 0 | `0` keeps them forever. |
 
 ## Project settings
@@ -95,7 +96,8 @@ Secrets are write-only: an empty box means "unchanged".
 
 Standing orders queue work by themselves when a target appears. All are off by
 default. Each runs once per subject and passes the same scope check as a manual
-task.
+task. A site that [could not be tested](ghost-tools.md#gobuster-and-virtual-hosts)
+may be tried again after 7 days.
 
 | Field | Does |
 |---|---|
@@ -107,7 +109,8 @@ task.
 | `auto_web` | `crawl`, `gobuster` or `both`. |
 | `auto_nuclei` | `vuln`, `tech`, `both`, `confirm` or `both+confirm`. |
 | `auto_version_confirm` | Runs a nuclei check when a version matches a CVE. |
-| `auto_poc` | Has the agent write and run a nuclei proof for findings at or above a severity. |
+| `auto_poc` | Has the agent write and run a script proof for findings at or above a severity. |
+| `auto_triage` | Has the model triage new findings. On by default, once a model is set. |
 | `agentic_testing` | Has the agent test each host once its scans finish: [sessions](agentic.md#agentic-testing-sessions). |
 | `kitchen_sink` | The scanning ones at their fullest. Not `auto_poc` or `agentic_testing`. |
 

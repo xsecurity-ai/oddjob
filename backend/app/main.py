@@ -29,8 +29,10 @@ from .routers import (
     approvals,
     audit,
     auth,
+    binaries,
     browser_sessions,
     bulk,
+    bulkread,
     c2,
     campaign,
     categories,
@@ -48,16 +50,20 @@ from .routers import (
     health,
     identity_diff,
     intel,
+    llmconnections,
     logbook,
     magic,
+    mcpservers,
     meta,
     missions,
     overview,
     planner,
     projects,
+    questions,
     reports,
     reports_bulk,
     reports_draft,
+    repositories,
     research,
     rest,
     scans,
@@ -67,17 +73,21 @@ from .routers import (
     skills,
     slack_http,
     software,
+    sourcechecks,
     tags,
     targets,
     taskbulk,
     templates,
     timeline,
     toolcatalog,
+    trash,
+    validation,
     vulnfeeds,
     web,
 )
 from .routers import enumerate as enumerate_routes
 from .routers import index as api_index
+from .routers import jobs as jobs_router
 
 # Timeouts for the three AWS-bound sections of the cloud-management loop
 # (_cloud_ip_rotation). Each section is a sequence of boto3 calls run via
@@ -231,6 +241,14 @@ async def lifespan(app: FastAPI):
     from .agent.pocworker import worker as poc_worker
     poc_worker.start()
 
+    # Findings from tools and models are held until a proof has been run
+    # (app/holding.py), and the `auto_triage` standing order. Both inert
+    # without a model. `ODDJOB_VALIDATION_WORKER=0` / `ODDJOB_AI_TRIAGE=0`.
+    from .agent.validator import worker as finding_validator
+    finding_validator.start()
+    from .agent.triage import worker as ai_triage
+    ai_triage.start()
+
     # Automatic verification of secret findings (#541): every secret whose
     # kind has an allow-listed validator is checked once, serially and
     # paced, on a project Ghost; a live key is triaged true positive in
@@ -238,6 +256,13 @@ async def lifespan(app: FastAPI):
     # on `validate_secrets` (owner's decision; see app/secretautoverify.py).
     from .secretautoverify import worker as secret_autoverify
     secret_autoverify.start()
+
+    # Unpacks pulled repositories and scans the copies. See app/repos/work.py.
+    from .repos.work import worker as repo_worker
+    repo_worker.start()
+    # AI source checks, separately: a model is slow and a pull should not wait.
+    from .repos.review import worker as review_worker
+    review_worker.start()
 
     # Missions: the agent working a goal an operator gave it. Inert until
     # someone starts one. See app/agent/missions.py.
@@ -407,6 +432,8 @@ async def lifespan(app: FastAPI):
     # Tasks held by a Ghost that will never report. See app/fleetsweep.py.
     from .fleetsweep import worker as fleet_sweep
     fleet_sweep.start()
+    from .trash import worker as trash_worker
+    trash_worker.start()
 
     # Whether each model server answers, without spending tokens. See
     # app/aihealth.py.
@@ -652,6 +679,10 @@ async def lifespan(app: FastAPI):
     # to a client's host is never left open and unattended.
     from .shellwork import reap_idle_loop
     shell_reaper_task = workers.spawn("shell_reaper", reap_idle_loop())
+    from . import toolstats
+    async with _Sess() as s:
+        await toolstats.refresh(s)
+    tool_stats_task = workers.spawn("tool_stats", toolstats.loop())
 
     # A restart is the explanation for a lot of things an operator will
     # otherwise spend an hour on — a gap in the log, an agent that went
@@ -747,10 +778,12 @@ async def lifespan(app: FastAPI):
     if geoip_task is not None:
         geoip_task.cancel()
     await fleet_sweep.stop()
+    await trash_worker.stop()
     await ai_check.stop()
     nse_task.cancel()
     cloud_rotate_task.cancel()
     shell_reaper_task.cancel()
+    await toolstats.stop(tool_stats_task)
     await software_refresh.stop()
     await vendors.stop()
     await version_match.stop()
@@ -762,7 +795,11 @@ async def lifespan(app: FastAPI):
     await _ds_worker.close()
     await slack_worker.stop()
     await secret_autoverify.stop()
+    await repo_worker.stop()
+    await review_worker.stop()
     await slack_digest.stop()
+    await finding_validator.stop()
+    await ai_triage.stop()
     # Last: everything above can still be audited on its way out, and a
     # queue thrown away at shutdown is a gap in the trail that nothing
     # explains.
@@ -925,15 +962,18 @@ setup_tracing(app, metrics_enabled=_metrics_on)
 
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,
+          repositories.router, binaries.router, binaries.worker,
+          sourcechecks.router,
           explore.router, exploration.router, planner.router, actions.router,
-          settings.router, skills.router, facts.router, overview.router,
-              toolcatalog.router,
-          campaign.router, bulk.router,
+          settings.router, trash.router, skills.router, facts.router, overview.router,
+              toolcatalog.router, mcpservers.router,
+          campaign.router, bulk.router, bulkread.router,
           scans.router, web.router, identity_diff.router, domains.router, agent.router,
           rest.router, api_index.router,
           # Before `agents`, whose `/tasks/{task_id}` would take "failures".
           taskbulk.router, agents.router, enumerate_routes.router,
-          approvals.router, missions.router, sessions.router,
+          approvals.router, questions.router, missions.router, sessions.router,
+          jobs_router.router, llmconnections.router,
           browser_sessions.router,
           c2.router,
           cloud.router, cloud.site_router,
@@ -944,6 +984,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           exports.router,
           health.router, intel.router,
           logbook.router,
+          validation.router,
           decepticon.router,
           tags.router,
           categories.router,
@@ -1079,8 +1120,10 @@ if _DIST.is_dir():
     SPA_ROUTES = ("projects", "targets", "services", "web", "vulns",
                   "coverage", "lineage", "credentials", "reports", "import",
                   "config", "users", "profile", "ghosts", "ghost-debug",
-                  "settings", "health", "agent", "c2", "timeline", "software", "intel",
-                  "skills", "overview", "tools", "aitasks", "sessions", "approvals")
+                  "settings", "health", "agent", "c2", "timeline", "trash", "software", "intel",
+                  "repositories",
+                  "skills", "overview", "tools", "aitasks", "sessions", "approvals",
+                  "approval-rules")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(request: Request, full_path: str):

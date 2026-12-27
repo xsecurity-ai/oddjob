@@ -6,7 +6,7 @@ keywords: [security rules, firebaseio, appspot, onCall, onRequest, App Check, GC
 triggers:
   - fingerprint:firebase
 roe_tier: operator-go
-version: "1.0.0"
+version: "1.1.0"
 ---
 
 # Firebase application testing
@@ -20,6 +20,23 @@ A script bundle or mobile app contains a Firebase configuration (`projectId`, `s
 - Record `projectId`, the database URL and the bucket. Buckets often follow `<project>.appspot.com` or `<project>.firebasestorage.app`.
 - With source, read `firebase.json` and the rules files it names. If no rules file is in the tree, the live rules are unmanaged: say so and rely on live tests.
 - Get tokens for anonymous sign-in (if enabled), test user A and test user B.
+
+### From an Android app
+A person unpacks the package; Ghosts have no task for it. The settings are in resources, not only in code:
+
+```
+apktool d -s app.apk -o app/
+grep -nE 'google_api_key|google_app_id|firebase_database_url|google_storage_bucket|gcm_defaultSenderId|project_id' app/res/values/strings.xml
+unzip -l app.apk | grep -iE 'google-services|firebase|assets/'
+```
+
+- Hybrid apps keep it in `assets/`: look in the script bundle for `initializeApp(`. Flutter apps hold it as strings in `libapp.so`.
+- An app may hold more than one project, such as test and production. Confirm each is the client's before sending anything.
+- Function names appear next to `getHttpsCallable(` or `httpsCallable(`. The address is `https://<region>-<project>.cloudfunctions.net/<name>`.
+- An API key limited to the app's package name can still answer when the caller sends the same `X-Android-Package` and `X-Android-Cert` headers. That limit is not a sign-in.
+
+### Who can get an account?
+Rules that only ask for a signed-in user are as strong as sign-up. Using an address you own, check whether anonymous sign-in and open sign-up work, when the app itself offers neither. One account is enough. If it works, repeat the tests below with that token, and remove the account afterwards.
 
 ## What to test
 Write only to documents and files that your test accounts created, under a unique name. Remove them afterwards.

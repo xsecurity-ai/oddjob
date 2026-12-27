@@ -27,7 +27,7 @@ import (
 // in the agent's cgroup and counts against the same limit.
 var childKinds = map[string]bool{
 	"nuclei": true, "nuclei_tech": true, "nuclei_confirm": true,
-	"nuclei_dast": true, "screenshot": true, "semgrep": true,
+	"nuclei_dast": true, "screenshot": true, "xss": true, "browse": true, "semgrep": true,
 	"trufflehog": true, "osv": true,
 }
 

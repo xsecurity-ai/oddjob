@@ -35,6 +35,7 @@ import logging
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import pocapproval, pocscript
 from ..db import SessionLocal
 from ..events import broker
 from ..hosts import url_args
@@ -80,9 +81,11 @@ async def _next(session: AsyncSession, project_id: int,
     is waiting on and the sweep is a backlog.
     """
     has_poc = select(Poc.id).where(Poc.vuln_id == Vuln.id).exists()
+    # A legacy nuclei template is never run, so it is never retested.
     poc_validated = select(Poc.id).where(
         Poc.vuln_id == Vuln.id,
-        Poc.validated_at.is_not(None))
+        Poc.language.in_(pocscript.SCRIPT_LANGUAGES),
+        Poc.validated_at.is_not(None)).exists()
     wanted = [Vuln.severity.in_(severities)] if severities else []
     return (await session.execute(
         select(Vuln)
@@ -98,7 +101,8 @@ async def _next(session: AsyncSession, project_id: int,
 async def _poc_for(session: AsyncSession, vuln: Vuln) -> Poc | None:
     """The PoC bound to this finding, if any."""
     return (await session.execute(
-        select(Poc).where(Poc.vuln_id == vuln.id)
+        select(Poc).where(Poc.vuln_id == vuln.id,
+                          Poc.language.in_(pocscript.SCRIPT_LANGUAGES))
         .order_by(Poc.validated_at.desc())
         .limit(1))).scalars().first()
 
@@ -115,7 +119,9 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
             return "empty"
 
         poc = await _poc_for(session, vuln)
-        if poc is None:
+        if poc is None or not pocscript.approved(poc) or (
+                poc.auto_approved
+                and (await pocapproval.ruling(session, poc, project_id))[0]):
             return "skipped"
 
         # Queue a retest task. The Ghost runs it and the verdict comes home.
@@ -126,7 +132,8 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
             kind="poc", priority=PRIORITY, status="queued",
             args=json.dumps({"poc_id": poc.id, **url_args(poc.target_url or target.host),
                              "template": poc.template,
-                             "language": poc.language or "nuclei",
+                             "language": poc.language,
+                             "unattended": poc.auto_approved,
                              "needs_secret": poc.needs_secret,
                              "retest": True})))
         await session.commit()

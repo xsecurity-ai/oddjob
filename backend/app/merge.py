@@ -33,7 +33,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import audit
+from . import audit, findingtraffic
 from . import tags as tags_mod
 from .addresses import attach, normalise_address
 from .intel.access import IntelError
@@ -516,6 +516,10 @@ async def _merge(session: AsyncSession, src: Target, dst: Target,
     await session.execute(select(TargetShare.id).where(TargetShare.target_id.in_(ids))
                           .order_by(TargetShare.id).with_for_update(nowait=nowait))
     p = await plan(session, src, dst)
+    from .trash import busy
+    if await busy(session, ids):
+        p.warnings.append("these targets are not both available: one is on its way "
+                          "to or from the trash")
     if refused(p):
         return p
 
@@ -549,14 +553,18 @@ async def _merge(session: AsyncSession, src: Target, dst: Target,
     dst_hashes = dict((await session.execute(
         select(WebAddress.exchange_hash, WebAddress.id)
         .where(WebAddress.target_id == dst.id))).all())
-    duplicate_web = {}
+    duplicate_web, dropped = {}, []
     for w in (await session.execute(
             select(WebAddress).where(WebAddress.target_id == src.id))).scalars():
         if w.exchange_hash in dst_hashes:
             duplicate_web[w.id] = dst_hashes[w.exchange_hash]
-            await session.delete(w)
+            dropped.append(w)
         else:
             w.target_id = dst.id
+    # A finding shown by a duplicate is shown by the one that stays.
+    await findingtraffic.replaced(session, duplicate_web)
+    for w in dropped:
+        await session.delete(w)
     # The planners' origin index (`webtargets.discoverable`) learns of new
     # exchanges by id, and a moved exchange keeps its id -- so tell it the
     # survivor's history changed, or the origins it just inherited would
@@ -623,6 +631,9 @@ async def _merge(session: AsyncSession, src: Target, dst: Target,
         await session.execute(
             update(model).where(model.target_id == src.id)
             .values(target_id=dst.id))
+
+    from .trash import moved
+    await moved(session, src.id, dst.id)
 
     await _merge_intel(session, src, dst, actor, p, duplicate_web)
 

@@ -206,7 +206,7 @@ func startWithCapture(parent context.Context, o Options, capture func(args []str
 	}
 	closeProxy := func() {}
 	if o.Origin != "" {
-		proxy, done, err := scopedProxy(parent, o.Origin)
+		proxy, done, err := scopedProxy(parent, o.Origin, nil)
 		if err != nil {
 			return nil, nil, err
 		}

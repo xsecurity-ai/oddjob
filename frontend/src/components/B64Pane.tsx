@@ -12,15 +12,15 @@
  */
 import { Box, Chip, Stack, Typography, alpha } from '@mui/material'
 import type { Decoded } from '../lib/b64'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
-const KIND_COLOR: Record<string, string> = {
+const KIND_COLOR: Record<string, string> = themed(() => ({
   pem: neon.red,
   json: neon.yellow,
   url: neon.yellow,
   binary: neon.muted,
   text: neon.muted,
-}
+}))
 
 /** How much of the decoded text to show. A base64 blob in a bundle
  *  can be a whole embedded font; the first page answers the

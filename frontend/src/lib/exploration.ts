@@ -129,9 +129,11 @@ export interface FrontierOut {
 export const explorationApi = {
   coverage: (project: string) => req<CoverageOut>(
     `/api/exploration/coverage?${new URLSearchParams({ project })}`),
-  lineage: (project: string, host?: string) => req<LineageOut>(
-    `/api/exploration/lineage?${new URLSearchParams({
-      project, ...(host ? { host } : {}) })}`),
+  /** `threads` narrows it to what those AI threads recorded. */
+  lineage: (project: string, host?: string, threads: number[] = []) => req<LineageOut>(
+    `/api/exploration/lineage?${new URLSearchParams([
+      ['project', project], ...(host ? [['host', host]] : []),
+      ...threads.map((t) => ['session_id', String(t)])])}`),
   frontier: (project: string, limit = 50) => req<FrontierOut>(
     `/api/exploration/frontier?${new URLSearchParams({
       project, limit: String(limit) })}`),

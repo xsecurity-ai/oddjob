@@ -29,12 +29,13 @@ from ..models import (
 )
 from ..scopegate import as_host, task_hosts
 from ..targetshare import in_project
+from ..tasking import NOT_TESTED
 
 log = logging.getLogger("oddjob.writeback")
 
 #: These usually write their own entry when their result arrives, and that
 #: one replaces ours. A run that failed writes none, so ours stays.
-_OWN_ENTRY = frozenset({"poc", "replay", "browser_replay", "secret_validate"})
+_OWN_ENTRY = frozenset({"poc", "replay", "browse", "browser_replay", "secret_validate"})
 #: A sweep is not worth an entry on every one of hundreds of hosts.
 MAX_HOSTS = 20
 
@@ -99,7 +100,8 @@ async def finished(session: AsyncSession, task_id: int) -> None:
         t = (await session.execute(
             select(AgentTask).where(AgentTask.id == task_id)
             .execution_options(populate_existing=True))).scalar_one_or_none()
-        if t is None or t.status not in ("done", "failed", "cancelled"):
+        if t is None or t.status not in (
+                "done", "failed", "cancelled", NOT_TESTED):
             return
         rows = (await session.execute(select(LogbookEntry).where(
             LogbookEntry.auto_key.like(f"ai-task:{t.id}:%")))).scalars().all()
@@ -118,11 +120,14 @@ async def finished(session: AsyncSession, task_id: int) -> None:
         hidden = redact.sensitive(t.kind, t.args)
         said = (t.error if t.status != "done" else t.summary) or "no summary given"
         # A scan that did not finish is a fact about the tool, not the host.
-        outcome = "inconclusive" if t.status == "failed" else "info"
+        outcome = ("inconclusive" if t.status in ("failed", NOT_TESTED)
+                   else "info")
         detail = {"done": "Ran. ", "failed": "Did not complete, so it says "
                   "nothing about the host. ",
+                  NOT_TESTED: "Ran, but the site gives no answer that can be "
+                  "judged. ",
                   "cancelled": "Cancelled before it finished. "}[t.status]
-        action = f"{t.kind} {t.status}, queued by the assistant (task {t.id})"
+        action = f"{t.kind} {t.status.replace('_', ' ')}, queued by the assistant (task {t.id})"
         for e in rows:
             text = redact.MASK if hidden else await _said(session, e.target_id, said, 2000)
             await _rewrite(session, e, action=action, outcome=outcome,

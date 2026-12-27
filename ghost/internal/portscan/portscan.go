@@ -84,6 +84,9 @@ var (
 	}
 )
 
+// Routable6 reports whether this host has a route to an IPv6 address.
+func Routable6(ctx context.Context, a netip.Addr) bool { return routable6(ctx, a) }
+
 func is6(a netip.Addr) bool { return a.Is6() && !a.Is4In6() }
 
 const (

@@ -28,7 +28,7 @@
  * Opening a capture is a link to the existing packet view, which fetches
  * the bytes on demand and decides who may see them.
  */
-import { useState, type ReactNode } from 'react'
+import { Suspense, lazy, useState, type ReactNode } from 'react'
 import {
   Alert, Box, Button, CircularProgress, Collapse, Dialog, DialogActions,
   DialogContent, DialogTitle, MenuItem, Stack, TextField, Typography, alpha,
@@ -44,8 +44,9 @@ import {
   EMPTY_DRAFT, OUTCOME_OPTIONS, PROVENANCE, REACHABILITY, SOURCE, SOURCE_OPTIONS,
   draftBody, draftProblem, endpointLabel, observedAtLocal, observedOn, type WafDraft,
 } from '../lib/waf'
-import { PacketModal } from './PacketModal'
 import { neon } from '../theme'
+
+const PacketModal = lazy(() => import('./PacketModal').then((m) => ({ default: m.PacketModal })))
 
 /* This window predates the shared type/icon scales and paints its own
  * small print; these are its local sizes, taken from the ones already on
@@ -586,7 +587,7 @@ export function WafEvidence({ project, host, target, canWrite }: {
         // the listing carries no body and this record carries no copy --
         // behind the permission it already enforces. It renders the saved
         // bytes and fetches nothing from the target.
-        <PacketModal id={packet} onClose={() => setPacket(null)} />
+        <Suspense fallback={null}><PacketModal id={packet} onClose={() => setPacket(null)} /></Suspense>
       )}
     </Box>
   )

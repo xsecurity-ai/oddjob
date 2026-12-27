@@ -31,13 +31,15 @@ from pydantic import (
     model_validator,
 )
 from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import fingerprints
+from . import assetversions, fingerprints, heap
 from .assetnames import is_asset_product
 from .cooperate import Slicer
 from .models import KnownSoftware, Service, Target, WebAddress, WebAsset, utcnow
+from .softwarenorm import real_name
 from .targetshare import in_project
 from .webtargets import fence, settle
 
@@ -605,72 +607,282 @@ def _as_imported(d: Deployment, evidence: dict[str, Evidence]) -> bool:
         for i in d.evidence_ids if i in evidence)
 
 
+@dataclass(slots=True)
+class FalseProduct:
+    """What one dossier loses: deployments that name a file, not a product."""
+    id: int
+    revision: int
+    #: As stored, so that what is removed can be kept.
+    document: str
+    drop: list[Deployment]
+    evidence: list[Evidence]
+    #: The dossier without them, or None when nothing is left of it.
+    left: Dossier | None
+    #: The product that a scanner's label means: they go there.
+    move_to: str | None = None
+
+
+def _file_name_only(e: Evidence, name: str) -> bool:
+    """Whether a "Web asset N" observation is of a file and not of a product.
+
+    Judged on what the observation says itself, so it holds when the asset has
+    since been deleted, or its name cleared."""
+    if not e.source.startswith("Web asset ") or "\nVersion re" in e.detail:
+        return False                 # a banner or a person said what it is
+    claimed = e.claim.removeprefix(f"Reported {name}; version ").partition(
+        ". Not independently verified.")[0]
+    return not is_asset_product(name, None if claimed == "unknown" else claimed,
+                                e.applies_to)
+
+
+def _list_only(e: Evidence, name: str) -> bool:
+    """Whether a "Service N" observation is of a list stored as one product.
+
+    On what it says itself, for a service that has changed since. What was
+    written after lists were split says `_SPLIT` and is of one product."""
+    lead = "Stored service product: "
+    if not (e.source.startswith("Service ") and e.detail.startswith(lead)):
+        return False
+    product = e.detail.removeprefix(lead).partition("\nReported version: ")[0]
+    return name_key(product) == name_key(name) and split_products(product) != [product]
+
+
+def _label_for(name: str) -> str | None:
+    """The product, when `name` is a scanner's label for one."""
+    if split_products(name) != [name] or name_key(real := real_name(name)) == name_key(name):
+        return None
+    return real
+
+
+@dataclass(frozen=True, slots=True)
+class _Rules:
+    """What makes an observation one of a false product.
+
+    `bad` and `listed` hold (source, name key): a service or asset that says
+    something else now was still right about the product it named before."""
+    bad: frozenset[tuple[str, str]]
+    listed: frozenset[tuple[str, str]]
+    #: Also judge an observation on what it says itself.
+    every: bool
+
+    def reject(self, e: Evidence, name: str) -> bool:
+        said = (e.source, name_key(name))
+        return (said in self.bad
+                or (said in self.listed and not e.detail.startswith(_SPLIT))
+                or (self.every and (_file_name_only(e, name) or _list_only(e, name))))
+
+
+def _take(rid: int, revision: int, document: str, doc: Dossier, drop: list[Deployment],
+          junk: set[str], move_to: str | None) -> FalseProduct:
+    gone = {d.id for d in drop}
+    doc.deployments = [d for d in doc.deployments if d.id not in gone]
+    kept = {i for x in (*doc.deployments, *doc.attempts, *doc.fingerprints)
+            for i in x.evidence_ids}
+    lost = [e for e in doc.evidence if e.id not in kept and e.id in junk]
+    doc.evidence = [e for e in doc.evidence if e.id in kept or e.id not in junk]
+    return FalseProduct(rid, revision, document, drop, lost,
+                        None if _is_empty(doc) else doc, move_to)
+
+
+def _is_empty(doc: Dossier) -> bool:
+    return not (doc.deployments or doc.evidence or doc.attempts or doc.fingerprints
+                or doc.summary or doc.vendor or doc.components or doc.research_question
+                or doc.references or doc.completion_criteria or doc.sample)
+
+
+#: One in every deployment of a stored dossier, and nowhere else: a quote
+#: inside a string is escaped.
+_PER_DEPLOYMENT = '"unknowns":'
+_EVIDENCE = '"evidence":['
+_decode = json.JSONDecoder().raw_decode
+
+
+def _stored_evidence(document: str):
+    """The evidence of a stored dossier, without building the rest of it."""
+    at = document.find(_EVIDENCE)
+    while at >= 0:
+        items, at = _decode(document, at + len(_EVIDENCE) - 1)
+        yield from (e for e in items if isinstance(e, dict) and "claim" in e)
+        at = document.find(_EVIDENCE, at)
+
+
+def _judge(rid: int, revision: int, name: str, document: str,
+           rules: _Rules) -> FalseProduct | None:
+    """Pure CPU, for `dossier_cpu`."""
+    move_to = _label_for(name) if rules.every else None
+    # Most dossiers have nothing to lose, and this says so at a fraction of
+    # the time and memory that the model's ten thousand objects take.
+    if move_to is None and not any(rules.reject(Evidence.model_construct(**e), name)
+                                   for e in _stored_evidence(document)):
+        return None
+    doc = Dossier.model_validate_json(document)
+    junk = {e.id for e in doc.evidence if _pristine(e, doc.name)
+            and (move_to is not None or rules.reject(e, doc.name))}
+    by_id = {e.id: e for e in doc.evidence}
+    drop = [d for d in doc.deployments
+            if d.evidence_ids and set(d.evidence_ids) <= junk and _untouched(d)
+            and _as_imported(d, by_id)]
+    return _take(rid, revision, document, doc, drop, junk, move_to) if drop else None
+
+
+#: Dossiers with nothing to remove, as (id, revision, rules), with their number
+#: of deployments: not read again by the next preview, or by the next call of a
+#: cleanup that ran out of time.
+_NOTHING_MAX = 50_000
+_nothing: OrderedDict[tuple[int, int, int], int] = OrderedDict()
+#: Characters of documents read between two returns of freed memory.
+_TRIM_EVERY = 64 * 2**20
+
+
+async def false_products(session: AsyncSession, project_id: int, *,
+                         every: bool = False, counted: dict[int, int] | None = None):
+    """Yield a `FalseProduct` per dossier with something to remove. Reads only.
+
+    Only deployments whose every piece of evidence is a rejected observation
+    and that nobody has worked on. `every` is the reviewed cleanup: it also
+    judges observations whose asset or service is gone or has changed, and
+    scanner labels. An import by itself removes none of those. It reads every
+    dossier once, and `counted` gets the deployments of each."""
+    bad: set[tuple[str, str]] = set()
+    listed: set[tuple[str, str]] = set()
+    slicer = Slicer()
+    async for aid, url, name, version, source in await session.stream(select(
+            WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version,
+            WebAsset.version_source,
+    ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None))
+            .execution_options(yield_per=2000)):
+        await slicer.tick()
+        if not assetversions.names_product(name, version, url, source):
+            bad.add((f"Web asset {aid}", name_key(name)))
+    async for sid, product in await session.stream(select(Service.id, Service.product).join(
+            Target).where(in_project(project_id), Service.product.is_not(None))
+            .execution_options(yield_per=2000)):
+        await slicer.tick()
+        if product.strip() and not _names_something(product):
+            bad.add((f"Service {sid}", name_key(product)))
+        elif split_products(product) != [product]:
+            # Imported as one product before lists were split; what was
+            # written since the split says so and is kept.
+            listed.add((f"Service {sid}", name_key(product)))
+    if not (bad or listed or every):
+        return
+    names = {key for _, key in bad | listed}
+    ids = {r.id: r.revision for r in await session.execute(select(
+        KnownSoftware.id, KnownSoftware.name_key, KnownSoftware.revision)
+        .where(KnownSoftware.project_id == project_id)) if every or r.name_key in names}
+    rules = _Rules(frozenset(bad), frozenset(listed), every)
+    sig, read = hash((rules.bad, rules.listed, every)), 0
+    try:
+        for rid in sorted(ids):
+            await slicer.tick()
+            known = _nothing.get((rid, ids[rid], sig))
+            if known is not None:
+                if counted is not None:
+                    counted[rid] = known
+                continue
+            row = (await session.execute(select(
+                KnownSoftware.revision, KnownSoftware.name, KnownSoftware.document)
+                .where(KnownSoftware.id == rid))).first()
+            if row is None:
+                continue
+            read += len(row.document)
+            f = await dossier_cpu(_judge, rid, row.revision, row.name, row.document, rules)
+            deployments = row.document.count(_PER_DEPLOYMENT)
+            if counted is not None:
+                counted[rid] = deployments
+            if f is None:
+                _nothing[(rid, row.revision, sig)] = deployments
+                while len(_nothing) > _NOTHING_MAX:
+                    _nothing.popitem(last=False)
+            del row
+            if f is not None:
+                yield f
+                del f
+            if read > _TRIM_EVERY:
+                heap.trim()
+                read = 0
+    finally:
+        if read > _TRIM_EVERY // 8:
+            heap.trim()
+
+
+async def move_label(session: AsyncSession, project_id: int, f: FalseProduct
+                     ) -> tuple[FalseProduct | None, dict]:
+    """Give the product that a label means what the label's row has.
+
+    -> (`f`, less what found no room there; what was added). An endpoint that
+    the product has already is not added. In the caller's transaction, before
+    `remove_false_product`."""
+    key = name_key(f.move_to)
+    _doc, blank = await revalidate(Dossier(name=f.move_to))
+    await session.execute(insert(KnownSoftware).values(
+        project_id=project_id, name=f.move_to, name_key=key, document=blank, revision=1)
+        .on_conflict_do_nothing(index_elements=["project_id", "name_key"]))
+    row = (await session.execute(select(KnownSoftware.id, KnownSoftware.document).where(
+        KnownSoftware.project_id == project_id, KnownSoftware.name_key == key)
+        .with_for_update())).one()
+    doc = await parse_dossier(row.document)
+    have = {d.endpoint for d in doc.deployments}
+    seen = {e.id for e in doc.evidence}
+    by_id = {e.id: e for e in f.evidence}
+    old = json.loads(f.document)["name"]
+    stay: set[str] = set()
+    moved: dict = {"to": doc.name, "deployments": [], "evidence": []}
+    for d in f.drop:
+        if d.endpoint in have:
+            continue
+        of = [by_id[i] for i in d.evidence_ids if i in by_id]
+        # Evidence that something else on the label's row still points to.
+        if len(of) < len(d.evidence_ids) or max(
+                len(doc.evidence) + len(of), len(doc.deployments) + 1) > _OBSERVATION_LIST_CAP:
+            stay.add(d.id)
+            continue
+        for e in of:
+            version = e.claim.removeprefix(f"Reported {old}; version ").partition(
+                ". Not independently verified.")[0]
+            if add_observation(doc, e.applies_to, None if version == "unknown" else version,
+                               e.source, e.recorded_at, e.detail, seen_ev=seen):
+                moved["evidence"].append(e.id)
+        moved["deployments"].append(d.id)
+    if moved["deployments"]:
+        _doc, document = await revalidate(doc)
+        await session.execute(update(KnownSoftware).where(KnownSoftware.id == row.id).values(
+            document=document, revision=KnownSoftware.revision + 1, updated_at=utcnow())
+            .execution_options(synchronize_session=False))
+    if stay:
+        drop = [d for d in f.drop if d.id not in stay]
+        if not drop:
+            return None, moved
+        f = _take(f.id, f.revision, f.document, await parse_dossier(f.document), drop,
+                  {i for d in drop for i in d.evidence_ids}, f.move_to)
+    return f, moved
+
+
+async def remove_false_product(session: AsyncSession, f: FalseProduct) -> bool:
+    """Write one. Revision-guarded, so a concurrent edit wins; the caller
+    commits. -> whether it was written."""
+    mine = (KnownSoftware.id == f.id, KnownSoftware.revision == f.revision)
+    if f.left is None:
+        done = await session.execute(delete(KnownSoftware).where(*mine))
+    else:
+        _doc, document = await revalidate(f.left)
+        done = await session.execute(update(KnownSoftware).where(*mine).values(
+            document=document, revision=f.revision + 1, updated_at=utcnow())
+            .execution_options(synchronize_session=False))
+    return done.rowcount == 1
+
+
 async def prune_false_products(session: AsyncSession, project_id: int) -> int:
     """Remove what earlier imports took for products and are not. -> count.
 
-    Only deployments whose every piece of evidence is a rejected observation
-    and that nobody has worked on; a dossier left with nothing at all goes.
-    Revision-guarded, so a concurrent edit wins."""
-    bad: set[str] = set()
-    listed: set[str] = set()
-    names: set[str] = set()
-    slicer = Slicer()
-    for aid, url, name, version in await session.execute(select(
-            WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version,
-    ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None))):
-        await slicer.tick()
-        if not is_asset_product(name, version, url):
-            bad.add(f"Web asset {aid}")
-            names.add(name_key(name))
-    for sid, product in await session.execute(select(Service.id, Service.product).join(
-            Target).where(in_project(project_id), Service.product.is_not(None))):
-        await slicer.tick()
-        if product.strip() and not _names_something(product):
-            bad.add(f"Service {sid}")
-            names.add(name_key(product))
-        elif (parts := split_products(product)) != [product]:
-            # Imported as one product before lists were split; what was
-            # written since the split says so and is kept.
-            listed.add(f"Service {sid}")
-            names.update(name_key(n) for n in (product, *parts))
-    if not (bad or listed):
-        return 0
-    ids = [rid for rid, key in await session.execute(select(
-        KnownSoftware.id, KnownSoftware.name_key).where(
-        KnownSoftware.project_id == project_id)) if key in names]
-    removed = 0
-    for rid in ids:
-        await slicer.tick()
-        row = (await session.execute(select(KnownSoftware.revision, KnownSoftware.document)
-                                     .where(KnownSoftware.id == rid))).first()
-        if row is None:
-            continue
-        doc = await parse_dossier(row.document)
-        junk = {e.id for e in doc.evidence if _pristine(e, doc.name) and (
-            e.source in bad or (e.source in listed and not e.detail.startswith(_SPLIT)))}
-        by_id = {e.id: e for e in doc.evidence}
-        drop = [d for d in doc.deployments
-                if d.evidence_ids and set(d.evidence_ids) <= junk and _untouched(d)
-                and _as_imported(d, by_id)]
-        if not drop:
-            continue
-        gone = {d.id for d in drop}
-        doc.deployments = [d for d in doc.deployments if d.id not in gone]
-        kept = {i for x in (*doc.deployments, *doc.attempts, *doc.fingerprints)
-                for i in x.evidence_ids}
-        doc.evidence = [e for e in doc.evidence if e.id in kept or e.id not in junk]
-        mine = (KnownSoftware.id == rid, KnownSoftware.revision == row.revision)
-        if not (doc.deployments or doc.evidence or doc.attempts or doc.fingerprints
-                or doc.summary or doc.vendor or doc.components or doc.research_question
-                or doc.references or doc.completion_criteria or doc.sample):
-            done = await session.execute(delete(KnownSoftware).where(*mine))
-        else:
-            _doc, document = await revalidate(doc)
-            done = await session.execute(update(KnownSoftware).where(*mine).values(
-                document=document, revision=row.revision + 1, updated_at=utcnow())
-                .execution_options(synchronize_session=False))
-        if done.rowcount == 1:
-            removed += len(drop)
+    What goes is kept in `software_cleanups`, like a cleanup somebody asked
+    for (app/softwareclean.py)."""
+    from .softwareclean import keep
+    removed, run = 0, uuid4().hex
+    async for f in false_products(session, project_id):
+        if await remove_false_product(session, f):
+            keep(session, project_id, run, "Oddjob", f)
+            removed += len(f.drop)
         await session.commit()
     return removed
 
@@ -691,7 +903,7 @@ async def service_observations(session: AsyncSession, project_id: int):
         endpoint = f"{host}:{port}/{protocol}"
         names = split_products(product)
         listed = names != [product]
-        for name in names:
+        for name in dict.fromkeys(real_name(n) for n in names):
             # One version for a list belongs to one of them, and nothing
             # says which: it is quoted as evidence and claimed by none.
             yield Observation(
@@ -731,7 +943,7 @@ def web_row_observations(wid: int, url: str, raw: str | None, sources: str | Non
     host, port = url_host_port(url)
     for name, version, source, detail, label in detections(wid, extra, sources):
         explained.add(label)
-        out.append(Observation(name, url, version, source, observed, detail,
+        out.append(Observation(real_name(name), url, version, source, observed, detail,
                                kind="nuclei" if source.startswith("Nuclei") else "rule",
                                host=host, port=port))
     if not raw:
@@ -750,7 +962,7 @@ def web_row_observations(wid: int, url: str, raw: str | None, sources: str | Non
         name, sep, version = label.rpartition(":")
         if not sep or not version[:1].isdigit():
             name, version = label, ""
-        out.append(Observation(name, url, version, f"Web exchange {wid}", observed, (
+        out.append(Observation(real_name(name), url, version, f"Web exchange {wid}", observed, (
             f"Technology label: {label}\nSource: {sources or 'not recorded'}"),
             kind="tech", host=host, port=port))
     return out
@@ -761,15 +973,22 @@ async def asset_observations(session: AsyncSession, project_id: int):
     slicer = Slicer()
     rows = await session.execute(select(
         WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version, WebAsset.updated_at,
+        WebAsset.version_source, WebAsset.version_evidence,
     ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None)))
-    for aid, url, name, version, observed in rows:
+    for aid, url, name, version, observed, source, evidence in rows:
         await slicer.tick()
         # A bundler's hash, a video ID or a number is not a product (#13);
         # older rows and older ghosts still carry such names.
-        if is_asset_product(name, version, url):
+        if assetversions.names_product(name, version, url, source):
             host, port = url_host_port(url)
+            # Said only where there is something to say: the text is part of
+            # an observation's id, and a new one is a new observation.
+            basis = {"header": "\nVersion read from the file's own header.",
+                     "person": f"\nVersion recorded by hand: {_clip(evidence, 2000)}",
+                     }.get(source or "", "")
             yield Observation(name, url, version, f"Web asset {aid}", observed, (
                 f"Library inferred from asset: {name}\nReported version: {version or 'unknown'}"
+                f"{basis}"
                 "\nA library reference does not establish ownership of its hosting server."),
                 kind="asset", host=host, port=port)
 
@@ -853,6 +1072,9 @@ def add_observation(doc: Dossier, endpoint: str, version: str | None,
         # New observations may contradict a human assessment. Keep the claim
         # intact and add evidence for review instead of silently replacing it.
         deployment.evidence_ids.append(eid)
+        # Filling in a version nobody had is not replacing a claim.
+        if version and deployment.version == "Unknown" and _untouched(deployment):
+            deployment.version = version
     return True
 
 
@@ -901,6 +1123,10 @@ async def retract_versions(session: AsyncSession, project_id: int,
 
 class InventoryConflict(Exception):
     """A dossier changed while inventory was being merged into it."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def _revalidate(d: Dossier) -> tuple[Dossier, str]:
@@ -1221,6 +1447,9 @@ async def import_inventory(session: AsyncSession, project_id: int, *,
     changed since. Either way the result is the same merge.
     -> {"created", "updated", "observations"}
     """
+    # First, so that no version known to be the site's own is imported (#53).
+    if any((await assetversions.settle(session, project_id)).values()):
+        await session.commit()
     # Ids and revisions only. The documents are read one at a time, when an
     # observation first names the product: once the web pass is incremental
     # most refreshes touch no product at all, and reading every dossier's

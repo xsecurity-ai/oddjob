@@ -2,9 +2,9 @@
 name: GitHub Actions expression injection
 description: Finds workflows that put untrusted issue, branch or commit text into run steps. Use when a repository's GitHub Actions workflows are in scope.
 category: CI/CD
-keywords: ["pull_request_target", "GITHUB_TOKEN", artifact poisoning, cache poisoning, action pinning]
+keywords: ["pull_request_target", "GITHUB_TOKEN", artifact poisoning, cache poisoning, action pinning, author_association, workflow_run]
 roe_tier: operator-go
-version: "1.0.0"
+version: "1.1.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
@@ -27,6 +27,35 @@ These fields are attacker-controllable in fork PRs, issues, comments, branches:
 | `github.event.head_commit.message` / `.commits[*].message` | push / PR | newlines allowed |
 | `github.event.pages[*].page_name` | `gollum` wiki | |
 | `github.head_ref` | shorthand for PR head branch | same as above |
+
+## Review the files before anything else
+
+This part only reads. With the repository in Oddjob, use `list_repository_files` on `.github/workflows` and `read_repository_file` on each. Then answer five questions. Report only when all five have an answer with file and line.
+
+1. **Start:** which trigger can someone **without write access** cause?
+2. **Input:** which exact field do they control, and what would they write in it?
+3. **Execution:** which step treats it as code?
+4. **Gain:** what do that job's `permissions:` and secrets allow?
+5. **Sketch:** the harmless input that would show it.
+
+| Trigger | Outsider can start it | Has secrets |
+|---|---|---|
+| `pull_request` from a fork | Yes | No, and the token only reads |
+| `pull_request_target`, `workflow_run` | Yes | Yes |
+| `issues`, `issue_comment`, `discussion` | Yes, on a public repository | Yes |
+| `push`, `workflow_dispatch`, `schedule` | No | Yes |
+
+**Not every expression is a flaw.** Leave these out:
+- Numbers and hashes: `pull_request.number`, `head.sha`, `github.run_id`.
+- Expressions in `if:`, `with:` or `env:`. They are not parsed by a shell. Follow the value on: `eval`, an unquoted use, or an action that runs its input brings the flaw back.
+- `pull_request_target` that never checks out or runs the pull request's code.
+- An action pinned to a full commit.
+
+**Comment commands** such as `/deploy` start from `issue_comment`. Look for a check of who wrote it. `author_association` of `CONTRIBUTOR` covers anyone who ever had a change merged; `MEMBER`, `OWNER` and `COLLABORATOR` are real limits. Then check **which commit** it runs: approving a comment and then fetching the newest commit lets the author swap the code in between.
+
+**`workflow_run`** often runs with secrets on files that an untrusted run uploaded. Unpacking an artifact over the workspace, or reading a pull request number from it into a shell, is an injection.
+
+**Files that are code:** a checkout of outside code followed by a package install, a test run, a linter with a configuration file, or a local action (`uses: ./`). For AI agents in a workflow, see `ai-agents-in-ci`.
 
 ## Recon — find injection sinks
 
@@ -165,6 +194,8 @@ gh api "search/code?q=uses+org:<OWNER>+path:.github/workflows" --jq '.items[].pa
   | xargs -I{} gh api "repos/<OWNER>/<REPO>/contents/{}" --jq '.content' \
   | base64 -d | grep -E 'uses:\s*[^/]+/[^@]+@'
 ```
+
+The review section is drawn from getsentry/skills (commit 6bc9c0e, Apache-2.0) and rewritten.
 
 ## Detection signatures
 

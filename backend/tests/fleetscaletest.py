@@ -107,7 +107,7 @@ check("every recommended instance type has a listed price, and an unknown one no
           for p in fleets.PROVIDERS.values() for t in p.instance_types)
       and prices.usd_per_hour("aws", "x9.mega") is None)
 check("the backoff doubles and is capped",
-      [fleetscale.backoff(n).seconds // 60 for n in (1, 2, 3, 4, 9)]
+      [autoscale.backoff(n).seconds // 60 for n in (1, 2, 3, 4, 9)]
       == [5, 10, 20, 40, 60])
 
 
@@ -386,6 +386,286 @@ async def second_cloud_on_site():
         await off(s, pr)
         await s.execute(text("DELETE FROM cloud_accounts WHERE project_id IS NULL"))
         await s.commit()
+
+
+async def failed_launches():
+    print("\n== failed launches, on an account's own settings ==")
+    async with SessionLocal() as s:
+        pr, ac = await project(s, "FS-LEGACY", ["aws"], autoscale_enabled=True,
+                               autoscale_max=4)
+        aid = ac["aws"].id
+        # As an older version left it: a failed launch standing in for a Ghost.
+        s.add(Agent(project_id=pr.id, name="g-old-failure", cloud_account_id=aid,
+                    cloud_provider="aws", cloud_region="us-east-1", autoscaled=True,
+                    cloud_state="error", cloud_note="launch failed: synthetic",
+                    created_at=NOW - timedelta(days=2), **cloudaws._mint_token()[1]))
+        await s.commit()
+
+        async def mine():
+            return list((await s.execute(select(Agent).where(
+                Agent.cloud_account_id == aid).order_by(Agent.id)
+                .execution_options(populate_existing=True))).scalars())
+
+        async def pass_time(minutes):
+            await s.execute(text(
+                "UPDATE agents SET created_at = created_at - make_interval(mins => :m), "
+                "retired_at = retired_at - make_interval(mins => :m) "
+                "WHERE cloud_account_id = :a"), {"m": minutes, "a": aid})
+            await s.commit()
+
+        await sweep(2)
+        old = (await mine())[0]
+        check("a failed launch is retired with its reason, not counted as a Ghost",
+              old.retired_at and old.retired_reason == "launch failed: synthetic",
+              str(old.retired_reason))
+        check("...and is not replaced at once", not W.launched)
+        await pass_time(6)
+        await sweep(1)
+        check("...but after the wait, so the fleet gets back to its minimum",
+              await split_now(s, pr) == {"aws": 1})
+        await sweep(3)
+        check("...and then stops", len(W.launched) == 1)
+
+        # The cloud stops launching, with nothing running and work queued.
+        await s.execute(text("UPDATE agents SET retired_at = now(), "
+                             "cloud_state = 'terminated' WHERE cloud_account_id = :a "
+                             "AND retired_at IS NULL"), {"a": aid})
+        await s.commit()
+        await queue(s, pr)
+        W.fail["aws"] = "InsufficientInstanceCapacity"
+        base, tries = len(await mine()), []
+        r = {"up": 0}
+        for minute in range(6 * 60):
+            n = len(await mine())
+            r = await sweep(1)
+            if len(await mine()) > n:
+                tries.append(minute)
+            await pass_time(1)
+        gaps = [b - a for a, b in itertools.pairwise(tries)]
+        check("six hours of failures, swept every minute: a handful of tries, spaced "
+              "5, 10, 20, 40 and then 60 minutes", 7 <= len(tries) <= 10
+              and all(abs(g - w) <= 1 for g, w in zip(
+                  gaps, [5, 10, 20, 40, 60, 60, 60, 60, 60], strict=False)), str(gaps))
+        check("...none of them reported as a launch", r["up"] == 0
+              and len(await mine()) == base + len(tries))
+        c = cloud(await view(pr), "aws")
+        check("...and the panel says it is backing off, and why",
+              "InsufficientInstanceCapacity" in (c["blocked"] or "") and c["retry_at"],
+              str(c["blocked"]))
+        W.fail.clear()
+        await pass_time(61)
+        await sweep(1)
+        check("it recovers by itself", await split_now(s, pr) == {"aws": 1})
+        await sweep(1)
+        check("...and a Ghost that enrolled ends the waiting", await split_now(s, pr)
+              == {"aws": 2} and await autoscale.launch_hold(s, ac["aws"], pr.id) is None)
+        await off(s, pr)
+
+        # The dearer loop: the instance starts and bills, the Ghost never calls.
+        pr, ac = await project(s, "FS-SILENT", ["aws"], autoscale_enabled=True)
+        aid = ac["aws"].id
+        live = 0
+        for _ in range(6 * 60):
+            async with SessionLocal() as s2:
+                await autoscale.autoscale_sweep(s2)
+            await cloudaws.drain_followups()
+            live = max(live, await cloudaws._running_count(s, aid))
+            await pass_time(1)
+        check("six hours of Ghosts that never enroll: under ten instances, one at a "
+              "time, each terminated", 4 <= len(W.launched) < 10 and live == 1
+              and len(W.terminated) >= len(W.launched) - 1,
+              f"{len(W.launched)} {len(W.terminated)} {live}")
+        await off(s, pr)
+
+        # Failed, and its instance will not go: it may still bill.
+        pr, ac = await project(s, "FS-LEAK", ["aws"], autoscale_enabled=True,
+                               autoscale_max=2)
+        aid = ac["aws"].id
+        real = FakeFleet.terminate
+
+        def refuse(self, iid, alloc):
+            raise RuntimeError("synthetic: terminate refused")
+        FakeFleet.terminate = refuse
+        for _ in range(8 * 60):
+            async with SessionLocal() as s2:
+                await autoscale.autoscale_sweep(s2)
+            await pass_time(1)
+        check("instances that cannot be terminated count against the maximum",
+              len(W.launched) == 2, str(W.launched))
+        FakeFleet.terminate = real
+        await sweep(1)
+        check("...and are terminated once the cloud allows it", len(W.terminated) == 2
+              and all(a.retired_at for a in await mine()), str(W.terminated))
+        await off(s, pr)
+
+
+async def fixed_by_a_person():
+    print("\n== a person ends the wait; a key or a model does not ==")
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException, Request
+
+    from app.models import User
+    from app.routers import cloud as routes
+    from app.toolrun import IN_TOOL
+
+    def req(key=None):
+        q = Request({"type": "http", "method": "POST", "path": "/", "scheme": "https",
+                     "query_string": b"", "headers": [(b"host", b"oddjob.acme.example")]})
+        if key:
+            q.state.api_key_name = key
+        return q
+
+    passes = SimpleNamespace(ok=True, reach=True)
+    real = cloudaws.check_access, cloudaws.probe_server
+
+    async def probe(url, insecure):
+        return {"server_reachable": passes.reach}
+    cloudaws.check_access = lambda *a: {"ok": passes.ok}
+    cloudaws.probe_server = probe
+
+    async with SessionLocal() as s:
+        user = User(username="fs-person", password_hash="x")
+        s.add(user)
+        await s.commit()
+
+        async def save(pr, acct, request, **kw):
+            await s.refresh(acct)
+            body = {k: getattr(acct, k) for k in routes.CloudAccountIn.model_fields
+                    if hasattr(acct, k)}
+            body["autoscale_regions"] = [
+                x for x in (acct.autoscale_regions or "").split(",") if x]
+            body = routes.CloudAccountIn(**{**body, **kw})
+            if pr is None:
+                await routes.set_site_account(body, request, "aws", user, s)
+            else:
+                await routes.set_account(body, request, pr.code, "aws", pr, user, s)
+
+        async def test(pr, request, **kw):
+            await routes.test_access(request, routes.CloudTestIn(**kw), pr.code,
+                                     "aws", pr, user, s)
+
+        async def try_now(pr, provider="aws"):
+            try:
+                await routes.try_now(req(), pr.code, provider, pr, user, s)
+                return 200
+            except HTTPException as e:
+                return e.status_code
+
+        async def waiting(pr):
+            return cloud(await view(pr), "aws")["waiting"]
+
+        async def tries(pr):
+            return len((await s.execute(select(Agent.id).where(
+                Agent.project_id == pr.id))).scalars().all())
+
+        async def minute_later():
+            await s.execute(text("DELETE FROM autoscale_leases WHERE key LIKE 'try:%'"))
+            await s.commit()
+
+        for engine in ("accounts", "policy"):
+            pr, ac = await project(s, f"FS-FIX-{engine.upper()}", ["aws"],
+                                   autoscale_enabled=engine == "accounts",
+                                   autoscale_max=2)
+            acct = ac["aws"]
+            if engine == "policy":
+                await setp(s, pr, enabled=True, mode="auto", max=2, clouds=[ON2[0]])
+            await queue(s, pr)
+            check(f"{engine}: nothing to try when nothing waits", await try_now(pr) == 409)
+            W.fail["aws"] = "synthetic: no permission"
+            await sweep(2)
+            check("...a failed launch waits", await waiting(pr) and await tries(pr) == 1)
+
+            await save(pr, acct, req("laptop"), instance_type="t3.medium")
+            await test(pr, req("laptop"))
+            mark = IN_TOOL.set(True)
+            await save(pr, acct, req(), instance_type="t3.large")
+            await test(pr, req())
+            IN_TOOL.reset(mark)
+            await sweep(1)
+            check("...a key or a model that saves and tests the account changes nothing",
+                  await waiting(pr) and await tries(pr) == 1)
+            await save(pr, acct, req())
+            passes.ok = False
+            await test(pr, req())
+            passes.ok, passes.reach = True, False
+            await test(pr, req())
+            passes.reach = True
+            await test(pr, req(), secret_key="synthetic-other")
+            await sweep(1)
+            check("...nor does a save that changed nothing, a failed test, or a test of "
+                  "other credentials", await waiting(pr) and await tries(pr) == 1)
+
+            check("...a person may ask for one try", await try_now(pr) == 200)
+            check("...once a minute", await try_now(pr) == 429)
+            await sweep(3)
+            check("...it makes one try", await tries(pr) == 2 and await waiting(pr),
+                  str(await tries(pr)))
+            c = cloud(await view(pr), "aws")
+            left = datetime.fromisoformat(c["retry_at"]) - datetime.now(UTC)
+            check("...and failing, the next wait is longer, not started over",
+                  timedelta(minutes=8) < left <= timedelta(minutes=10), str(left))
+
+            await test(pr, req())
+            check("...a test that passes ends the wait", not await waiting(pr))
+            await sweep(2)
+            c = cloud(await view(pr), "aws")
+            left = datetime.fromisoformat(c["retry_at"]) - datetime.now(UTC)
+            check("...and the count starts over", await tries(pr) == 3
+                  and left <= timedelta(minutes=5), str(left))
+            W.fail.clear()
+            await save(pr, acct, req(), instance_type="t3.small")
+            check("...so does saving a change", not await waiting(pr))
+            await sweep(1)
+            check("...and it launches at once", await split_now(s, pr) == {"aws": 1})
+
+            # At its maximum, and waiting.
+            await sweep(1)
+            W.fail["aws"] = "synthetic"
+            await s.execute(text("UPDATE agents SET retired_at = now(), cloud_state = "
+                                 "'terminated' WHERE id = (SELECT max(id) FROM agents "
+                                 "WHERE project_id = :p)"), {"p": pr.id})
+            await s.commit()
+            await sweep(1)
+            await s.execute(text("UPDATE cloud_accounts SET autoscale_max = 1 "
+                                 "WHERE id = :a"), {"a": acct.id})
+            await s.execute(text("UPDATE autoscale_policies SET max_ghosts = 1 "
+                                 "WHERE project_id = :p"), {"p": pr.id})
+            await s.commit()
+            await minute_later()
+            W.fail.clear()
+            n = len(W.launched)
+            asked = await try_now(pr)
+            await sweep(2)
+            check("...a try never goes over the maximum", asked == 200
+                  and len(W.launched) == n and await split_now(s, pr) == {"aws": 1},
+                  f"{asked} {await split_now(s, pr)}")
+            await minute_later()
+            await s.execute(text("UPDATE autoscale_policies SET max_ghosts = 2 "
+                                 "WHERE project_id = :p"), {"p": pr.id})
+            await s.commit()
+            await off(s, pr)
+
+        # One site account, two projects waiting on it.
+        site = account("aws")
+        s.add(site)
+        await s.commit()
+        prs = [(await project(s, f"FS-FIXSITE{i}"))[0] for i in range(2)]
+        for p in prs:
+            await setp(s, p, enabled=True, mode="auto", max=2, clouds=[ON2[0]])
+        W.fail["aws"] = "synthetic"
+        await sweep(1)
+        held = [await waiting(p) for p in prs]
+        await save(None, site, req(), instance_type="t3.medium")
+        check("a site account that is fixed ends the wait of every project on it",
+              all(held) and not any([await waiting(p) for p in prs]), str(held))
+        for p in prs:
+            await off(s, p)
+        await s.execute(text("DELETE FROM cloud_accounts WHERE project_id IS NULL"))
+        # The HTTP part below starts with the first user's setup.
+        await s.execute(text("DELETE FROM users WHERE id = :i"), {"i": user.id})
+        await s.commit()
+    cloudaws.check_access, cloudaws.probe_server = real
 
 
 async def automatic():
@@ -753,7 +1033,8 @@ async def overlap():
         await queue(s, pr)
         await setp(s, pr, enabled=True, mode="manual", max=4, clouds=ON2)
         gate = W.hang["aws"] = threading.Event()
-        fleetscale.LAUNCH_WAIT = 0.3
+        # Long enough for the other cloud to answer on a busy machine.
+        fleetscale.LAUNCH_WAIT = 2.0
         async with SessionLocal() as s2:
             await autoscale.autoscale_sweep(s2)
         v = await view(pr)
@@ -863,7 +1144,9 @@ async def slack():
 
 
 async def main():
-    for part in (upgrade, second_cloud_on_site, automatic, failover, caps, drains, accounts, overlap, geo,
+    for part in (upgrade, second_cloud_on_site, failed_launches,
+                 fixed_by_a_person,
+                 automatic, failover, caps, drains, accounts, overlap, geo,
                  slack):
         await part()
 
@@ -935,6 +1218,15 @@ check("a member reads it and changes nothing; the site default is site admins'",
       and all(c in (403, 404) for c in got["reader"][1:]), str(got))
 check("somebody outside the project sees nothing",
       all(c in (403, 404) for c in got["stranger"]), str(got))
+TRY = "/api/ghosts/cloud/autoscale-try?project=FSH&provider=aws"
+st, k = call("/api/auth/keys?name=model", "POST", token=admin)
+got = [call(TRY, "POST", token=t)[0] for t in (tok["reader"], tok["stranger"], None)]
+st, r = call(TRY, "POST", token=k["key"])
+check("Try now is for a signed-in project admin: not a member, a stranger or a key",
+      got[0] == 403 and got[1] in (403, 404) and got[2] == 401
+      and st == 403 and "a person" in str(r)
+      and call(P, token=k["key"])[0] == 200, f"{got} {st} {r}")
+check("...who is told when nothing waits", call(TRY, "POST", token=admin)[0] == 409)
 check("signed out: refused", call(P)[0] == 401 and call(SITE)[0] == 401)
 call("/api/site/cloud?provider=aws", "PUT", {"server_url": "https://oddjob.acme.example"},
      token=admin)

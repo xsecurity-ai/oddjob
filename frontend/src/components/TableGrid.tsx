@@ -26,8 +26,8 @@
  *
  *   - The grid template, the row height and the cell padding are CSS
  *     custom properties, not values baked into the `sx` object. That
- *     leaves `SHEET` static — Emotion serialises it once for the life of
- *     the app, instead of on every render — and it lets a column resize
+ *     leaves `SHEET` static — Emotion serialises it once per theme,
+ *     instead of on every render — and it lets a column resize
  *     be IMPERATIVE: a pointermove writes one custom property on one
  *     element (see `onHandleMove`) rather than re-rendering the grid
  *     sixty times a second. The dragged width is committed to React
@@ -51,7 +51,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { cellValue } from '../lib/tableOps'
 import { EMPTY_FILTER, type ColumnDef, type Density, type FilterModel, type RowIdGetter, type SortModel } from '../lib/columns'
 import { MAX_WIDTH, MIN_WIDTH } from '../lib/useTableState'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 import { TableHeaderMenu } from './TableHeaderMenu'
 
 /** Row height per density, and the padding that goes with it. */
@@ -590,12 +590,12 @@ export function TableGrid({
   )
 }
 
-const tickSx = {
+const tickSx = themed(() => ({
   p: 0.3, color: alpha(neon.muted, 0.7),
   '&.Mui-checked, &.MuiCheckbox-indeterminate': { color: neon.cyan },
-} as const
+} as const))
 
-const arrowSx = { fontSize: 13, color: neon.pink } as const
+const arrowSx = themed(() => ({ fontSize: 13, color: neon.pink } as const))
 
 /** Every row and cell rule lives on the one container, and the rows and
  *  cells themselves are plain divs. The body is virtualised, so only the
@@ -604,7 +604,7 @@ const arrowSx = { fontSize: 13, color: neon.pink } as const
  *  properties set on the container (`--cols`, `--rowh`, `--cellpy`), which
  *  leaves this object static -- Emotion serialises it once rather than on
  *  every render, and a drag can rewrite `--cols` on the DOM without one. */
-const SHEET = {
+const SHEET = themed(() => ({
   height: '100%', overflow: 'auto', position: 'relative',
   fontFamily: `'Share Tech Mono', monospace`, color: neon.text,
 
@@ -693,7 +693,7 @@ const SHEET = {
   '& .plain': {
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
   },
-} as const
+} as const))
 
 /** The plain "nothing here" message, for a table with no filter on it. */
 export function EmptyRows({ note }: { note?: string }) {

@@ -41,6 +41,7 @@ PAGES: dict[str, list[tuple[str, str]]] = {
     ],
     "AI": [
         ("docs/agentic.md", "Agentic usage"),
+        ("docs/ai-queue.md", "AI work queue"),
         ("docs/mcp.md", "MCP setup and usage"),
     ],
     "Develop": [
@@ -53,8 +54,11 @@ PAGES: dict[str, list[tuple[str, str]]] = {
         ("docs/reference.md", "Reference"),
         ("docs/reference-importing.md", "Importing"),
         ("docs/reference-software.md", "Software and CVEs"),
+        ("docs/repositories.md", "Repositories"),
+        ("docs/binaries.md", "Binaries"),
         ("docs/reference-agent.md", "Agent and Slack"),
         ("docs/reference-ui.md", "Web UI"),
+        ("docs/trash.md", "Trash"),
         ("docs/credentials-recorder.md", "Test accounts"),
         ("docs/credentials-desktop-contract.md", "Recorder contract"),
         ("docs/observability.md", "Observability"),

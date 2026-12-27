@@ -22,7 +22,7 @@ over it.
 | **Ghost** | The Go agent that runs scans. `Agent` in code and in the database. | The AI |
 | **Task** | One unit of work for a Ghost. `AgentTask` in code. | An AI Task |
 | **AI Task** | A goal the AI works on unattended. `AgentMission`, "mission" in the API. | A Ghost task |
-| **Agentic session** | The AI testing one host after its scans finish. | A chat |
+| **Agentic session** | An AI Task on one target or service: an `AgentMission` of kind `session`. | A chat |
 | **Standing order** | Follow-up work a project does by itself. | A schedule |
 
 `Agent` nearly always means a Ghost, and the AI is under `backend/app/agent/`.
@@ -38,6 +38,7 @@ flowchart LR
   API --- W[Background workers]
   Ghost -->|signed, sealed| API
   Ghost --> T[Targets]
+  Ghidra[Ghidra worker<br>optional] -->|own secret| API
   API --> LLM[Model provider]
 ```
 
@@ -45,6 +46,8 @@ flowchart LR
   built UI, MCP and the live event stream, and runs the workers.
 - **PostgreSQL** holds everything, including the Ghost queue. There is no broker.
 - **Ghosts** connect out to the app. They verify it, and it verifies them.
+- **The Ghidra worker** is optional and separate, because the programs it reads are
+  hostile. It asks the app for one file at a time and holds nothing else.
 - **The model** is whichever provider the site or project chose. It acts only
   through tools.
 
@@ -61,15 +64,21 @@ flowchart LR
 | Access | `gatekeeper.py` (is there a session), `security.py` (roles), `targetshare.py` (shared targets) |
 | May this happen | `scopegate.py`, `scope.py`, `countrygate.py`, `roe.py`, `agent/gate.py` |
 | Reading tool output | `importers/`, `importwork.py` |
-| Ghost queue and follow-up work | `routers/agents.py`, `taskqueue.py`, `tasking.py`, `automation.py` |
+| Ghost queue and follow-up work | `routers/agents.py`, `taskqueue.py`, `tasking.py`, `ipv6.py`, `automation.py` |
+| Browser scripts | `browse.py`, `routers/web.py`; on the Ghost `tasks/browse.go` |
 | Ghost trust | `agentcrypto.py` (identity), `agentseal.py` (encryption) |
 | Cloud Ghosts | `clouds.py`, `fleets/`, `cloudaws.py`, `autoscale.py` |
 | Ghost proxy | `proxyserver.py`, `proxyhub.py`, `socks.py`, `proxypolicy.py` |
-| Software and CVEs | `software*.py`, `fingerprints/`, `versionmatch.py`, `vulnfeed.py` |
+| Software and CVEs | `software*.py`, `assetversions.py`, `fingerprints/`, `versionmatch.py`, `vulnfeed.py` |
+| Which target a name or address means | `targetlookup.py`, `hosts.py`, `addresses.py` |
+| Seen, but not being tested | `collateral.py` |
+| Which files a code finding is in | `fileidentity.py` |
+| Programs, and the Ghidra worker's answers | `binaries.py`, `routers/binaries.py`; the worker is `ghidra/` |
 | Knowledge | `intel/`, `logbook.py`, `dossier.py`, `lineage.py` |
 | The AI | `agent/`: `tools.py`, `providers.py`, `missions.py`, `sessions.py` |
 | Slack | `slack.py`, `slackchat.py`, `slackcmd.py` |
 | Secrets | `redact.py`, `secretcrypto.py`, `credseal.py`, `cloudcrypto.py` |
+| Deleting and restoring | `trash.py` |
 | Telling the UI | `events.py` |
 
 Most modules open with a docstring that explains why they exist. Read it first.
@@ -97,6 +106,9 @@ Project --< Target --< Service
                   --< IntelFile, LogbookEntry, Event (the timeline)
         --< TargetShare                     a target lent to another project
         --< ProjectScope, ProjectACL, Credential, KnownSoftware, Report
+        --< DiscoveredAsset                 collateral damage; may point at a moved Target
+        --< WebAsset --< WebAssetFile       scripts and styles pages load
+        --< SoftwareCleanup                 what a cleanup removed, to restore it
         --< Agent --< AgentTask
         --< ImportJob
         --< AgentMission, Approval          AI work
@@ -116,7 +128,12 @@ Things that surprise people:
 - **Triage** is `needs_investigating` (the only value a scanner can set),
   `true_positive`, `false_positive` or `verified_benign`. The last two leave every
   count, but the row stays.
+- **Deleting** a target, finding or report moves its rows to `TrashItem` and
+  `TrashRow` for a while ([Trash](docs/trash.md)). Delete one with `trash.delete`,
+  never `session.delete`.
 - **`alive`** is true, false or null for "not checked".
+- **A target can be out of sight.** One moved to Collateral Damage keeps its row and
+  records; what lists targets to work on adds `collateral.listed(project)`.
 - **`Agent`** rows are Ghosts, and `ApiKey` is what an MCP client uses.
 
 ## Main flows

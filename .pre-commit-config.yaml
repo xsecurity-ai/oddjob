@@ -122,8 +122,8 @@ repos:
         name: shipped source bumps the build number
         language: system
         pass_filenames: true
-        files: ^(ghost/|backend/|frontend/src/|frontend/package(-lock)?\.json$|Dockerfile$|docker-compose\.yml$)
-        exclude: (\.md$|^ghost/README|^backend/tests/|^frontend/test/|/__snapshots__/)
+        files: ^(ghost/|ghidra/|backend/|frontend/src/|frontend/package(-lock)?\.json$|Dockerfile$|docker-compose\.yml$)
+        exclude: (\.md$|^ghost/README|^backend/tests/|^ghidra/test/|^frontend/test/|/__snapshots__/)
         entry: scripts/bump-build.sh
 
       # ------------------------------------------------- the linters

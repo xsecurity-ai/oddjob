@@ -9,18 +9,22 @@ import {
 import DeleteIcon from '@mui/icons-material/DeleteOutlined'
 import GppBadIcon from '@mui/icons-material/GppBadOutlined'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type ScopeApplyResult } from '../lib/api'
+import { ApiError, api, type ScopeApplyResult } from '../lib/api'
 import { DecepticonCard } from '../components/DecepticonCard'
 import { DeleteProjectCard } from '../components/DeleteProjectCard'
 import { PillInput } from '../components/PillInput'
+import { TrashRetentionCard } from '../components/TrashRetentionCard'
+import { PurgeWarning } from '../components/RetentionField'
+import { fate, sayTrashed, useRetention } from '../lib/trash'
 import { ProjectSlackCard } from '../components/ProjectSlackCard'
 import { RulesOfEngagementCard } from '../components/RulesOfEngagementCard'
 import { makeScopePills } from '../components/scopePills'
 import { useAuth } from '../lib/auth'
 import { useOptimistic } from '../lib/useOptimistic'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 import { ScopeConflicts } from '../components/ScopeConflicts'
 import { ConfigSections } from '../components/ConfigSections'
+import { ProjectAiCard } from '../components/ProjectAiCard'
 import { CloudAccountEditor } from '../components/CloudAccountPanel'
 import { AutoscalingPanel } from '../components/AutoscalingPanel'
 
@@ -60,10 +64,10 @@ import { AutoscalingPanel } from '../components/AutoscalingPanel'
 type Config = Awaited<ReturnType<typeof api.projectConfig>>
 type Entry = Config['scope'][number]
 
-const KIND_COLOR: Record<string, string> = {
+const KIND_COLOR: Record<string, string> = themed(() => ({
   cidr: neon.cyan, ipv4: neon.cyan, ipv6: neon.cyan,
   fqdn: neon.green, wildcard: neon.yellow, country: neon.purple,
-}
+}))
 
 function KindChip({ kind }: { kind: string }) {
   const c = KIND_COLOR[kind] ?? neon.muted
@@ -102,6 +106,9 @@ export function ProjectConfigView({ project }: { project: string | null }) {
   })
   const [countries, setCountries] = useState('')
   const [confirm, setConfirm] = useState<ScopeApplyResult | null>(null)
+  const retention = useRetention(project, !!confirm)
+  // Set by the server's refusal to close a project that has a trash.
+  const [closing, setClosing] = useState<string | null>(null)
   // Ticking the box changes what every fqdn line in the box MEANS,
   // so the pills are built from it and not from a fixed `false`.
   // Above the early returns below, because it is a hook; rebuilt
@@ -224,7 +231,8 @@ export function ProjectConfigView({ project }: { project: string | null }) {
     } finally { setBusy(false) }
   }
 
-  const saveDetails = () => run('Saved.', () => api.updateProject(project, {
+  const saveDetails = (confirmTrash = false) => run('Saved.', () => api.updateProject(project, {
+    confirm_trash: confirmTrash,
     name: details.name.trim(),
     client: details.client.trim() || null,
     codename: details.codename.trim() || null,
@@ -233,6 +241,12 @@ export function ProjectConfigView({ project }: { project: string | null }) {
     url_wordlist: details.urlWordlist.trim() || null,
     user_agent: details.userAgent.trim() || null,
     user_agent_random: details.userAgentRandom,
+  }).catch((e: unknown) => {
+    if (e instanceof ApiError && e.status === 428) {
+      setClosing(e.message.replace(/ Repeat with confirm_trash.*$/, ''))
+      throw new Error('Not saved: closing this project needs your confirmation.')
+    }
+    throw e
   }))
 
   // Save only the Ghost post-install hook. Trim-or-null so clearing the
@@ -472,7 +486,8 @@ export function ProjectConfigView({ project }: { project: string | null }) {
           placeholder="Acme Security (authorised external assessment)"
           helperText={details.userAgentRandom
             ? 'Ignored while a random User-Agent is rotated. Uncheck to use this.'
-            : `Sent by nmap's http scripts, gobuster, katana, nuclei and httpx.
+            : `Sent by nmap's http scripts, gobuster, katana, nuclei, httpx and
+               Oddjob's own web checks.
                Left empty, each agent uses its own attributable default — not a
                blank header, which some WAFs block outright.`}
           onChange={(e) => setDetails((d) => ({ ...d, userAgent: e.target.value }))} />
@@ -486,7 +501,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
             onChange={(e) => setDetails((d) => ({ ...d, userAgentRandom: e.target.checked }))} />}
           label="Random user agent (rotate per task from the top browsers)" />
         <Button size="small" variant="outlined" disabled={busy} sx={{ mt: 1.5 }}
-          onClick={saveDetails}>Save</Button>
+          onClick={() => saveDetails()}>Save</Button>
         {/* The code is the join key for every target, finding and report
             in the engagement, so it is shown and not edited. */}
         <Typography sx={{ fontSize: 11, color: alpha(neon.muted, 0.85), mt: 1 }}>
@@ -495,6 +510,8 @@ export function ProjectConfigView({ project }: { project: string | null }) {
         </Typography>
       </Paper>
 
+      <TrashRetentionCard project={data.project.code} />
+      {isAdmin(project) && <ProjectAiCard key={data.project.code} project={data.project} />}
       <ProjectSlackCard project={data.project.code} />
       <DecepticonCard key={data.project.code} project={data.project.code} />
         </>) },
@@ -802,7 +819,13 @@ export function ProjectConfigView({ project }: { project: string | null }) {
         </>) },
       ]} />
 
-      {/* Deletion is irreversible and cascades, so the hosts are named
+      {closing && (
+        <PurgeWarning title="Close this project and empty its trash?"
+          warning={`${closing}. Opening it again before then keeps them.`} action="Close it"
+          onCancel={() => setClosing(null)}
+          onConfirm={() => { setClosing(null); saveDetails(true) }} />
+      )}
+      {/* Deletion cascades, so the hosts are named
           again at the moment of confirming — not just counted. */}
       <Dialog open={!!confirm} onClose={() => setConfirm(null)} maxWidth="sm" fullWidth>
         <DialogTitle sx={{ fontSize: 15, color: neon.red }}>
@@ -812,7 +835,7 @@ export function ProjectConfigView({ project }: { project: string | null }) {
           <Typography sx={{ fontSize: 12.5, mb: 1.5 }}>
             This deletes the targets below and everything recorded against
             them — services, findings, PoCs, captured traffic and timeline.
-            It cannot be undone.
+            {' '}{fate(retention.data, true)}
           </Typography>
           <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
             {confirm?.violations.map((row) => (
@@ -837,7 +860,10 @@ export function ProjectConfigView({ project }: { project: string | null }) {
               const hosts = (confirm?.violations ?? []).map((row) => row.host)
               setConfirm(null)
               run(`Removed ${hosts.length} host(s).`,
-                  () => api.applyProjectScope(project, 'remove', hosts))
+                  async () => {
+                    const r = await api.applyProjectScope(project, 'remove', hosts)
+                    if (r.trash_ids.length) sayTrashed(`${r.trash_ids.length} host(s)`, project, r.trash_ids)
+                  })
             }}>
             Remove them
           </Button>

@@ -19,6 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app import tooldefs  # noqa: E402
+from app.agent import guard  # noqa: E402
 
 #: "METHOD route" -> the tools for it, as the catalog names them.
 COVERED = {
@@ -44,6 +45,7 @@ COVERED = {
     "POST /api/vulns/{vuln_id}/secret/validate": "validate_finding_secret",
     "POST /api/secrets/finding": "add_secret_finding",
     "POST /api/vulns/poc/request": "request_poc",
+    "POST /api/validation/triage": "triage_untriaged",
     "POST /api/software": "register_software",
     "POST /api/software/import-inventory": "import_software_inventory",
     "POST /api/software/fingerprints/run": "run_fingerprints",
@@ -62,6 +64,7 @@ COVERED = {
     "POST /api/web/mark-login": "mark_login_page",
     "POST /api/web/{web_id}/replay": "replay_request",
     "POST /api/web/replay": "replay_request",
+    "POST /api/web/browse": "browse_page",
     "POST /api/domains/enumerate": "enumerate_domains",
     "POST /api/domains/candidates/promote": "promote_domain_candidates",
     "POST /api/domains/candidates/reject": "reject_domain_candidates",
@@ -92,6 +95,7 @@ COVERED = {
     "POST /api/ghosts/{agent_id}/proxy/grants": "create_proxy_grant",
     "DELETE /api/ghosts/{agent_id}/proxy/grants/{grant_id}": "revoke_proxy_grant",
     "POST /api/agentic-sessions": "start_agentic_session",
+    "POST /api/exploration/steps": "add_exploration_step",
     "POST /api/reports/draft": "report_create",
     "POST /api/reports": "report_push",
     "POST /api/reports/bulk/preview": "report_bulk_preview",
@@ -112,14 +116,32 @@ COVERED = {
     "POST /api/credentials/accounts/{account_id}/renew": "get_test_session",
     "POST /api/credentials/accounts/{account_id}/session": "get_test_session",
     "POST /api/credentials/accounts/recordings/{recording_id}/signin": "save_test_signin_flow",
+    "POST /api/repositories": "add_repository",
+    # Stores nothing: what adding an address would mean.
+    "POST /api/repositories/check": "add_repository",
+    "POST /api/repositories/{repo_id}/pull": "pull_repository",
+    "POST /api/repositories/{repo_id}/scan": "scan_repository",
+    "POST /api/repositories/{repo_id}/test": "test_from_source",
+    "DELETE /api/repositories/{repo_id}": "delete_repository",
+    "POST /api/source-checks/runs": "estimate_source_checks",
 }
 
 EXCLUDED: dict[str, tuple[str, ...]] = {
+    # Over MCP `answer_question` suggests one, which a person sends.
+    "A person's answer to an AI task": (
+        "POST /api/questions/{question_id}/answer", "POST /api/questions/{question_id}/dismiss"),
     "Releases a model's own calls, or decides which wait": (
         "POST /api/approvals/{approval_id}/decide", "POST /api/approvals/bulk",
         "POST /api/approvals/turbo", "POST /api/approval-rules",
-        "DELETE /api/approval-rules/{rule_id}", "PATCH /api/tools/{name}",
-        "PATCH /api/auth/keys/{key_id}"),
+        "PATCH /api/approval-rules/{rule_id}", "DELETE /api/approval-rules/{rule_id}",
+        "PATCH /api/tools/{name}", "PATCH /api/auth/keys/{key_id}"),
+    "Skips the wait between launches that failed, so a model could launch in a loop": (
+        "POST /api/ghosts/cloud/autoscale-try",),
+    "Decides which outside servers a model may use, and what may be sent there": (
+        "POST /api/mcp-servers", "PATCH /api/mcp-servers/{server_id}",
+        "DELETE /api/mcp-servers/{server_id}", "POST /api/mcp-servers/{server_id}/check",
+        "PATCH /api/mcp-servers/{server_id}/tools/{name}",
+        "PUT /api/mcp-servers/{server_id}/allow"),
     "How the MCP server runs tools": ("POST /api/tools/run", "POST /api/tools/gate"),
     "A person's own sign-in and profile": (
         "POST /api/auth/setup", "POST /api/auth/login", "POST /api/auth/logout",
@@ -131,6 +153,7 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "PUT /api/projects/{project}/decepticon"),
     "A person's sign-off on text or a result a model may have written": (
         "POST /api/pocs/{poc_id}/approve", "POST /api/pocs/{poc_id}/confirm",
+        "POST /api/validation/findings/{vuln_id}/publish",
         "POST /api/reports/{report_id}/review",
         "POST /api/credentials/accounts/recordings/{recording_id}/review"),
     "Sends the client's data out of Oddjob, or renders a file for a person": (
@@ -145,6 +168,14 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "POST /api/browser-sessions", "POST /api/credentials/accounts/record",
         "POST /api/credentials/accounts/session/redeem",
         "POST /api/ghosts/tasks/{task_id}/browser-session"),
+    "Holds, steers or restarts a model's work: a person's call": (
+        "POST /api/jobs/{job_id}/cancel", "POST /api/jobs/{job_id}/pause",
+        "POST /api/jobs/{job_id}/resume", "POST /api/jobs/{job_id}/steer",
+        "POST /api/jobs/{job_id}/retry", "POST /api/jobs/{job_id}/goals",
+        "PATCH /api/jobs/{job_id}/goals/{goal_id}"),
+    "Decides which model sees the engagements, and holds its key": (
+        "POST /api/llm-connections", "PATCH /api/llm-connections/{connection_id}",
+        "DELETE /api/llm-connections/{connection_id}"),
     "The model's own conversation or run": (
         "POST /api/agent/chat", "POST /api/agent/session/new",
         "POST /api/agent/session/{thread}/rename", "POST /api/agent/session/{thread}/close",
@@ -154,21 +185,44 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
         "POST /api/ghosts/enroll", "POST /api/ghosts/register", "POST /api/ghosts/retired",
         "POST /api/ghosts/heartbeat", "POST /api/ghosts/debug-lines",
         "POST /api/ghosts/tasks/{task_id}/start", "POST /api/ghosts/assets/held",
-        "POST /api/ghosts/callback/probe", "POST /api/ghosts/tasks/{task_id}/result"),
+        "POST /api/ghosts/callback/probe", "POST /api/ghosts/tasks/{task_id}/result",
+        "POST /api/ghosts/tasks/{task_id}/repository/part"),
     "Called by Slack or Decepticon with their own credential": (
         "POST /api/slack/events", "POST /api/slack/commands", "POST /api/slack/interactive",
         "POST /api/decepticon/ingest"),
+    "Says which source code may be read, from where and with what credential": (
+        "PATCH /api/repositories/{repo_id}", "POST /api/repositories/{repo_id}/authorize",
+        "POST /api/repositories/upload"),
+    "Takes in, or removes for good, a program people collected": (
+        "POST /api/binaries", "DELETE /api/binaries/{binary_id}"),
+    "Called by the Ghidra worker with its own secret": (
+        "POST /api/ghidra/next", "POST /api/ghidra/result"),
+    "Ties a repository to a host, which a person confirms from a suggestion": (
+        "POST /api/repositories/{repo_id}/leads/{lead_id}",
+        "POST /api/repositories/{repo_id}/links",
+        "DELETE /api/repositories/{repo_id}/links/{link_id}"),
+    "Spends tokens on source code, or writes the instructions that do": (
+        "POST /api/source-checks", "POST /api/source-checks/draft",
+        "PUT /api/source-checks/check/{slug}", "DELETE /api/source-checks/check/{slug}",
+        "POST /api/source-checks/runs/{run_id}/start",
+        "POST /api/source-checks/runs/{run_id}/stop",
+        "POST /api/source-checks/runs/{run_id}/file/{candidate_id}"),
     "Turns certificate checks off for an account: a person's call": (
         "PATCH /api/credentials/accounts/{account_id}/tls",),
     "Takes a whole table at once; the tools take lists of ids": (
-        "POST /api/bulk/delete", "POST /api/bulk/patch",
+        "POST /api/bulk/delete",
         "POST /api/projects/{project}/scope/apply",
         "POST /api/projects/{project}/scope/conflicts/resolve"),
+    "Which credentials are tried on many hosts at once; `set_target_credentials` "
+    "does one": ("PUT /api/credentials/targets",),
+    "A site admin's one-time repair, after reading what it would remove": (
+        "POST /api/software/cleanup", "POST /api/software/cleanup/runs/{run}/restore"),
     "Picks one of several answers a person was asked about": (
         "POST /api/enumerate/resolve",),
     "Upkeep Oddjob also runs by itself": (
         "POST /api/enumerate/geolocate", "POST /api/web/assets/fetch",
         "POST /api/web/pages/scan", "POST /api/web/assets/scan",
+        "POST /api/web/assets/recheck-locations",
         "POST /api/web/takeovers/refresh", "POST /api/domains/candidates/archived-urls",
         "POST /api/domains/candidates/ct", "POST /api/vulnfeeds/sync",
         "POST /api/vulnfeeds/version-match", "POST /api/settings/geoip/refresh",
@@ -178,6 +232,9 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
     "Layout or versioning choices of the person writing the report": (
         "POST /api/reports/{report_id}/move", "POST /api/reports/{report_id}/upgrade",
         "POST /api/reports/packs/{pack_id}/archive"),
+    "Destroys evidence that could still be restored: a person's call": (
+        "POST /api/projects/{project}/trash/purge",
+        "PUT /api/projects/{project}/trash/retention"),
     "Limits on proxied traffic for the whole site, set by its operator": (
         "PUT /api/ghosts/traffic/policy",),
     "Which clouds may spend money by default, and going back to that default": (
@@ -234,31 +291,43 @@ MATRIX = (
      "set_cloud_account set_site_cloud_account",
      "set_cloud_account set_site_cloud_account test_cloud_account test_site_cloud_account",
      "delete_cloud_account delete_site_cloud_account"),
-    ("Scope", "list_scope", "", "add_scope", "edit_scope_entry", "delete_scope_entries"),
+    ("Scope", "list_scope", "", "add_scope",
+     "edit_scope_entry update_scope_entries move_to_collateral move_from_collateral",
+     "delete_scope_entries"),
     ("Targets", "list_targets", "get_host", "add_target",
-     "edit_target set_target_flags merge_targets", "delete_targets"),
-    ("Services", "list_services", "", "add_service", "edit_service", "delete_services"),
+     "edit_target update_targets set_target_flags merge_targets", "delete_targets"),
+    ("Trash", "list_trash", "", "", "restore_from_trash", ""),
+    ("Services", "list_services", "", "add_service", "edit_service update_services",
+     "delete_services"),
     ("Findings", "list_findings", "get_finding", "add_finding add_secret_finding",
-     "edit_finding set_finding_severity reset_finding_severity triage_findings set_finding_secret",
-     "delete_findings"),
+     "edit_finding update_findings set_finding_severity reset_finding_severity triage_findings "
+     "set_finding_secret link_finding_traffic",
+     "delete_findings unlink_finding_traffic"),
+    ("Questions of AI tasks", "list_questions", "", "", "", ""),
     ("PoCs", "list_pocs", "get_poc", "create_poc request_poc", "edit_poc run_poc",
      "delete_pocs"),
     ("Timeline", "host_timeline project_timeline", "", "add_note", "edit_timeline_entry",
      "delete_timeline_entries"),
-    ("Log book", "list_logbook", "", "add_logbook_entry", "edit_logbook_entry",
+    ("Log book", "list_logbook", "", "add_logbook_entry", "edit_logbook_entry update_logbook_entries",
      "delete_logbook_entries"),
     ("Working memory", "read_facts", "", "record_fact", "edit_fact", "delete_facts"),
     ("Web pages", "list_web_addresses", "get_web_packet", "add_web_page",
-     "edit_web_page mark_login_page", "delete_web_pages"),
+     "edit_web_page update_web_pages mark_login_page", "delete_web_pages"),
     ("Takeovers", "list_takeovers", "", "", "edit_takeover", ""),
     ("WAF observations", "get_waf_observations", "", "add_waf_observation",
      "edit_waf_observation", "delete_waf_observation"),
     ("Credentials", "list_credentials", "", "add_credential",
-     "edit_credential set_target_credentials", "delete_credentials"),
+     "edit_credential update_credentials set_target_credentials", "delete_credentials"),
     ("Test accounts", "list_test_accounts", "", "", "retire_test_account",
      "delete_test_accounts"),
     ("Known Software", "list_known_software", "get_software_intel", "register_software",
      "update_software_intel", "delete_software"),
+    ("Repositories", "list_repositories", "get_repository list_repository_files "
+     "read_repository_file search_repository", "add_repository",
+     "pull_repository scan_repository test_from_source", "delete_repository"),
+    ("Binaries", "list_binaries", "binary_overview binary_functions read_function "
+     "binary_strings", "analyze_binary", "", ""),
+    ("AI source checks", "", "get_source_checks", "estimate_source_checks", "", ""),
     ("Target intel", "intel_ls", "intel_read", "intel_change", "intel_change",
      "delete_intel_files"),
     ("Tags", "list_tags", "tagged_items", "tag_items", "", "untag_items"),
@@ -280,6 +349,10 @@ MATRIX = (
     ("Browser sessions", "list_browser_sessions", "", "", "", "close_browser_sessions"),
     ("Listeners and shells", "list_listeners list_shell_sessions", "", "",
      "edit_listener label_shell_session close_shell_session", "delete_listeners"),
+    ("Exploration graph", "list_untested_targets get_exploration_graph",
+     "get_exploration_step", "add_exploration_step link_exploration_steps", "", ""),
+    ("External MCP servers", "list_mcp_servers", "", "", "", ""),
+    ("AI threads", "list_ai_threads", "read_ai_threads", "", "", ""),
     ("Missions, agentic sessions", "list_missions list_agentic_sessions",
      "get_mission get_agentic_session", "start_agentic_session",
      "stop_mission stop_agentic_session", ""),
@@ -296,7 +369,7 @@ def render(catalog: list[dict]) -> str:
         out = []
         for n in names.split():
             r = rows[n]
-            mark = "\\*" if tooldefs.default_approval(n) else ""
+            mark = "\\*" if tooldefs.default_approval(n) or guard.covers(n) else ""
             only = " (agent)" if not r["mcp"] else " (MCP)" if not r["agent"] else ""
             out.append(f"`{n}`{mark}{only}")
         return ", ".join(out)

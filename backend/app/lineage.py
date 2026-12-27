@@ -25,6 +25,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding
 from .models import (
     EXPLORATION_EDGE_TYPES,
     EXPLORATION_NODE_TYPES,
@@ -33,6 +34,7 @@ from .models import (
     ExplorationAnchor,
     ExplorationEdge,
     ExplorationNode,
+    Vuln,
 )
 
 log = logging.getLogger("oddjob.lineage")
@@ -85,6 +87,11 @@ async def emit(session: AsyncSession, project_id: int, *,
     src = str(source or "").strip().lower()
     if src not in LOGBOOK_SOURCES:
         src = "assistant"
+    if session_id is None:
+        # Written inside a task's turn, it belongs to that task's thread.
+        from .agent import missionctx
+
+        session_id = missionctx.thread()
     try:
         async with session.begin_nested():
             node = ExplorationNode(
@@ -131,6 +138,16 @@ async def emit(session: AsyncSession, project_id: int, *,
         return None
 
 
+async def in_project(session: AsyncSession, project_id: int, ids: Iterable[int]) -> bool:
+    """Are all of these steps on this project's graph? A caller names a step by
+    number, and numbers are shared by every engagement."""
+    want = set(ids)
+    found = (await session.execute(select(ExplorationNode.id).where(
+        ExplorationNode.project_id == project_id,
+        ExplorationNode.id.in_(want)))).scalars()
+    return set(found) == want
+
+
 async def _fact_node_for_logbook(session: AsyncSession, project_id: int,
                                  logbook_id: int) -> int | None:
     """The id of the `fact` node that reflects a given logbook entry, if
@@ -165,6 +182,9 @@ async def emit_finding(session: AsyncSession, project_id: int, *,
     fact node to the finding, so the lineage view can read
     attempt -> result. Additive and best-effort, exactly like `emit`.
     """
+    v = await session.get(Vuln, vuln_id, execution_options=holding.SEE)
+    if v is not None and holding.is_held(v):
+        return None             # not a finding until it is published
     edges: list[tuple[int, str]] = []
     src = await _fact_node_for_logbook(session, project_id, from_logbook_id) \
         if from_logbook_id else None

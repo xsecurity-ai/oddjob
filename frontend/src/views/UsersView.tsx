@@ -8,7 +8,7 @@ import PersonAddIcon from '@mui/icons-material/PersonAddAlt'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 import { sorted, sortedStrings } from '../lib/sortOptions'
 import { NewUserDialog, ROLES } from '../components/NewUserDialog'
 
@@ -27,9 +27,9 @@ import { NewUserDialog, ROLES } from '../components/NewUserDialog'
  * `adminProjects` is what the dialog offers; `invite_user` on the server is
  * what decides.
  */
-const ROLE_COLOR: Record<string, string> = {
+const ROLE_COLOR: Record<string, string> = themed(() => ({
   admin: neon.pink, user: neon.cyan, readonly: neon.muted,
-}
+}))
 
 function Card({ title, action, children }: {
   title: string; action?: React.ReactNode; children: React.ReactNode

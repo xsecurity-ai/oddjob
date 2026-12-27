@@ -18,6 +18,7 @@ import { useServerTable } from '../lib/useServerTable'
 import { TARGET_TABS, TARGET_TABLE, targetPageOptions } from '../lib/targetTable'
 import { CloudTargetsPanel } from '../components/CloudTargetsPanel'
 import { CollateralPanel } from '../components/CollateralPanel'
+import { MoveToCollateral } from '../components/MoveToCollateral'
 import { useHostModal } from '../components/HostModal'
 import { ImportScanDialog } from '../components/ImportScanDialog'
 import { MergeTargetsDialog } from '../components/MergeTargetsDialog'
@@ -48,7 +49,7 @@ import {
 } from '../lib/waf'
 import type { MarkedReachability } from '../lib/waf'
 import { WafSummary } from '../components/WafSummary'
-import { SessionLaunchButton, useAgenticSessionIndex } from '../components/SessionLaunchButton'
+import { TargetTaskButton, useOpenTasks } from '../components/TargetTaskButton'
 
 const HIDDEN_WAF_COLUMNS = { observed_waf: false, reachability: false }
 
@@ -183,7 +184,7 @@ export function TargetsView({ project }: { project: string | null }) {
   const { canWrite } = useAuth()
   const { open } = useHostModal()
   const writable = canWrite(project)
-  const agenticIndex = useAgenticSessionIndex(project)
+  const openTasks = useOpenTasks(project)
   const [tab, setTab] = useTab(TARGET_TABS, 'scope',
                                 useRouteParam('tab'))
   const [importing, setImporting] = useState(false)
@@ -217,6 +218,7 @@ export function TargetsView({ project }: { project: string | null }) {
   const [toast, setToast] = useState<
     { message: string; severity: 'success' | 'error' | 'info' } | null>(null)
   const [selected, setSelected] = useState<number[]>([])
+  const [moving, setMoving] = useState<string[] | null>(null)
   const [assignCredsOpen, setAssignCredsOpen] = useState(false)
   // The targets the tag dialog is open on: one row from its cell, or the
   // whole selection from the toolbar. Null when closed.
@@ -538,7 +540,7 @@ export function TargetsView({ project }: { project: string | null }) {
       // Right beside the checkbox. The operator's own mark on the row;
       // the legend above the grid says what each color means here.
       // Wide enough for all FOUR controls — the color swatch, the
-      // agent-session icon, the agentic-testing-session icon and the
+      // agent-session icon, the AI-task robot and the
       // jailed-terminal icon. At 58 the cell (overflow: hidden) clipped
       // the terminal icon's right edge clean off, so it was present in
       // the DOM, rendered, and invisible: a control landed past the
@@ -563,14 +565,11 @@ export function TargetsView({ project }: { project: string | null }) {
                 <AutoAwesomeIcon sx={{ fontSize: 15 }} />
               </IconButton>
             </Tooltip>
-            {/* The agentic TESTING session: Oddjob's own agent working this
-                host unattended through a Ghost -- not the chat above, which
-                is a person driving the agent live. Only a "host" target
-                has one; a mobile app, a cloud resource or a repo has no
-                deterministic scan generation for the standing order (or
-                this button) to key a session off. */}
+            {/* An AI task on this host: the agent working it unattended
+                through a Ghost, not the chat above. Only for a "host"
+                target; nothing else has the scans it starts from. */}
             {r.kind === 'host' && (
-              <SessionLaunchButton index={agenticIndex} label={r.host}
+              <TargetTaskButton open={openTasks} label={r.host}
                 scope={{ project: r.project_code, host: r.host }} />
             )}
             {/* A jailed terminal confined to this one host, on EVERY host.
@@ -1015,7 +1014,7 @@ export function TargetsView({ project }: { project: string | null }) {
   // renders. `canWrite` and `open` come from contexts that memoise
   // their value — the memo is worthless if a dependency is rebuilt
   // every render, which is the trap when copying this pattern.
-  ], [agenticIndex, canWrite, enrolled, live.length, open, tab, widths.actions, widths.alive,
+  ], [openTasks, canWrite, enrolled, live.length, open, tab, widths.actions, widths.alive,
       project, selected, writable,
       widths.country, widths.ip, widths.kind, countryOptions,
       tagMap, tagOptions])
@@ -1100,6 +1099,9 @@ export function TargetsView({ project }: { project: string | null }) {
       {assignCredsOpen && project && (
         <AssignCredsDialog project={project} rows={rows} selectedIds={selected}
           onClose={() => setAssignCredsOpen(false)} />
+      )}
+      {moving && project && (
+        <MoveToCollateral project={project} hosts={moving} onClose={() => setMoving(null)} />
       )}
       {tagging && project && (
         <TagDialog project={project} targets={tagging}
@@ -1226,6 +1228,14 @@ export function TargetsView({ project }: { project: string | null }) {
                 </Button>
               </span>
             </Tooltip>
+            {project && selectedRows.length > 0 && (
+              <Button size="small" variant="outlined"
+                onClick={() => setMoving(selectedRows.map((t) => t.host))}
+                sx={{ color: neon.orange, borderColor: alpha(neon.orange, 0.5),
+                      fontSize: 11, py: 0.3 }}>
+                Move to Collateral Damage ({selectedRows.length})
+              </Button>
+            )}
             </>}
           </>
         )}
@@ -1238,11 +1248,13 @@ export function TargetsView({ project }: { project: string | null }) {
 
 /* --------------------------------------------------------------------------
    Bulk credential assignment: pick the targets (the selected rows, or every
-   target in scope) and the credentials they should carry. The endpoint is
-   per-host — it REPLACES a target's assignment set — so each chosen host gets
-   its own PUT with the full list. A named-to-credential still applies after
+   target in scope) and the credentials they should carry. One request
+   takes every chosen host and REPLACES each one's assignment set. A named-to-credential still applies after
    the call; this only adds rows on top of what the importers recorded.
 -------------------------------------------------------------------------- */
+
+/** The most hosts one assignment request takes. */
+const ASSIGN_MAX = 5000
 
 function AssignCredsDialog({ project, rows, selectedIds, onClose }: {
   project: string
@@ -1297,11 +1309,14 @@ function AssignCredsDialog({ project, rows, selectedIds, onClose }: {
     if (targetList.length === 0 || credSel.size === 0) return
     setBusy(true)
     let ok = 0, failed = 0
-    for (const h of targetList) {
+    for (let i = 0; i < targetList.length; i += ASSIGN_MAX) {
+      const part = targetList.slice(i, i + ASSIGN_MAX)
       try {
-        await api.assignTargetCredentials(project, h, Array.from(credSel))
-        ok++
-      } catch { failed++ }
+        const r = await api.assignManyTargetCredentials(project, part, Array.from(credSel))
+        const bad = r.results.filter((x) => x.result === 'missing' || x.result === 'refused').length
+        ok += part.length - bad
+        failed += bad
+      } catch { failed += part.length }
     }
     setBusy(false)
     setDone(`Assigned ${credSel.size} credential${credSel.size === 1 ? '' : 's'} to ${ok} target${ok === 1 ? '' : 's'}${failed ? ` (${failed} failed)` : ''}`)

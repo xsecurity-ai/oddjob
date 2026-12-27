@@ -95,6 +95,9 @@ IMPACT: dict[str, str] = {
     #: owner's decision is not gated on that switch; this ceiling and the
     #: engagement's dates still apply to it.
     "secret_validate": "read_only",
+    #: Reading a repository from the server that hosts it. The Ghost has no
+    #: push path (ghost/internal/tasks/repo_pull.go).
+    "repo_pull": "read_only",
     #: GET and HEAD against paths that may or may not exist. A 404 is
     #: not a change.
     "httpx": "read_only",
@@ -106,6 +109,8 @@ IMPACT: dict[str, str] = {
     #: which is the entire reason it is a separate kind from
     #: `nuclei`.
     "nuclei_tech": "read_only",
+    #: Reads a captured token. Sends nothing at all.
+    "jwt": "read_only",
 
     # ---- state_changing: something at the far end moves ----------
     #: `--script default,safe,vuln`. nmap itself draws this line: the
@@ -149,6 +154,9 @@ IMPACT: dict[str, str] = {
     #: to, and a client who wrote "no intrusive testing" did not mean
     #: "except by hand".
     "replay": "state_changing",
+    #: A script of steps in a browser. Without a click it only reads, but it
+    #: runs the page's own script, as `screenshot` does.
+    "browse": "state_changing",
     #: An operator-driven browser session held against an in-scope host
     #: (feat-11). The interactive, stateful sibling of `replay`: where
     #: replay sends one operator-crafted request, this holds a live,
@@ -204,6 +212,17 @@ IMPACT: dict[str, str] = {
     #: injection technique by definition, so it is state_changing and an
     #: engagement capped at read_only never runs one.
     "nuclei_dast": "state_changing",
+    #: The Ghost's own checks (ghost/internal/tasks/webcheck.go). None is
+    #: meant to change anything, but each sends requests the application
+    #: was not built to get, and says so by its class: an unknown parameter
+    #: can switch something on, a page opened in a browser runs its own
+    #: script, a forged token asks to be let in, and a null session is a
+    #: sign-in. GraphQL sends queries only, never a mutation.
+    "params": "state_changing",
+    "xss": "state_changing",
+    "jwt_active": "state_changing",
+    "graphql": "state_changing",
+    "smb_shares": "state_changing",
     #: A recorded browser flow: a signup CREATES an account on the
     #: application, and a replay SUBMITS a credential -- something at the
     #: far end moves either way. Declared with its sibling in

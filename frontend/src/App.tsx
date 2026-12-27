@@ -8,6 +8,7 @@ import TuneIcon from '@mui/icons-material/TuneOutlined'
 import FolderIcon from '@mui/icons-material/FolderOutlined'
 import DnsIcon from '@mui/icons-material/DnsOutlined'
 import LanIcon from '@mui/icons-material/LanOutlined'
+import RepositoryIcon from '@mui/icons-material/SourceOutlined'
 import SoftwareIcon from '@mui/icons-material/Inventory2Outlined'
 import BugReportIcon from '@mui/icons-material/BugReportOutlined'
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined'
@@ -18,7 +19,7 @@ import MemoryIcon from '@mui/icons-material/MemoryOutlined'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import TasksIcon from '@mui/icons-material/Checklist'
-import SessionsIcon from '@mui/icons-material/PlayCircleOutlined'
+import RulesIcon from '@mui/icons-material/RuleOutlined'
 import ApprovalsIcon from '@mui/icons-material/GavelOutlined'
 import PersonIcon from '@mui/icons-material/PersonOutlined'
 import SettingsIcon from '@mui/icons-material/SettingsOutlined'
@@ -30,6 +31,7 @@ import MenuIcon from '@mui/icons-material/Menu'
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import TimelineIcon from '@mui/icons-material/Timeline'
+import TrashIcon from '@mui/icons-material/DeleteOutlined'
 import CoverageIcon from '@mui/icons-material/FactCheckOutlined'
 import ChatIcon from '@mui/icons-material/ChatOutlined'
 import LineageIcon from '@mui/icons-material/AccountTreeOutlined'
@@ -44,6 +46,7 @@ import { firstTargetPage } from './lib/targetTable'
 import { isAlias, lastProject, onNavigate, parse, push, rememberProject, replace,
          settleNext, switchProject, switchView, type Route, type View } from './lib/route'
 const C2View = lazy(() => import('./views/C2View').then((m) => ({ default: m.C2View })))
+const TrashView = lazy(() => import('./views/TrashView').then((m) => ({ default: m.TrashView })))
 const TimelineView = lazy(() => import('./views/TimelineView').then((m) => ({ default: m.TimelineView })))
 import { GateView } from './views/GateView'
 const ProjectsView = lazy(() => import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })))
@@ -52,6 +55,7 @@ const TargetsView = lazy(loadTargets)
 const IntelView = lazy(() => import('./views/IntelView').then((m) => ({ default: m.IntelView })))
 const preloadTargets = () => { void loadTargets().catch(() => {}) }
 const ServicesView = lazy(() => import('./views/ServiceViews').then((m) => ({ default: m.ServicesView })))
+const RepositoriesView = lazy(() => import('./views/RepositoriesView').then((m) => ({ default: m.RepositoriesView })))
 const SoftwareView = lazy(() => import('./views/SoftwareView').then((m) => ({ default: m.SoftwareView })))
 const VulnsView = lazy(() => import('./views/VulnsView').then((m) => ({ default: m.VulnsView })))
 const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ default: m.OverviewView })))
@@ -59,7 +63,7 @@ const ToolsView = lazy(() => import('./views/ToolsView').then((m) => ({ default:
 const SkillsView = lazy(() => import('./views/SkillsView').then((m) => ({ default: m.SkillsView })))
 const CoverageView = lazy(() => import('./views/CoverageView').then((m) => ({ default: m.CoverageView })))
 const TasksView = lazy(() => import('./views/TasksView').then((m) => ({ default: m.TasksView })))
-const SessionsView = lazy(() => import('./views/SessionsView').then((m) => ({ default: m.SessionsView })))
+const ApprovalRulesView = lazy(() => import('./views/ApprovalRulesView').then((m) => ({ default: m.ApprovalRulesView })))
 const ApprovalsView = lazy(() => import('./views/ApprovalsView').then((m) => ({ default: m.ApprovalsView })))
 const LineageView = lazy(() => import('./views/LineageView').then((m) => ({ default: m.LineageView })))
 const CredentialsView = lazy(() => import('./views/CredentialsView').then((m) => ({ default: m.CredentialsView })))
@@ -74,7 +78,10 @@ const ProjectConfigView = lazy(() => import('./views/ProjectConfigView').then((m
 import { StandingOrdersButton } from './components/StandingOrders'
 import { useHostModal } from './components/HostModal'
 import { ViewBoundary } from './components/ViewBoundary'
-import { SlackHandlePrompt } from './components/SlackHandlePrompt'
+import { TrashNotice } from './components/TrashNotice'
+// Nothing around it catches a chunk an update has replaced: do without it.
+const SlackHandlePrompt = lazy(() => import('./components/SlackHandlePrompt').then(
+  (m) => ({ default: m.SlackHandlePrompt }), () => ({ default: () => <></> })))
 const AgentView = lazy(() => import('./components/AgentPanel').then((m) => ({ default: m.AgentView })))
 const UsersView = lazy(() => import('./views/UsersView').then((m) => ({ default: m.UsersView })))
 import { neon, glow, blink } from './theme'
@@ -398,6 +405,7 @@ export default function App() {
                icon: <PublicIcon fontSize="small" /> }] satisfies NavLeaf[])
           : []),
         { key: 'software', label: 'Software', icon: <SoftwareIcon fontSize="small" /> },
+        { key: 'repositories', label: 'Repositories', icon: <RepositoryIcon fontSize="small" /> },
       ],
     },
     { key: 'vulns', label: 'Vulns', icon: <BugReportIcon fontSize="small" /> },
@@ -407,9 +415,10 @@ export default function App() {
       key: 'aitasks', label: 'AI', icon: <SmartToyIcon fontSize="small" />,
       children: [
         { key: 'aitasks', label: 'Tasks', icon: <TasksIcon fontSize="small" /> },
-        { key: 'sessions', label: 'Sessions', icon: <SessionsIcon fontSize="small" /> },
         { key: 'approvals', label: 'Waiting Approvals', sub: true, badge: waiting,
           icon: <ApprovalsIcon fontSize="small" /> },
+        { key: 'approval-rules', label: 'Approval Rules', sub: true,
+          icon: <RulesIcon fontSize="small" /> },
         { key: 'lineage', label: 'Lineage', icon: <LineageIcon fontSize="small" /> },
         { key: 'coverage', label: 'Coverage', icon: <CoverageIcon fontSize="small" /> },
         { key: 'agent', label: 'Chat', icon: <ChatIcon fontSize="small" /> },
@@ -426,6 +435,7 @@ export default function App() {
     { key: 'reports', label: 'Reports', icon: <DescriptionIcon fontSize="small" /> },
     // The whole engagement in order. Each row opens what it is about.
     { key: 'timeline', label: 'Timeline', icon: <TimelineIcon fontSize="small" /> },
+    { key: 'trash', label: 'Trash', icon: <TrashIcon fontSize="small" /> },
     // No sidebar entry for Project Config: it is reached from the edit
     // button on its own row in Projects, which is where you already are
     // when you want it. The route still resolves, so existing links and
@@ -467,12 +477,13 @@ export default function App() {
     intel: <IntelView key={scope ?? 'all'} route={route} onNavigate={push} />,
     services: <ServicesView project={scope} />,
     software: <SoftwareView key={scope ?? 'all'} project={scope} />,
+    repositories: <RepositoriesView key={scope ?? 'all'} project={scope} />,
     vulns: <VulnsView project={scope} />,
     coverage: <CoverageView project={scope} />,
     lineage: <LineageView project={scope} />,
     aitasks: <TasksView key={scope ?? 'all'} project={scope} />,
-    sessions: <SessionsView key={scope ?? 'all'} project={scope} />,
     approvals: <ApprovalsView />,
+    'approval-rules': <ApprovalRulesView key={scope ?? 'all'} project={scope} />,
     credentials: <CredentialsView project={scope} />,
     web: <WebView project={scope} />,
     import: <ImportView project={project === ALL ? null : project} />,
@@ -489,13 +500,14 @@ export default function App() {
     // would read as a second agent.
     agent: null,           // rendered below, kept mounted
     c2: <C2View project={project === ALL ? null : project} />,
+    trash: <TrashView key={scope ?? 'all'} project={project === ALL ? null : project} />,
     timeline: <TimelineView key={scope ?? 'all'} project={project === ALL ? null : project} />,
     settings: <ProjectConfigView project={project === ALL ? null : project} />,
     config: <SiteConfigView />,
     health: <HealthView />,
     overview: <OverviewView project={scope} />,
     skills: <SkillsView siteAdmin={siteAdmin} project={scope} />,
-    tools: <ToolsView />,
+    tools: <ToolsView siteAdmin={siteAdmin} project={scope} />,
     users: <UsersView />,
     profile: <ProfileView />,
   }
@@ -820,7 +832,8 @@ export default function App() {
         </Box>
       </Box>
 
-      <SlackHandlePrompt project={scope} />
+      <Suspense fallback={null}><SlackHandlePrompt project={scope} /></Suspense>
+      <TrashNotice />
     </Box>
   );
 }

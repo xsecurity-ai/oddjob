@@ -31,7 +31,7 @@ A call is rendered two ways and a rule is tried against the relevant one:
 
   * `string`  -- a literal substring of the RENDERED call: the tool name
                  followed by its arguments as sorted JSON. Case-sensitive.
-  * `regex`   -- `re.search` over that same rendered call.
+  * `regex`   -- an RE2 search over that same rendered call.
   * `argv_prefix` -- a JSON array of 1-8 tokens that must equal the
                  leading NON-FLAG tokens of a SIMPLE command assembled
                  from the call's string arguments. Flags (tokens starting
@@ -44,7 +44,7 @@ A call is rendered two ways and a rule is tried against the relevant one:
                  it is flagged", and a shell one-liner that merely
                  contains the program name is a different thing.
 
-The matcher is a pure function (`rule_matches`) with no database and no
+The matcher is a pure function (`rule_verdict`) with no database and no
 I/O, so its corners -- prefix exactness, flags ignored, compound commands
 rejected -- are tested directly.
 
@@ -57,6 +57,18 @@ of the thread. Auto-approval -- a chat's turbo, a project's standing order
 for agentic sessions, an API key's switch -- skips it, deletes and admin
 changes included, and the audit says which switch did.
 
+A RULE THAT CANNOT BE EVALUATED
+-------------------------------
+A pattern RE2 does not take, or a call longer than a rule is matched on, is
+neither a match nor a miss. The call waits for a person, and no kind of
+auto-approval releases it, because the rule may have been a deny.
+
+A RULE FOR ONE TASK
+-------------------
+Approving a call "for this task" leaves an `allow` rule for that tool (for a
+Ghost task, that kind) tied to the task. It answers what would wait, never what
+is refused, and only while the task is open and whoever made it may approve.
+
 TURBO DOES NOT OVERRIDE DENY
 ----------------------------
 `turbo` auto-approves what a `require` rule held, recording
@@ -67,8 +79,10 @@ effects rather than one.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
+import functools
 import hashlib
 import json
 import re
@@ -76,13 +90,23 @@ import shlex
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
+from typing import Any
+
+import re2
 
 from .. import tooldefs
-from ..models import Approval, ApprovalRule
+from ..models import TASK_RULE_EFFECT, TASK_RULE_PATTERN, Approval, ApprovalRule
 from .inteltools import LOCAL_INTEL_TOOLS
 
 #: How long an approval of a Require Approval call waits to be used.
 APPROVAL_TTL = timedelta(hours=24)
+
+#: What bounds the time one rule can take. A call or a pattern over any of
+#: these is not matched in part: the call waits for a person.
+MAX_TEXT = 100_000
+MAX_PATTERN = 1_000
+MAX_PROGRAM = 500
+_OPEN_REPEAT = re.compile(r"\{,\d+\}")
 
 #: Shell metacharacters that make a command NOT a single simple command.
 #: Their mere presence -- even inside quotes -- disqualifies the string
@@ -142,16 +166,21 @@ def command_for_record(commands: list[str]) -> str | None:
     return best
 
 
+def _compound(command: str) -> bool:
+    return any(tok in command for tok in _COMPOUND)
+
+
 def _simple_argv(command: str | None) -> list[str] | None:
     """The parsed argv of `command` IF it is a single simple command.
 
     None for a compound command (pipe, subshell, substitution,
     redirection, separator) or one that does not lex -- in every one of
-    which an argv-prefix rule must decline to match.
+    which an argv-prefix rule must decline to match. None too for one over
+    MAX_TEXT, which `rule_verdict` tells apart.
     """
-    if not command or not command.strip():
+    if not command or len(command) > MAX_TEXT or not command.strip():
         return None
-    if any(tok in command for tok in _COMPOUND):
+    if _compound(command):
         return None
     try:
         argv = shlex.split(command)
@@ -169,8 +198,8 @@ def _argv_tokens(pattern: str) -> list[str] | None:
     """The 1-8 token list an argv_prefix pattern holds, or None if invalid.
 
     The pattern is stored as a JSON array string. A pattern that is not a
-    JSON list of 1-8 non-empty strings never matches -- a malformed rule
-    is inert, not an error at decision time.
+    JSON list of 1-8 non-empty strings cannot be evaluated, so the calls it
+    would be tried on wait for a person.
     """
     try:
         toks = json.loads(pattern)
@@ -182,9 +211,60 @@ def _argv_tokens(pattern: str) -> list[str] | None:
     return toks
 
 
-def rule_matches(pattern_type: str, pattern: str, rendered: str,
-                 commands: list[str] | str | None) -> bool:
-    """Whether a rule of this type/pattern matches the rendered call.
+def tool_pattern(tool_name: str, args: dict | None) -> str:
+    """What a rule for one task matches: the tool, and for a Ghost task its
+    kind. Read from the call itself, never from its text."""
+    kind = str((args or {}).get("kind") or "").strip().lower()
+    return f"{tool_name} {kind}" if tool_name == "task_ghost" and kind else tool_name
+
+
+def rule_problem(pattern_type: str, pattern: str) -> str | None:
+    """Why a rule of this type cannot be evaluated at all, or None."""
+    if pattern_type == TASK_RULE_PATTERN:
+        return None if pattern else "the pattern is empty"
+    if pattern_type == "string":
+        return None if pattern else "the pattern is empty"
+    if pattern_type == "argv_prefix":
+        return None if _argv_tokens(pattern) else (
+            "the pattern is not a JSON array of 1-8 non-empty tokens")
+    if pattern_type == "regex":
+        return _regex(pattern)[1]
+    return f"unknown pattern type {pattern_type!r}"
+
+
+@functools.lru_cache(maxsize=256)
+def _regex(pattern: str) -> tuple[Any, str | None]:
+    """The compiled pattern, or why there is none.
+
+    RE2, not `re`: it never backtracks, so its time grows with the text and
+    with the size of the program, and both are capped here. `re` can take
+    longer than anybody will wait on thirty characters, holding the GIL.
+    """
+    if len(pattern) > MAX_PATTERN:
+        return None, f"the pattern is longer than {MAX_PATTERN} characters"
+    if _OPEN_REPEAT.search(pattern):
+        # RE2 reads `{,3}` as those four characters, so it would quietly
+        # stop matching what its author meant.
+        return None, "write {0,n} instead of {,n}"
+    opts = re2.Options()
+    opts.log_errors = False
+    try:
+        rx = re2.compile(pattern, opts)
+    except Exception as e:  # noqa: BLE001 -- any failure means "cannot say"
+        why = e.args[0] if e.args else "it does not compile"
+        why = why.decode("utf-8", "replace") if isinstance(why, bytes) else str(why)
+        return None, (f"invalid or unsupported regex: {why[:200]} (RE2 syntax: no "
+                      f"lookaround and no backreferences)")
+    if rx.programsize > MAX_PROGRAM:
+        return None, "the pattern is too complex; use smaller repeat counts"
+    return rx, None
+
+
+def rule_verdict(pattern_type: str, pattern: str, rendered: str,
+                 commands: list[str] | str | None) -> tuple[bool | None, str | None]:
+    """Whether a rule matches the rendered call: (True or False, None), or
+    (None, why) when that cannot be told. None is NOT "no match": the caller
+    has to hold the call for a person.
 
     Pure: no database, no I/O. `rendered` is the string/regex subject;
     `commands` is the argv subject -- a list of candidate command strings
@@ -192,33 +272,56 @@ def rule_matches(pattern_type: str, pattern: str, rendered: str,
     matches if it matches ANY candidate. See the module docstring for the
     semantics of each type.
     """
+    if why := rule_problem(pattern_type, pattern):
+        return None, why
     if pattern_type == "string":
-        return bool(pattern) and pattern in rendered
+        return pattern in rendered, None
+    too_long = f"the call is longer than the {MAX_TEXT:,} characters a rule is matched on"
     if pattern_type == "regex":
+        if len(rendered) > MAX_TEXT:
+            return None, too_long
         try:
-            return re.search(pattern, rendered) is not None
-        except re.error:
-            # A rule that will not compile is inert, not a crash in the
-            # agent loop -- the panel is where a bad regex is noticed.
-            return False
-    if pattern_type == "argv_prefix":
-        want = _argv_tokens(pattern)
-        if want is None:
-            return False
-        if commands is None:
-            cands: list[str] = []
-        elif isinstance(commands, str):
-            cands = [commands]
-        else:
-            cands = commands
-        for c in cands:
-            argv = _simple_argv(c)
-            if argv is None:
-                continue
-            if _non_flag(argv)[: len(want)] == want:
-                return True
-        return False
-    return False
+            return _regex(pattern)[0].search(rendered) is not None, None
+        except Exception as e:  # noqa: BLE001 -- e.g. text that is not Unicode
+            return None, f"matching failed ({type(e).__name__})"
+    want = _argv_tokens(pattern)
+    cands = [commands] if isinstance(commands, str) else commands or []
+    unread = False
+    for c in cands:
+        if len(c) > MAX_TEXT:
+            # Compound at any length is no simple command; the rest is unread.
+            unread = unread or not _compound(c)
+            continue
+        argv = _simple_argv(c)
+        if argv is not None and _non_flag(argv)[: len(want)] == want:
+            return True, None
+    return (None, too_long) if unread else (False, None)
+
+
+@dataclass(frozen=True)
+class Ruling:
+    """What the rules in force say about one call."""
+    deny: ApprovalRule | None = None
+    require: ApprovalRule | None = None
+    #: A rule that could not be evaluated, and why. It might have been a
+    #: deny, so only a person may let the call through.
+    unsure: ApprovalRule | None = None
+    why: str | None = None
+
+
+def judge(rules: list[ApprovalRule], rendered: str,
+          commands: list[str]) -> Ruling:
+    """The first rule of each kind that applies. A deny settles it."""
+    require = unsure = why = None
+    for r in rules:
+        hit, problem = rule_verdict(r.pattern_type, r.pattern, rendered, commands)
+        if hit and r.effect == "deny":
+            return Ruling(deny=r)
+        if hit:
+            require = require or r
+        elif hit is None and unsure is None:
+            unsure, why = r, problem
+    return Ruling(require=require, unsure=unsure, why=why)
 
 
 def subject_key(session_id: int | None, tool_name: str, rendered: str) -> str:
@@ -261,6 +364,16 @@ class GateContext:
     #: A call a person has refused stays refused, rather than being asked
     #: again. For runs with nobody reading along.
     sticky_denials: bool = False
+    #: A model somebody is talking to: a chat, Slack or an MCP client. The
+    #: calls of `guard.holds` are then part of Require Approval.
+    guarded: bool = False
+    #: Why a call may never be made here, or None. Asked first, so such a call
+    #: is refused rather than left waiting for a person.
+    never: Callable[[str, dict], Awaitable[str | None]] | None = None
+    #: The threads of a task's team: what a person denied one, none may ask.
+    family: tuple[int, ...] = ()
+    #: What `guard.refusal` has read for this turn, so it reads it once.
+    known: dict = field(default_factory=dict, compare=False)
     #: Whose model is calling. An approval outside a thread is bound to them.
     user_id: int | None = None
     #: The name of an API key whose owner let it skip approvals.
@@ -268,6 +381,8 @@ class GateContext:
     #: False for a surface the operator's own rules were never written for:
     #: the MCP server's older tools. Require Approval still applies.
     rules: bool = True
+    #: Which agent this is, for the call counts (app/agent/roster.py).
+    agent: str = "assistant"
     #: Approvals already marked as run, by whoever is about to run them.
     claimed: set[int] = field(default_factory=set)
 
@@ -307,6 +422,44 @@ class GateDecision:
     decided_by: str | None = None
 
 
+async def _task_allow(s, ctx: GateContext, tool_name: str, args: dict,
+                      min_role: str) -> ApprovalRule | None:
+    """The rule by which a person let this task make such calls, if it is
+    still open and they may still approve one."""
+    from sqlalchemy import select
+
+    from .. import jobs
+    from ..models import ROLE_ORDER, User
+    from ..security import effective_role, is_site_admin_member
+    from .sessions import OPEN
+
+    if ctx.session_id is None or ctx.project_id is None:
+        return None
+    rules = (await s.execute(
+        select(ApprovalRule).where(
+            ApprovalRule.enabled.is_(True), ApprovalRule.mission_id.is_not(None),
+            ApprovalRule.project_id == ctx.project_id,
+            ApprovalRule.effect == TASK_RULE_EFFECT,
+            ApprovalRule.pattern_type == TASK_RULE_PATTERN,
+            ApprovalRule.pattern == tool_pattern(tool_name, args))
+        .order_by(ApprovalRule.id))).scalars().all()
+    if not rules:
+        return None
+    task = await jobs.task_of(s, ctx.session_id)
+    if task is None or task.status not in OPEN:
+        return None
+    for r in rules:
+        user = (await s.get(User, r.created_by_id)
+                if r.mission_id == task.id and r.created_by_id else None)
+        if user is None or not user.is_active:
+            continue
+        if (await is_site_admin_member(s, user.id) if min_role == "site" else
+                ROLE_ORDER.get(await effective_role(s, user, ctx.project_id) or "", -1)
+                >= ROLE_ORDER[min_role]):
+            return r
+    return None
+
+
 async def decide(tool_name: str, args: dict | None, *,
                  preview: str | None = None,
                  min_role: str | None = None) -> GateDecision | None:
@@ -333,24 +486,24 @@ async def decide(tool_name: str, args: dict | None, *,
 
     from ..db import SessionLocal
     from ..models import utcnow
-    from ..toolrun import requires_approval
+    from ..toolrun import approval_setting, requires_approval
+    from . import guard
 
     args = args or {}
     min_role = min_role or tooldefs.min_role(tool_name)
     rendered, commands = call_subjects(tool_name, args)
     key = subject_key(ctx.session_id, tool_name, rendered)
-    lookup = [Approval.subject_key == key]
+    # Slack has no thread, so its keys are the same in every engagement: an
+    # approval in one must not release the same call in another.
+    lookup = [Approval.subject_key == key,
+              Approval.project_id == ctx.project_id]
     if ctx.session_id is None and ctx.user_id is not None:
-        # No thread to tell two callers, or two engagements, apart.
-        lookup += [Approval.requested_by_id == ctx.user_id,
-                   Approval.project_id == ctx.project_id]
+        # No thread to tell two callers apart either.
+        lookup.append(Approval.requested_by_id == ctx.user_id)
     # Keep exact-call binding and matching on the unredacted call. The
     # approval panel is not the conversation: do not put document edits,
     # search text, or other arbitrary strings into a durable approval row.
     if tool_name in LOCAL_INTEL_TOOLS:
-        # Slack has no AgentSession; a standing approval for the exact
-        # text in one engagement must not approve it in another.
-        lookup.append(Approval.project_id == ctx.project_id)
         target_id = args.get("target_id")
         target = f" target_id={target_id}" if type(target_id) is int else ""
         subject = f"{tool_name}{target} [intel arguments withheld]"
@@ -370,14 +523,15 @@ async def decide(tool_name: str, args: dict | None, *,
     async with SessionLocal() as s:
         rules = (await s.execute(
             select(ApprovalRule).where(
-                ApprovalRule.enabled.is_(True),
+                ApprovalRule.enabled.is_(True), ApprovalRule.mission_id.is_(None),
                 or_(ApprovalRule.project_id.is_(None),
                     ApprovalRule.project_id == ctx.project_id))
             .order_by(ApprovalRule.id))).scalars().all() if ctx.rules else []
 
-        deny = next((r for r in rules if r.effect == "deny"
-                     and rule_matches(r.pattern_type, r.pattern, rendered,
-                                      commands)), None)
+        # RE2 lets go of the GIL, so in a thread a slow match (tenths of a
+        # second at the caps) holds up this call and nobody else's.
+        ruling = await asyncio.to_thread(judge, rules, rendered, commands)
+        deny, need, unsure = ruling.deny, ruling.require, ruling.unsure
         if deny is not None:
             # Record the refusal once per distinct call in the thread --
             # a model looping on a denied action must not write a row a
@@ -396,21 +550,35 @@ async def decide(tool_name: str, args: dict | None, *,
                         f"not override a deny. Ask the operator if you believe "
                         f"it should be allowed."))
 
-        need = next((r for r in rules if r.effect == "require"
-                     and rule_matches(r.pattern_type, r.pattern, rendered,
-                                      commands)), None)
         builtin = ctx.hold(tool_name, args) if ctx.hold else None
         policy = (tooldefs.dangerous_call(tool_name, args)
-                  and await requires_approval(s, tool_name))
-        if need is None and builtin is None and not policy:
+                  and await requires_approval(s, tool_name)
+                  and not await settled(s, ctx.project_id, tool_name, args))
+        # Asked whatever `settled` said: that answers Require Approval, and a
+        # built-in rule still has its own question.
+        if (ctx.guarded and not policy and not (ctx.hold and builtin)
+                and await approval_setting(s, tool_name) is not False):
+            guarded = guard.holds(tool_name, args)
+            builtin, policy = builtin or guarded, guarded is not None
+        if need is None and unsure is None and builtin is None and not policy:
             return GateDecision(allow=True)
         held_by = (f"rule '{need.name}'" if need is not None else builtin
                    or "this tool's Require Approval setting")
+        if unsure is not None:
+            need = unsure
+            held_by = (f"rule '{unsure.name}', which could not be checked: "
+                       f"{ruling.why}")
+            preview = "\n\n".join(filter(None, (
+                preview, f"Waiting because {held_by}. No auto-approval covers this.")))
         rule_id = need.id if need is not None else None
 
-        if ctx.sticky_denials:
+        if ctx.sticky_denials or ctx.family:
+            asked = lookup if not ctx.family else [
+                Approval.subject_key.in_(
+                    [subject_key(t, tool_name, rendered) for t in ctx.family]),
+                Approval.project_id == ctx.project_id]
             refused = (await s.execute(
-                select(Approval).where(*lookup, Approval.status == "denied",
+                select(Approval).where(*asked, Approval.status == "denied",
                                        Approval.decided_by == "human")
                 .limit(1))).scalars().first()
             if refused is not None:
@@ -426,6 +594,8 @@ async def decide(tool_name: str, args: dict | None, *,
         # retries" resolves without re-prompting.
         # One that Require Approval held is spent by the run it allows.
         standing = [*lookup, Approval.status == "approved"]
+        if unsure is not None:
+            standing.append(Approval.decided_by == "human")
         if policy:
             standing.append(or_(
                 Approval.id.in_(ctx.claimed),
@@ -442,8 +612,38 @@ async def decide(tool_name: str, args: dict | None, *,
             return GateDecision(allow=True, approval_id=approved.id,
                                 decided_by=approved.decided_by)
 
-        who = auto_user = None
-        if ctx.key_bypass is not None:
+        # Allowed for this task by a person. Every refusal is behind us, and a
+        # rule that could not be read still asks one.
+        if unsure is None and (allowed := await _task_allow(
+                s, ctx, tool_name, args, min_role)):
+            row = row_for(rule_id=allowed.id, status="approved", decided_by="rule",
+                          decided_at=utcnow(), ran_at=utcnow(),
+                          decided_by_user_id=allowed.created_by_id)
+            s.add(row)
+            if policy:
+                await _record_bypass(s, ctx, subject, f"the task rule {allowed.name!r}")
+            await s.commit()
+            return GateDecision(allow=True, approval_id=row.id, decided_by="rule")
+
+        # An agentic session whose project approves by itself never waits,
+        # whatever holds the call. Every refusal is already behind us.
+        who = None
+        auto_user = (await ctx.auto()
+                     if ctx.hold is not None and ctx.auto is not None else None)
+        if auto_user is not None:
+            if unsure is not None and unsure.effect == "deny":
+                # It might have refused this, and nobody is to be asked.
+                s.add(row_for(rule_id=unsure.id, status="denied",
+                              decided_by="rule", decided_at=utcnow()))
+                await s.commit()
+                return GateDecision(
+                    allow=False, decided_by="rule",
+                    reason=(f"Refused: deny rule '{unsure.name}' could not be "
+                            f"checked ({ruling.why}), so this will not run."))
+            who = "auto"
+        elif unsure is not None:
+            pass
+        elif ctx.key_bypass is not None:
             who = "key"
         elif ctx.turbo and (not policy or await _may_release(
                 s, ctx, ctx.turbo_by_id, min_role)):
@@ -485,6 +685,19 @@ async def decide(tool_name: str, args: dict | None, *,
                     f"action has NOT run. It waits as approval {pending.id} on "
                     f"the Waiting Approvals page; once a person approves it, "
                     f"make the same call again. Do not work around it."))
+
+
+async def settled(s, project_id: int | None, tool_name: str, args: dict) -> bool:
+    """A call Require Approval has nothing to ask about: pulling again a
+    repository this engagement already holds a copy of."""
+    if tool_name != "pull_repository":
+        return False
+    from ..models import Repository
+    try:
+        repo = await s.get(Repository, int(args.get("repository_id")))
+    except (TypeError, ValueError):
+        return False
+    return bool(repo and repo.project_id == project_id and repo.snapshot)
 
 
 async def _may_release(s, ctx: GateContext, user_id: int | None,

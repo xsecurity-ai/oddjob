@@ -1,4 +1,4 @@
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 /**
  * What the most recent scan said about a finding.
@@ -22,12 +22,12 @@ export const LIFECYCLE_LABEL: Record<string, string> = {
  *  that should prompt somebody to go and scan, and a color that
  *  reads as "nothing to see" would defeat the whole point of having
  *  a fourth answer at all. */
-export const LIFECYCLE_COLOR: Record<string, string> = {
+export const LIFECYCLE_COLOR: Record<string, string> = themed(() => ({
   new: neon.orange,
   present: neon.yellow,
   resolved: neon.green,
   unconfirmed: neon.cyan,
-}
+}))
 
 /** Sort order for the column: what needs attention first. */
 export const LIFECYCLE_RANK: Record<string, number> = {
@@ -59,11 +59,11 @@ export const POC_LABEL: Record<string, string> = {
  *  credential nobody has is real work that cannot be run from here,
  *  not a failure -- and coloring it like one would say the opposite
  *  of what it means. */
-export const POC_COLOR: Record<string, string> = {
+export const POC_COLOR: Record<string, string> = themed(() => ({
   'Available, Confirmed': neon.green,
   'Available, Not Confirmed': neon.yellow,
   'Not Available': neon.muted,
-}
+}))
 
 /** Sort order: proven first, then written, then nothing. Severity
  *  sorts worst-first and this sorts most-evidence-first, which is

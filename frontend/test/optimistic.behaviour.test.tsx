@@ -26,8 +26,10 @@ import { AuthProvider } from '../src/lib/auth'
 import { NotifyProvider } from '../src/lib/notify'
 import { StandingOrdersControls } from '../src/components/StandingOrders'
 import { GhostDebugView } from '../src/views/GhostDebugView'
-import { SessionLaunchButton, useAgenticSessionIndex, type SessionScope } from '../src/components/SessionLaunchButton'
-import type { AgenticSession, GhostAgent, Project, Vuln } from '../src/lib/api'
+import { TargetTaskButton, useOpenTasks } from '../src/components/TargetTaskButton'
+import { startingGoal, type TaskScope } from '../src/components/TargetTaskDialog'
+import { LIMITS, limitsBody, limitsOk } from '../src/components/TaskLimits'
+import type { Mission, GhostAgent, Project, Vuln } from '../src/lib/api'
 import { api } from '../src/lib/api'
 import { useQuery } from '@tanstack/react-query'
 import { TriageButtons, invalidateTriage, useSetSeverity } from '../src/components/TriageButtons'
@@ -132,6 +134,15 @@ async function mount(qc: QueryClient, ui: React.ReactNode) {
     assert.equal(input(ui.host, 'data-order', 'kitchen_sink').checked, true,
       'the server agreed, so it stays on')
     assert.doesNotMatch(text(), /saving…|Could not/, 'no pending note and no alert after success')
+
+    // The Ghost's own checks send traffic of their own, so "everything at
+    // once" neither shows them on nor takes their switches away.
+    assert(input(ui.host, 'data-order', 'auto_amass').checked, 'the sink shows a scan it forces as on')
+    for (const f of ['auto_params', 'auto_graphql', 'auto_shares', 'auto_xss']) {
+      const own = input(ui.host, 'data-order', f)
+      assert(!own.checked && !own.disabled, `${f} stays off and free to set under the kitchen sink`)
+    }
+    assert.match(text(), /does NOT turn on hidden parameters, GraphQL, file shares/)
 
     // Turn it back off for the next cases (succeeding).
     routes.push({ method: 'PATCH', path: '/api/projects/ACME', reply: patch })
@@ -413,130 +424,63 @@ async function mount(qc: QueryClient, ui: React.ReactNode) {
   for (const k of keys) assert(qc.getQueryState([k, 'ACME'])?.isInvalidated, `${k} is refreshed`)
 }
 
-// ------------------------------------------- agentic session launch icon
+// ------------------------------------------------ the AI task robot
 //
-// The robot icon on Targets and Services: grey when nothing is open for
-// its scope, clickable through to a start when it is, and lit -- without
-// starting a second -- when one already is. `SessionLaunchButton` reads
-// its shared index from a prop rather than fetching per row, so the
-// harness is one tiny component that gets the hook and hands it down,
-// the same shape `TargetsView`/`ServicesView` use.
+// Beside a target or a service: grey when no task is open for its scope, and
+// then a click asks for the goal; lit, and opening that one, when there is.
 {
-  function Harness({ scope, label }: { scope: SessionScope; label: string }) {
-    const index = useAgenticSessionIndex(scope.project)
-    return <SessionLaunchButton scope={scope} label={label} index={index} />
+  const HOST = 'web01.acme.example'
+  function Harness({ scope, label }: { scope: TaskScope; label: string }) {
+    return <TargetTaskButton scope={scope} label={label} open={useOpenTasks(scope.project)} />
   }
-
-  const project: Project = { id: 1, code: 'ACME', agentic_testing: true } as unknown as Project
-  const session = (o: Partial<AgenticSession>): AgenticSession => ({
-    id: 1, project_code: 'ACME', thread: 1, target: 'web01.acme.example',
-    service_id: null, service_port: null, service_protocol: null,
-    status: 'proposed', reason: 'waiting for approval', report: null, open: true,
-    start_decided_by: null, start_decided_by_user: null, approvals_waiting: 1,
-    findings: 0, ghost_tasks: 0, turns_used: 0, max_turns: 20, tokens_used: 0,
-    max_tokens: 500_000, created_at: '2026-01-01T00:00:00Z', finished_at: null,
-    ...o,
-  })
-  const seed = (qc: QueryClient, pr: Project, sessions: AgenticSession[]) => {
+  const host: TaskScope = { project: 'ACME', host: HOST }
+  const web: TaskScope = { ...host, port: 443, protocol: 'tcp', service: 'https' }
+  const project = { id: 1, code: 'ACME', agentic_testing: true } as unknown as Project
+  const task = (o: Partial<Mission>) => ({
+    id: 1, project_code: 'ACME', kind: 'session', target: HOST, service_port: null,
+    service_protocol: null, state: 'waiting_approval', open: true, ...o }) as Mission
+  const seeded = (role: Parameters<typeof client>[0], pr: Project, open: Mission[]) => {
+    const qc = client(role)
     qc.setQueryData(['project', 'ACME'], pr)
-    qc.setQueryData(['agentic-sessions', 'ACME', 'launch-index'], sessions)
+    qc.setQueryData(['agent-missions', 'ACME', 'open'], open)
+    return qc
+  }
+  const robot = async (qc: QueryClient, scope: TaskScope, label: string, name: string,
+                       then: (b: HTMLInputElement) => Promise<void> | void) => {
+    const ui = await mount(qc, <Harness scope={scope} label={label} />)
+    try { await then(input(ui.host, 'aria-label', name) as HTMLInputElement) } finally { await ui.done() }
   }
 
-  // A reader sees the icon but may not click it: agentic testing is on,
-  // nothing is open, and the role is not writable.
-  {
-    const qc = client('readonly')
-    seed(qc, project, [])
-    const ui = await mount(qc,
-      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
-    try {
-      const btn = input(ui.host, 'aria-label', 'agentic session for web01.acme.example')
-      assert.equal(btn.disabled, true, 'a reader may not start a session')
-    } finally { await ui.done() }
-  }
+  await robot(seeded('readonly', project, []), host, HOST, `AI task on ${HOST}`,
+    (b) => assert.equal(b.disabled, true, 'a reader may not start a task'))
+  await robot(seeded('readonly', project, [task({})]), host, HOST, `AI task on ${HOST} (open)`,
+    (b) => assert.equal(b.disabled, false, 'but may open one'))
+  const off = { ...project, agentic_testing: false }
+  await robot(seeded('admin', off, []), host, HOST, `AI task on ${HOST} (off)`,
+    (b) => assert.equal(b.disabled, false, 'an admin is taken to where it is turned on'))
+  await robot(seeded('user', off, []), host, HOST, `AI task on ${HOST} (off)`,
+    (b) => assert.equal(b.disabled, true, 'nobody else is'))
+  await robot(seeded('user', project, []), host, HOST, `AI task on ${HOST}`, (b) =>
+    assert.equal(b.disabled, false, 'a writer may start one'))
 
-  // Agentic testing off: its own label and state, and an admin may still
-  // click it through to Standing Orders.
-  {
-    const qc = client('admin')
-    seed(qc, { ...project, agentic_testing: false }, [])
-    const ui = await mount(qc,
-      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
-    try {
-      const btn = input(ui.host, 'aria-label', 'agentic session for web01.acme.example (off)')
-      assert.equal(btn.disabled, false, 'an admin may still click the off icon, to turn it on')
-    } finally { await ui.done() }
-  }
+  // Each scope has its own: a task on one service is not one on the host.
+  const onWeb = [task({ service_port: 443, service_protocol: 'tcp' })]
+  await robot(seeded('user', project, onWeb), host, HOST, `AI task on ${HOST}`, () => {})
+  await robot(seeded('user', project, onWeb), web, `${HOST}:443`, `AI task on ${HOST}:443 (open)`, () => {})
+  await robot(seeded('user', project, onWeb), { ...web, protocol: 'udp' }, `${HOST}:443`,
+    `AI task on ${HOST}:443`, () => {})
 
-  // A writer starts one: the click asks the server, through the same
-  // route (and so the same approval gate) an automatic session would.
-  {
-    const qc = client('user')
-    seed(qc, project, [])
-    const routes: Route[] = [
-      { method: 'POST', path: '/api/agentic-sessions', reply: () => Response.json(session({})) },
-      { method: 'GET', path: '/api/agentic-sessions', reply: () => Response.json([]) },
-    ]
-    const seen = serve(routes)
-    const ui = await mount(qc,
-      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
-    try {
-      const btn = input(ui.host, 'aria-label', 'agentic session for web01.acme.example')
-      assert.equal(btn.disabled, false, 'a writer may click it')
-      await act(async () => { btn.click() })
-      await flush()
-      assert(seen.includes('POST /api/agentic-sessions'),
-        'starting it posts to the one route an automatic session also starts from')
-    } finally {
-      await ui.done()
-      globalThis.fetch = baseFetch
-    }
-  }
-
-  // One already open for this exact scope: lit, not disabled, and reused
-  // rather than started again.
-  {
-    const qc = client('user')
-    seed(qc, project, [session({ id: 2 })])
-    const ui = await mount(qc,
-      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
-    try {
-      const btn = input(ui.host, 'aria-label', 'agentic session for web01.acme.example (open)')
-      assert.equal(btn.disabled, false, 'an open session stays clickable -- to reopen it')
-    } finally { await ui.done() }
-  }
-
-  // A session confined to one service does not light the host-wide icon,
-  // and the host-wide icon's scope does not light a service's icon either
-  // -- each scope's "already open" is its own. Two query clients, each
-  // seeded alike: `done()` clears its own on the way out, and sharing one
-  // across mounts would have the second start from no cache at all.
-  {
-    const open = [session({ id: 3, service_id: 9, service_port: 443, service_protocol: 'tcp' })]
-
-    const hostQc = client('user')
-    seed(hostQc, project, open)
-    const hostUi = await mount(hostQc,
-      <Harness scope={{ project: 'ACME', host: 'web01.acme.example' }} label="web01.acme.example" />)
-    try {
-      assert.equal(hostUi.host.querySelector(
-        '[aria-label="agentic session for web01.acme.example (open)"]'), null,
-        'a service-scoped session does not light the host-wide icon')
-    } finally { await hostUi.done() }
-
-    const svcQc = client('user')
-    seed(svcQc, project, open)
-    const svcUi = await mount(svcQc, <Harness
-      scope={{ project: 'ACME', host: 'web01.acme.example', port: 443, protocol: 'tcp' }}
-      label="web01.acme.example:443" />)
-    try {
-      const btn = input(svcUi.host, 'aria-label',
-        'agentic session for web01.acme.example:443 (open)')
-      assert.equal(btn.disabled, false, 'the matching service-scoped icon lights up instead')
-    } finally { await svcUi.done() }
+  assert(startingGoal(host).includes(HOST) && startingGoal(web).includes(`https on port 443/tcp of ${HOST}`),
+    'the goal names what the task is on')
+  assert(!startingGoal({ ...web, service: 'UNKNOWN' }).includes('UNKNOWN'), 'and no name nobody knows')
+  assert.deepEqual([LIMITS.turns, LIMITS.minutes, LIMITS.tokens, LIMITS.passes], ['500', '240', '', '5'])
+  assert.equal(limitsBody(LIMITS).max_tokens, 0, 'no token limit is sent as 0')
+  assert(limitsOk(LIMITS))
+  for (const bad of [{ passes: '11' }, { passes: '' }, { turns: '0' }, { minutes: '1.5' }, { tokens: '-1' }]) {
+    assert(!limitsOk({ ...LIMITS, ...bad }), `${JSON.stringify(bad)} is not started`)
   }
 }
 
 console.log('Optimistic toggles: immediate flip, rollback with an alert, and last click wins — standing orders, ghost debug and Vulns verdicts (group, partial refusal, out of order) and severity reconcile, passed.')
-console.log('Agentic session launch icon: off/reader/open and per-scope light-up, passed.')
+console.log('AI task robot: off, reader, open and per-scope states, goals and limits, passed.')
 process.exit(0)

@@ -1,22 +1,32 @@
 """Project-scoped software dossiers, inventory intake, and agent handoffs."""
 from __future__ import annotations
 
+import contextlib
 import time
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import dossiercache, fingerprints
+from .. import audit, dossiercache, fingerprints, softwareclean
 from ..cooperate import Slicer
 from ..db import get_session
 from ..events import broker
 from ..models import ROLE_ORDER, KnownSoftware, Project, User, utcnow
-from ..security import effective_role, get_current_user, require_project, visible_project_ids
+from ..security import (
+    effective_role,
+    get_current_user,
+    require_person,
+    require_project,
+    require_site_admin,
+    visible_project_ids,
+)
 from ..software import (
     README_GUIDANCE,
     Deployment,
@@ -345,7 +355,7 @@ async def run_fingerprint_rules(project: str = Query(...),
         result["inventory"] = await merge_inventory(session, pr.id)
     except InventoryConflict as e:
         # The labels are written either way; the next refresh merges them.
-        result["inventory"] = {"error": str(e), "status": 409}
+        result["inventory"] = {"error": e.reason, "status": 409}
     inv = result["inventory"] or {}
     if inv.get("observations") or inv.get("removed"):
         invalidate_deployments()
@@ -538,6 +548,108 @@ async def update_software(software_id: int, body: SoftwareWrite,
     invalidate_deployments()
     await broker.publish("software", action="update", project=code)
     return await _out(row, code)
+
+
+# ------------------------------------------- file names stored as products (#13)
+class CleanupIn(BaseModel):
+    #: The project's code again: this removes rows, and the preview says which.
+    confirm: str
+    #: Continue a run that ended with `done` false.
+    run: str | None = Field(None, pattern="^[0-9a-f]{32}$")
+
+
+@contextlib.contextmanager
+def _alone(what: str):
+    try:
+        with softwareclean.alone(what):
+            yield
+    except softwareclean.Busy as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.get("/cleanup/preview")
+async def cleanup_preview(project: str = Query(...),
+                          _: User = Depends(require_site_admin),
+                          session: AsyncSession = Depends(get_session)):
+    """What a cleanup would remove or move in one project, with examples.
+    Changes nothing. Refused while another preview or cleanup is running."""
+    pr = (await session.execute(select(Project.id, Project.code).where(
+        Project.code == project.upper()))).first()
+    if pr is None:
+        raise HTTPException(404, f"no project {project!r}")
+    with _alone("preview"):
+        return {"projects": [{"project": pr.code,
+                              **await softwareclean.preview(session, pr.id)}]}
+
+
+@router.post("/cleanup")
+async def cleanup(body: CleanupIn, project: str = Query(...),
+                  pr: Project = Depends(require_project("admin")),
+                  _: User = Depends(require_site_admin),
+                  user: User = Depends(require_person),
+                  session: AsyncSession = Depends(get_session)):
+    """Remove what the preview counts, for up to half a minute.
+
+    What is removed is kept: export the run, or restore it. When `done` is
+    false there is more; call again with the same `run`."""
+    if body.confirm.strip().upper() != pr.code:
+        raise HTTPException(422, f"confirm must be {pr.code}")
+    if body.run and pr.id not in await softwareclean.projects_of(session, body.run):
+        raise HTTPException(404, "no such cleanup in this project")
+    pid, code = pr.id, pr.code
+    with _alone("cleanup"):
+        out = await softwareclean.clean(session, pid, by=user.username, run=body.run)
+    await audit.record(session, "ui", "software.cleanup", user=user, commit=True,
+                       project_code=code, detail=(
+                           f"run {out['run']}: {out['asset_names']} asset name(s), "
+                           f"{out['deployments']} deployment(s) ({out['moved']} moved to "
+                           f"the product they name), {out['software']} "
+                           f"product(s){'' if out['done'] else '; not finished'}"))
+    invalidate_deployments()
+    await broker.publish("software", action="import", project=code)
+    return out
+
+
+@router.get("/cleanup/runs")
+async def cleanup_runs(project: str = Query(...),
+                       pr: Project = Depends(require_project("admin")),
+                       _: User = Depends(require_site_admin),
+                       session: AsyncSession = Depends(get_session)):
+    """Past cleanups, including what an inventory import removed by itself."""
+    return await softwareclean.runs(session, pr.id)
+
+
+@router.get("/cleanup/runs/{run}/export")
+async def cleanup_export(run: str, _: User = Depends(require_site_admin),
+                         session: AsyncSession = Depends(get_session)):
+    """Everything a run removed, as JSON lines."""
+    if not await softwareclean.projects_of(session, run):
+        raise HTTPException(404, "no such cleanup")
+    return StreamingResponse(
+        softwareclean.export(run), media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="software-cleanup.ndjson"'})
+
+
+@router.post("/cleanup/runs/{run}/restore")
+async def cleanup_restore(run: str, _: User = Depends(require_site_admin),
+                          user: User = Depends(require_person),
+                          session: AsyncSession = Depends(get_session)):
+    """Put back what a run removed and nothing has replaced since."""
+    pids = await softwareclean.projects_of(session, run)
+    if not pids:
+        raise HTTPException(404, "no such cleanup")
+    codes = (await session.execute(select(Project.code).where(
+        Project.id.in_(pids)))).scalars().all()
+    with _alone("restore"):
+        out = await softwareclean.restore(session, run)
+    await audit.record(session, "ui", "software.cleanup.restore", user=user, commit=True,
+                       project_code=codes[0], detail=(
+                           f"run {run[:32]}: {out['asset_names']} asset name(s), "
+                           f"{out['deployments']} deployment(s)"))
+    invalidate_deployments()
+    for code in codes:
+        await broker.publish("software", action="import", project=code)
+    return out
 
 
 @router.delete("/{software_id}", status_code=204)

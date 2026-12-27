@@ -61,6 +61,11 @@ PG_IMAGE = os.environ.get("ODDJOB_TEST_PG_IMAGE", "postgres:18-alpine")
 # that belong to a different database entirely.
 SUITES = [
     "tests/taskmasktest.py",
+    # The Ghost's own checks: what they are run against, the token
+    # hand-over, their importer and their standing orders.
+    "tests/webscanstest.py",
+    # Browser scripts: who may run one, where, and what is kept.
+    "tests/browsetest.py",
     "tests/apitest.py",
     # A real server and MCP: the desktop recorder over HTTP and the three
     # recording tools, including finish+save as the dialog sends them.
@@ -203,6 +208,8 @@ SUITES = [
     # Server + DB: many tasks a request, failures by reason, and the example
     # collector.
     "tests/taskbulktest.py",
+    # Server + DB: many records a request, and one change to many of them.
+    "tests/recordbulktest.py",
     # Server + DB: the Ghost egress-IP interval log, driven both through
     # record_rotation directly and through the real register path.
     "tests/ghostiptest.py",
@@ -216,13 +223,23 @@ SUITES = [
     # Server + DB: the create/edit/delete tools on both surfaces, delete
     # confirmation, Require Approval and every switch that skips it.
     "tests/toolcrudtest.py",
+    "tests/toolstatstest.py",
     "tests/listpagingtest.py",
     # Server + DB: unattended missions, with the model faked in-process and
     # the server's own mission worker off so the suite drives it.
     "tests/missionstest.py",
+    # Server + DB: the AI work queue (limits, sleep and wake, leases, goals,
+    # named model connections); model faked in-process, worker off.
+    "tests/queuetest.py",
     # Server + DB: agentic testing sessions, the approvals queue and the
     # Ghost slot held for AI work; workers off, model faked in-process.
     "tests/agenticsessiontest.py",
+    # Server + DB: hostile text in what the agent reads, with a fake model that
+    # obeys all of it; every writing tool must be classified there.
+    "tests/aisafetytest.py",
+    # Server + DB: a task's questions to a person, and the exchanges linked to
+    # a finding, with the same fake model.
+    "tests/asktest.py",
     # Server + DB: what a session's turns cost, its budgets, retries, queue
     # and off/on; the provider is faked below the HTTP client.
     "tests/sessionbudgettest.py",
@@ -244,6 +261,9 @@ SUITES = [
     "tests/scopetest.py",
     "tests/collateraltest.py",
     "tests/mergetest.py",
+    # In this process, on the suite's database: what a delete takes along,
+    # that no table keeps any of it, and what a restore brings back.
+    "tests/trashtest.py",
     # #495: no `targets` row lock held across an import, and automatic
     # merges that give up on a busy row instead of queueing behind it.
     # Postgres locks, asserted against Postgres.
@@ -253,6 +273,7 @@ SUITES = [
     "tests/ingestmemtest.py",
     "tests/sharetest.py",
     "tests/ipv6test.py",
+    "tests/ipv6routetest.py",
     "tests/colortest.py",
     "tests/weborigintest.py",
     # feat-05: the identity-diff authz analyzer — pure normalization and
@@ -269,6 +290,10 @@ SUITES = [
     # feat-12: engagement templates + project categories (first slice).
     "tests/templatetest.py",
     "tests/pocrequesttest.py",
+    # Server + DB: findings held until validated, and AI triage.
+    "tests/validationtest.py",
+    # The read-only classifier for proof scripts; no server, no database.
+    "tests/pocsafetytest.py",
     # Server + DB: the remediation and PoC workers hold no transaction
     # across a model call (#522) -- pg_stat_activity during a slow fake model.
     "tests/workertxtest.py",
@@ -281,6 +306,11 @@ SUITES = [
     # the re-score and the filter.
     "tests/secretvalidatetest.py",
     "tests/secretautoverifytest.py",
+    "tests/repotest.py",
+    "tests/repoaitest.py",
+    "tests/repochecktest.py",
+    # Programs, and the Ghidra worker's three calls.
+    "tests/binariestest.py",
     "tests/trapstest.py",
     "tests/vulnlifecycletest.py",
     "tests/vulndedupetest.py",
@@ -353,6 +383,7 @@ SUITE_ENV = {
     # queue it before either transaction sees the other's task. Other
     # suites (including the worker health check) keep the normal startup.
     "tests/automationtest.py": {"ODDJOB_STANDING_ORDERS": "0"},
+    "tests/webscanstest.py": {"ODDJOB_STANDING_ORDERS": "0"},
     # Drives the standing-orders cycle itself and times it; the server's
     # own cycle over the same seeded project would race it for the loop's
     # CPU and for the queue.
@@ -368,11 +399,23 @@ SUITE_ENV = {
     # server's database. The server's own import worker would race it to
     # drain the `pending` task, so it is left unstarted here.
     "tests/importworktest.py": {"ODDJOB_IMPORT_WORKER": "0"},
+    # The suite runs the passes itself.
+    "tests/trashtest.py": {"ODDJOB_TRASH_WORKER": "0"},
     "tests/missionstest.py": {"ODDJOB_MISSION_WORKER": "0"},
+    "tests/queuetest.py": {"ODDJOB_MISSION_WORKER": "0"},
     "tests/agenticsessiontest.py": {"ODDJOB_MISSION_WORKER": "0",
                                     "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/aisafetytest.py": {"ODDJOB_MISSION_WORKER": "0",
+                              "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/asktest.py": {"ODDJOB_MISSION_WORKER": "0", "ODDJOB_TRASH_WORKER": "0",
+                         "ODDJOB_STANDING_ORDERS": "0"},
     "tests/sessionbudgettest.py": {"ODDJOB_MISSION_WORKER": "0",
                                    "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/repochecktest.py": {"ODDJOB_MISSION_WORKER": "0",
+                              "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/repoaitest.py": {"ODDJOB_MISSION_WORKER": "0",
+                            "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/binariestest.py": {"ODDJOB_GHIDRA_SECRET": "7e" * 32},
     # A 1 MiB result limit, so the suite can send results over it without
     # pushing hundreds of MB through the test server (#470).
     "tests/ingestmemtest.py": {"ODDJOB_MAX_RESULT_BYTES": str(1024 * 1024)},
@@ -539,6 +582,14 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
            # race its assertions about their state. secretautoverifytest
            # drives the worker's `project_tick` by hand instead.
            "ODDJOB_SECRET_AUTOVERIFY": "0",
+           # Pulled repositories: unpacked by the suite's own worker, into a
+           # directory of this run's.
+           "ODDJOB_REPO_WORKER": "0",
+           "ODDJOB_REPO_DIR": str(TMP / f"ms-repos-{port}"),
+           # The finding validator and AI triage: validationtest drives
+           # `project_cycle` and `triage.one` by hand.
+           "ODDJOB_VALIDATION_WORKER": "0",
+           "ODDJOB_AI_TRIAGE": "0",
            # Three loops a suite drives by hand rather than races: settling
            # abandoned tasks, downloading MaxMind databases, and asking model
            # servers whether they answer. test_health_refresh.py covers them.

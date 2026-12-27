@@ -46,13 +46,14 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictBool
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import (
     audit,
     reports_skill,  # noqa: F401  (the guide route below uses it)
+    trash,
 )
 from ..db import get_session
 from ..events import broker
@@ -70,6 +71,7 @@ from ..models import (
     User,
 )
 from ..reports import blobs, legacy, lint, packs, pdf, zipbundle
+from ..schemas import DeletedOut
 from ..security import effective_role, get_current_user, require_project
 from ..targetshare import in_project
 from . import reports_packs  # noqa: F401  (its router is mounted below)
@@ -668,8 +670,8 @@ async def blob_storage(_: User = Depends(get_current_user)):
     """
     try:
         got = blobs.blob_key()
-    except RuntimeError as e:
-        return {"encrypted": False, "configured": False, "error": str(e)}
+    except blobs.BadKey as e:
+        return {"encrypted": False, "configured": False, "error": e.reason}
     return {
         "encrypted": got is not None,
         "configured": got is not None,
@@ -1382,11 +1384,13 @@ async def unarchive_report(report_id: int,
     return await _out(session, report, pr.code, user)
 
 
-@router.delete("/{report_id}", status_code=204)
-async def delete_report(report_id: int,
+@router.delete("/{report_id}", response_model=DeletedOut)
+async def delete_report(report_id: int, request: Request,
+                        reason: str | None = Query(None, max_length=1000),
                         user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
-    """Delete an archived report for good: revisions, files and history.
+    """Delete an archived report: revisions, files and history. It goes to the
+    project's trash, or for good where the project keeps none.
 
     Archived first, so that a report in use is not one request from gone. A
     report of the retired generator cannot be archived and goes directly.
@@ -1395,21 +1399,15 @@ async def delete_report(report_id: int,
     if report.archived_at is None and not legacy.is_legacy(report):
         raise HTTPException(409, "archive this report first; only an archived "
                                  "report can be deleted")
-    held = (await session.execute(
-        select(ReportFile.blob_id).join(
-            ReportRevision, ReportRevision.id == ReportFile.revision_id)
-        .where(ReportRevision.report_id == report.id).distinct())).scalars().all()
     await _audit(session, user, "report.delete", report, pr.code,
                  f"report {report.id} {report.title!r}, {report.revision} revision(s)")
-    await session.delete(report)
-    await session.flush()
-    # A file's bytes are shared by everything that attached the same ones.
-    await session.execute(delete(ReportBlob).where(
-        ReportBlob.id.in_(held),
-        ~select(ReportFile.id).where(ReportFile.blob_id == ReportBlob.id).exists())
-        .execution_options(synchronize_session=False))
+    code, pid = pr.code, pr.id
+    done = (await trash.delete(session, "report", {report.id: pid}, user=user,
+                               via=trash.channel(request), reason=reason))[pid]
     await session.commit()
-    await _publish("delete", pr.code, report_id)
+    await _publish("delete", code, report_id)
+    await broker.publish("trash", action="put", project=code)
+    return done.out()
 
 
 @router.post("/{report_id}/upgrade", response_model=ReportDetail)
@@ -1449,10 +1447,13 @@ async def upgrade_pack(report_id: int, pack_revision_id: int = Query(...),
 
 
 # =================================================== reports: zip download
-@router.get("/{report_id}/pdf")
-async def download_pdf(report_id: int, revision: int | None = Query(None),
-                       user: User = Depends(get_current_user),
-                       session: AsyncSession = Depends(get_session)):
+async def export_pdf(session: AsyncSession, user: User, report_id: int,
+                     revision: int | None = None, *, to: str = "") -> tuple[str, bytes]:
+    """-> (file name, PDF) of one revision, recorded as a download.
+
+    The one way a PDF leaves: the page's button and Slack (`to`) both refuse a
+    revision with lint errors here.
+    """
     report, pr = await _project_for_report(session, user, "readonly", report_id)
     _legacy_guard(report)
     rev = await _revision_for_download(session, report, revision)
@@ -1470,11 +1471,22 @@ async def download_pdf(report_id: int, revision: int | None = Query(None),
     data = pdf.render(rev.title, rev.markdown, identity=identity, severity=rev.severity,
                       targets=labels, type_name=names.get(rev.pack_revision_id),
                       revision=rev.revision)
-    await _event(session, report, "download", user, revision=rev.revision, detail="pdf")
-    await _audit(session, user, "report.download", report, pr.code, f"revision {rev.revision}, pdf")
+    note = f"pdf, {to}" if to else "pdf"
+    await _event(session, report, "download", user, revision=rev.revision, detail=note)
+    await _audit(session, user, "report.download", report, pr.code,
+                 f"revision {rev.revision}, {note}")
+    name = f"{_slug_of(identity)}-r{rev.revision}.pdf"
     await session.commit()
+    return name, data
+
+
+@router.get("/{report_id}/pdf")
+async def download_pdf(report_id: int, revision: int | None = Query(None),
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    name, data = await export_pdf(session, user, report_id, revision)
     return Response(content=data, media_type="application/pdf", headers={
-        "Content-Disposition": f'attachment; filename="{_slug_of(identity)}-r{rev.revision}.pdf"'})
+        "Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/{report_id}/download")

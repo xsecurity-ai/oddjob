@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -21,10 +21,15 @@ from .. import (
     assetfetch,
     assetwork,
     audit,
+    bulkops,
+    bulkrecords,
     cvss,
+    findingtraffic,
+    holding,
     lifecycle,
     lineage,
     manifest,
+    pocapproval,
     pocscript,
     pocwork,
     redact,
@@ -32,8 +37,10 @@ from .. import (
     secretdetector,
     secretvalidate,
     slack,
+    targetlookup,
     timeline,
     trafficcrypto,
+    trash,
 )
 from ..db import get_session
 from ..events import broker
@@ -59,7 +66,9 @@ from ..models import (
     WebAssetFile,
 )
 from ..query import apply_search, apply_sort, paginate
+from ..repos import urls as repo_urls
 from ..schemas import (
+    DeletedOut,
     Page,
     PocCreate,
     PocOut,
@@ -73,6 +82,7 @@ from ..security import (
     assert_role_for_target,
     effective_role,
     get_current_user,
+    require_person,
     require_project,
     visible_project_ids,
 )
@@ -292,7 +302,10 @@ def _vuln_out(row, sweeps: dict | None = None,
             "scanner", "first_seen_at", "last_seen_at",
             "severity_source", "scanner_severity", "severity_reason",
             "triage_note", "triage_by", "triage_at",
-            "cvss_vector", "cvss_score", "cvss_source")},
+            "cvss_vector", "cvss_score", "cvss_source",
+            "file_path", "line_number", "repository_id", "repo_commit",
+            "triage_commit", "recheck_commit", "code_confirmed_commit",
+            "validation_state", "validation_reason", "validation_evidence")},
         host=row[1], project_code=row[2],
         lifecycle=vd.state, lifecycle_why=vd.why,
         last_looked_at=vd.last_looked,
@@ -359,11 +372,10 @@ def _poc_out(row) -> PocOut:
 
 async def _target_for(session, project: str, host: str) -> Target:
     pr = await resolve_project(session, project)
-    t = (await session.execute(
-        select(Target).where(in_project(pr.id),
-                             Target.host == normalise_host(host)))).scalar_one_or_none()
+    t, why = await targetlookup.lookup(session, in_project(pr.id), host)
     if not t:
-        raise HTTPException(404, f"no target {host!r} in {pr.code} — create it, or use /api/bulk")
+        raise HTTPException(404, targetlookup.missing(host, pr.code, why)
+                            + " — create it, or use /api/bulk")
     return t
 
 
@@ -975,6 +987,8 @@ class VulnDetail(VulnOut):
     #: Why a true positive has no CVSS vector yet, in words.
     cvss_pending: str | None = None
     grouped_by: str = "title"
+    #: The exchanges that show it, proof first.
+    traffic: list[findingtraffic.Exchange] = []
     #: When a sweep could not clear this finding because it was
     #: configured differently, WHICH part of the configuration
     #: changed -- `-severity: 'critical,high' -> 'critical'`.
@@ -997,6 +1011,9 @@ class VulnDetail(VulnOut):
     #: finding: status, validator, the hosts contacted, when, who asked.
     #: Never the value. See app/secretvalidate.py.
     secret_validation_detail: dict | None = None
+    #: The `.git` directory this finding reports as readable, offered as
+    #: "Pull repository". Nothing is fetched until a person asks.
+    exposed_git_url: str | None = None
 
 
 
@@ -1060,6 +1077,9 @@ async def get_vuln(vuln_id: int,
         configuration_changed=changed,
         grouped_by=grouped,
         has_secret=has_secret,
+        traffic=(await findingtraffic.of(session, [vuln.id])).get(vuln.id, []),
+        exposed_git_url=repo_urls.exposed_git(vuln.title, vuln.description)
+        if vuln.repository_id is None else None,
         secret_validation_detail=secretvalidate.summary(sec_row),
         # `_base` selects (Vuln, Target.host, Project.code) — the second
         # and third are strings, not ORM objects.
@@ -1075,7 +1095,7 @@ class TriageIn(BaseModel):
     """A verdict, for one finding or for many."""
     triage: str
     #: Bulk form. Empty means "just the one in the path".
-    ids: list[int] = []
+    ids: list[int] = Field(default=[], max_length=bulkops.MAX_IDS)
     #: Why. "Catch-all 200s from a load balancer" is the difference
     #: between a false positive somebody can check and one they have
     #: to take on trust. Stored on each finding as `triage_note` (with
@@ -1131,6 +1151,56 @@ async def _record_judgement(session: AsyncSession, user: User, action: str,
                            project_code=code, detail=detail[:4000])
 
 
+async def _projects_holding(session: AsyncSession, vulns) -> dict[int, int]:
+    """target_id -> the project that holds it, for these findings."""
+    return dict((await session.execute(
+        select(Target.id, Target.project_id).where(
+            Target.id.in_({v.target_id for v in vulns})))).all())
+
+
+async def judge(session: AsyncSession, v: Vuln, triage: str, note: str | None,
+                user: User, now: datetime) -> tuple[bool, bool, bool]:
+    """Put a person's verdict on one finding, and on its host's timeline.
+    -> (verdict moved, note recorded, a channel may want to hear of it).
+    The caller has checked the role, and commits."""
+    before = v.triage
+    moved, noted = record_triage(v, triage, note, user.username, now)
+    if moved or noted:
+        # A note alone gets its own entry, so the timeline still holds every
+        # rationale in order once a later one has overwritten the column.
+        said = (f"triage {before} → {triage}" if moved else f"triage note ({triage})")
+        await timeline.record(
+            session, v.target_id, "vuln", f"{v.title}: {said}"[:400],
+            detail=note, actor=user, source=f"vuln:{v.id}")
+    return moved, noted, (moved and triage == "true_positive"
+                          and v.slack_tp_announced_at is None)
+
+
+async def choose_severity(session: AsyncSession, v: Vuln, sev: str,
+                          reason: str | None, user: User) -> tuple[bool, bool]:
+    """A person set this severity. -> (value moved, newly theirs).
+    The caller has checked the role, and commits."""
+    # Marked operator-set even when the value does not move: "I looked,
+    # and medium is right" is a judgement the next import must not undo
+    # either. Before #526 only the value was written, and the next scan
+    # of the same finding put the tool's severity straight back.
+    moved = v.severity != sev
+    newly = v.severity_source != SEVERITY_OPERATOR
+    if moved:
+        await timeline.record(
+            session, v.target_id, "vuln",
+            f"{v.title}: severity {v.severity} → {sev}"[:400],
+            detail=reason, actor=user, source=f"vuln:{v.id}")
+    operator_sets(v, sev, reason)
+    return moved, newly
+
+
+def wrote_remediation(v: Vuln) -> None:
+    """A person wrote it, so the automatic writer leaves it alone."""
+    v.remediation_source = "manual" if v.remediation else None
+    v.remediation_error = None
+
+
 async def _set_triage(session: AsyncSession, user: User, ids: list[int],
                       triage: str, note: str | None = None) -> TriageOut:
     """Apply one verdict to many findings, checking each.
@@ -1160,7 +1230,6 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
         # built the arguments some other way.
         raise HTTPException(
             422, f"note is at most {TRIAGE_NOTE_MAX} characters")
-    vis = await visible_project_ids(session, user)
     changed, noted, refused = 0, 0, []
     per_project: dict[str, list[int]] = {}
     noted_per_project: dict[str, list[int]] = {}
@@ -1168,41 +1237,24 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
     #: validated_only channel has been told about yet (#11).
     confirmed_now: list[tuple[int, int]] = []
     now = datetime.now(UTC)
-    for vid in ids[:2000]:
-        v = (await session.execute(
-            select(Vuln).where(Vuln.id == vid))).scalar_one_or_none()
-        if v is None:
+    rows = {v.id: v for v in (await session.execute(
+        select(Vuln).where(Vuln.id.in_(bulkrecords.usable(ids))))).scalars()}
+    held = await bulkrecords.access(session, user, rows.values())
+    homes = await _projects_holding(session, rows.values())
+    for vid in dict.fromkeys(ids):
+        v, may = rows.get(vid), held.get(vid)
+        if v is None or may is None or not may.at_least("user"):
             refused.append(vid)
             continue
-        t = await session.get(Target, v.target_id)
-        if t is None or (vis is not None and not await visible_to(session, t, vis)):
-            refused.append(vid)
-            continue
-        try:
-            code = await assert_role_for_target(session, user, t.id, "user")
-        except HTTPException:
-            refused.append(vid)
-            continue
-        before = v.triage
-        moved, was_noted = record_triage(v, triage, note, user.username, now)
-        if moved and triage == "true_positive" and v.slack_tp_announced_at is None:
-            confirmed_now.append((t.project_id, v.id))
+        moved, was_noted, tell = await judge(session, v, triage, note, user, now)
+        if tell:
+            confirmed_now.append((homes[v.target_id], v.id))
         if moved:
-            await timeline.record(
-                session, t.id, "vuln",
-                f"{v.title}: triage {before} → {triage}"[:400],
-                detail=note, actor=user, source=f"vuln:{v.id}")
             changed += 1
-            per_project.setdefault(code, []).append(v.id)
+            per_project.setdefault(may.code, []).append(v.id)
         elif was_noted:
-            # Its own entry, so the timeline still holds every rationale
-            # in order once the column has been overwritten by a later one.
-            await timeline.record(
-                session, t.id, "vuln",
-                f"{v.title}: triage note ({triage})"[:400],
-                detail=note, actor=user, source=f"vuln:{v.id}")
             noted += 1
-            noted_per_project.setdefault(code, []).append(v.id)
+            noted_per_project.setdefault(may.code, []).append(v.id)
     await session.commit()
     await _record_judgement(session, user, "vuln.triage", f"triaged {triage}",
                             per_project, note)
@@ -1212,6 +1264,13 @@ async def _set_triage(session: AsyncSession, user: User, ids: list[int],
     if confirmed_now:
         await _announce_confirmed(session, confirmed_now)
     return TriageOut(changed=changed, noted=noted, refused=refused)
+
+
+async def announce_confirmed(session: AsyncSession, vuln_ids: list[int]) -> None:
+    """`_announce_confirmed` for a caller that has only the findings' ids."""
+    await _announce_confirmed(session, [(p, v) for v, p in await session.execute(
+        select(Vuln.id, Target.project_id).join(Target, Target.id == Vuln.target_id)
+        .where(Vuln.id.in_(vuln_ids)).order_by(Vuln.id))])
 
 
 async def _announce_confirmed(session: AsyncSession,
@@ -1337,18 +1396,8 @@ async def set_severity(vuln_id: int, body: SeverityIn,
     except HTTPException:
         raise HTTPException(403, "no write access to this finding") from None
     reason = (body.reason or "").strip() or None
-    # Marked operator-set even when the value does not move: "I looked,
-    # and medium is right" is a judgement the next import must not undo
-    # either. Before #526 only the value was written, and the next scan
-    # of the same finding put the tool's severity straight back.
-    changed = 1 if v.severity != sev else 0
-    newly_locked = v.severity_source != SEVERITY_OPERATOR
-    if changed:
-        await timeline.record(
-            session, t.id, "vuln",
-            f"{v.title}: severity {v.severity} → {sev}"[:400],
-            detail=reason, actor=user, source=f"vuln:{v.id}")
-    operator_sets(v, sev, reason)
+    moved, newly_locked = await choose_severity(session, v, sev, reason, user)
+    changed = int(moved)
     await session.commit()
     if changed or newly_locked:
         what = (f"severity set to {sev}" if changed
@@ -1421,6 +1470,54 @@ async def _vuln_for_write(session: AsyncSession, user: User,
     return v, t, code
 
 
+async def _link(session: AsyncSession, v: Vuln, web_ids: list[int],
+                role: findingtraffic.Role = "proof") -> int:
+    try:
+        return await findingtraffic.link(session, v, web_ids, role)
+    except findingtraffic.Refused as e:
+        raise HTTPException(422, str(e)) from None
+
+
+class TrafficIn(BaseModel):
+    web_ids: list[int] = Field(min_length=1, max_length=findingtraffic.MAX)
+    #: proof: shows the finding. control: the same without it. related: the rest.
+    role: findingtraffic.Role = "proof"
+
+
+@router.post("/vulns/{vuln_id}/traffic", response_model=list[findingtraffic.Exchange])
+async def link_traffic(vuln_id: int, body: TrafficIn,
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """Link captured exchanges that show this finding, or change their role.
+    They must be on the finding's host. Nothing of them is copied."""
+    v, t, code = await _vuln_for_write(session, user, vuln_id)
+    await _link(session, v, body.web_ids, body.role)
+    return await _traffic_changed(session, user, v, t, code,
+                                  f"{len(body.web_ids)} linked as {body.role}")
+
+
+@router.delete("/vulns/{vuln_id}/traffic/{web_id}",
+               response_model=list[findingtraffic.Exchange])
+async def unlink_traffic(vuln_id: int, web_id: int,
+                         user: User = Depends(get_current_user),
+                         session: AsyncSession = Depends(get_session)):
+    """Take one exchange off a finding. The exchange itself stays."""
+    v, t, code = await _vuln_for_write(session, user, vuln_id)
+    if not await findingtraffic.unlink(session, v.id, web_id):
+        raise HTTPException(404, "that exchange is not linked to this finding")
+    return await _traffic_changed(session, user, v, t, code, f"exchange {web_id} unlinked")
+
+
+async def _traffic_changed(session: AsyncSession, user: User, v: Vuln, t: Target,
+                           code: str, what: str) -> list[findingtraffic.Exchange]:
+    vid, host = v.id, t.host
+    await audit.record(session, "ui", "vuln.traffic", user=user, project_code=code,
+                       detail=f"{what} on finding {vid} ({host})")
+    await session.commit()
+    await broker.publish("vulns", action="update", project=code, host=host)
+    return (await findingtraffic.of(session, [vid])).get(vid, [])
+
+
 class VulnEdit(BaseModel):
     """What a person may change about a finding. Omitted fields stay.
 
@@ -1439,6 +1536,8 @@ class VulnEdit(BaseModel):
     cvss_vector: str | None = Field(default=None, max_length=200)
     #: True when a model chose the vector rather than a person.
     cvss_suggested: bool = False
+    #: Exchanges on the same host to link as proof. Those linked stay.
+    evidence_web_ids: list[int] = Field(default=[], max_length=findingtraffic.MAX)
 
     _vec = field_validator("cvss_vector")(norm_cvss)
 
@@ -1484,6 +1583,7 @@ async def edit_vuln(vuln_id: int, body: VulnEdit,
 
     changes = body.model_dump(exclude_unset=True)
     suggested = changes.pop("cvss_suggested", False)
+    linked = await _link(session, v, changes.pop("evidence_web_ids", []))
     vector_sent = "cvss_vector" in changes
     if vector_sent:
         # Held until commit, so two writers cannot interleave.
@@ -1529,8 +1629,9 @@ async def edit_vuln(vuln_id: int, body: VulnEdit,
         v.cvss_attempts = 0
         v.cvss_error = None
     if "remediation" in changed:
-        v.remediation_source = "manual" if v.remediation else None
-        v.remediation_error = None
+        wrote_remediation(v)
+    if linked:
+        changed.append("traffic")
     if changed:
         await session.commit()
         await audit.record(session, "ui", "vuln.edit", user=user, commit=True,
@@ -2030,7 +2131,11 @@ async def secret_source(vuln_id: int,
 
     asset = (await session.execute(select(WebAsset).where(
         WebAsset.project_id == target.project_id,
-        WebAsset.url == sec.asset_url))).scalar_one_or_none()
+        or_(WebAsset.url == sec.asset_url, WebAsset.final_url == sec.asset_url))
+        # Two pages may ask for it by two addresses; the finding says which.
+        .order_by((WebAsset.id == row.asset_id).desc().nulls_last(),
+                  (WebAsset.url == sec.asset_url).desc(), WebAsset.id)
+        .limit(1))).scalar_one_or_none()
 
     # A finding from a PAGE, not from an asset file.
     #
@@ -2430,9 +2535,10 @@ async def list_secrets(project: str | None = Query(None),
 async def create_vuln(body: VulnCreate, project: str = Query(...),
                       pr: Project = Depends(require_project("user")),
                       session: AsyncSession = Depends(get_session)):
+    holding.mark_person()          # not held, unless a model is writing
     t = await _target_for(session, project, body.host)
     v = Vuln(target_id=t.id,
-             **body.model_dump(exclude={"host", "cvss_suggested"}))
+             **body.model_dump(exclude={"host", "cvss_suggested", "evidence_web_ids"}))
     if v.cvss_vector:
         v.cvss_source = "model" if body.cvss_suggested else "person"
     try:
@@ -2447,6 +2553,7 @@ async def create_vuln(body: VulnCreate, project: str = Query(...),
         raise HTTPException(
             409, "a finding with this external_id already exists on this "
                  "host; update it instead") from None
+    await _link(session, v, body.evidence_web_ids)
     # The exploration graph: a hand-filed finding becomes a `finding` node
     # anchored to its host, so coverage reads it as a finding and the
     # lineage/frontier views can walk it. Additive and best-effort -- it
@@ -2475,8 +2582,9 @@ async def create_vuln(body: VulnCreate, project: str = Query(...),
     # looking for it again, so its lifecycle reads `unconfirmed` and
     # no sweep will ever close it -- which is the point: a person's
     # finding is not something a tool gets to resolve.
-    return _vuln_out(
-        (await session.execute(_base(Vuln).where(Vuln.id == v.id))).first())
+    return _vuln_out((await session.execute(
+        _base(Vuln).where(Vuln.id == v.id)
+        .execution_options(**holding.SEE))).first())
 
 
 class SecretFindingCreate(BaseModel):
@@ -2554,6 +2662,7 @@ async def create_secret_finding(body: SecretFindingCreate,
     an audit entry names who stored what on which host, and the value
     goes to `finding_secrets` rather than the description.
     """
+    holding.mark_person()
     t = await _target_for(session, project, body.host)
     v = Vuln(target_id=t.id, title=body.title[:1000], severity=body.severity,
              status=body.status, triage=body.triage, port=body.port,
@@ -2599,7 +2708,8 @@ async def create_secret_finding(body: SecretFindingCreate,
         port=v.port, protocol=v.protocol, detail=v.description, vuln_id=v.id,
         )
 
-    row = (await session.execute(_base(Vuln).where(Vuln.id == v.id))).first()
+    row = (await session.execute(_base(Vuln).where(Vuln.id == v.id)
+                                 .execution_options(**holding.SEE))).first()
     return SecretFindingOut(
         finding=_vuln_out(row),
         secret=SecretOut(
@@ -2607,16 +2717,23 @@ async def create_secret_finding(body: SecretFindingCreate,
             detector=secretdetector.canonical_detector(sec.detector)))
 
 
-@router.delete("/vulns/{vuln_id}", status_code=204)
-async def delete_vuln(vuln_id: int, user: User = Depends(get_current_user),
+@router.delete("/vulns/{vuln_id}", response_model=DeletedOut)
+async def delete_vuln(vuln_id: int, request: Request,
+                      reason: str | None = Query(None, max_length=1000),
+                      user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
+    """Delete a finding: into the project's trash, if it keeps one."""
     v = await session.get(Vuln, vuln_id)
     if not v:
         raise HTTPException(404, f"no vuln {vuln_id}")
     code = await assert_role_for_target(session, user, v.target_id, "user")
-    await session.delete(v)
+    pr = await resolve_project(session, code)
+    done = (await trash.delete(session, "finding", {v.id: pr.id}, user=user,
+                               via=trash.channel(request), reason=reason))[pr.id]
     await session.commit()
     await broker.publish("vulns", action="delete", project=code)
+    await broker.publish("trash", action="put", project=code)
+    return done.out()
 
 
 @router.get("/pocs", response_model=Page[PocOut])
@@ -2663,19 +2780,19 @@ async def create_poc(body: PocCreate, project: str = Query(...),
     t = await _target_for(session, project, body.host)
     if body.vuln_id is not None:
         await _vuln_on_target(session, body.vuln_id, t.id)
+    language = body.language or pocscript.infer(body.template or "")
     if body.template:
         # The same checks an edit gets. A script created here is NOT
         # approved: whoever (or whatever) wrote it, a person approves
         # its text before it runs. app/pocscript.py.
         try:
-            if pocscript.is_script(body.language):
-                body.template = pocscript.check(body.language, body.template)
-            else:
-                from ..agent.pocbuild import check
-                body.template = check(body.template)
-        except Exception as e:                   # noqa: BLE001
+            body.template = pocscript.check(language, body.template)
+        except pocscript.ScriptRejected as e:
             raise HTTPException(422, f"this will not run: {e}") from e
-    p = Poc(target_id=t.id, **body.model_dump(exclude={"host"}))
+    elif language == pocscript.LEGACY:
+        language = "bash"
+    p = Poc(target_id=t.id, language=language,
+            **body.model_dump(exclude={"host", "language"}))
     session.add(p)
     await session.commit()
     await broker.publish("pocs", action="create", host=t.host, project=project)
@@ -2732,13 +2849,11 @@ async def build_poc(vuln_id: int, body: PocRequest | None = None,
         raise HTTPException(
             409, "no model is configured, so there is nothing to write the "
                  "proof. Set one in Site Config → Agent.")
-    live = (await session.execute(
-        select(Agent.id).where(Agent.project_id == pr.id,
-                               Agent.status == "online").limit(1))).first()
+    live = (await session.execute(holding.ghost_query(pr.id))).first()
     if live is None:
         raise HTTPException(
-            409, f"no Ghost is online for {pr.code}, so a proof could be "
-                 f"written but never run. It would read 'not validated' "
+            409, f"no Ghost able to run a script is online for {pr.code}, so "
+                 f"a proof could be written but never run. It would read 'not validated' "
                  f"for ever, which is indistinguishable from one that "
                  f"failed. Bring an agent up and ask again.")
 
@@ -2873,16 +2988,18 @@ async def request_group_pocs(body: PocGroupRequest, project: str = Query(...),
         raise HTTPException(
             409, "no model is configured, so there is nothing to write the "
                  "proofs. Set one in Site Config → Agent.")
-    live = (await session.execute(
-        select(Agent.id).where(Agent.project_id == pr.id,
-                               Agent.status == "online").limit(1))).first()
+    live = (await session.execute(holding.ghost_query(pr.id))).first()
     if live is None:
         raise HTTPException(
-            409, f"no Ghost is online for {pr.code}, so the proofs would be "
-                 f"written and never run. Bring an agent up and ask again.")
+            409, f"no Ghost able to run a script is online for {pr.code}, so "
+                 f"the proofs would be written and never run. Bring an agent up and ask again.")
 
     stmt = (select(Vuln.id, Vuln.poc_requested_at,
-                   select(Poc.id).where(Poc.vuln_id == Vuln.id)
+                   # A legacy nuclei template does not count: asking again
+                   # is how it gets rewritten as a script.
+                   select(Poc.id).where(
+                       Poc.vuln_id == Vuln.id,
+                       Poc.language.in_(pocscript.SCRIPT_LANGUAGES))
                    .exists().label("proved"))
             .join(Target, Target.id == Vuln.target_id)
             .where(in_project(pr.id)))
@@ -2957,19 +3074,21 @@ class PocDetail(BaseModel):
     #: Not Available | Available, Confirmed | Available, Not Confirmed.
     state: str
     detail: str | None
-    #: The nuclei template, as YAML. None when the build was refused
+    #: The script. None when the build was refused
     #: -- the row exists to record that a proof was attempted and
     #: could not be written, which is a different thing from a proof
     #: nobody has asked for.
     template: str | None
-    #: nuclei | python | bash
-    language: str = "nuclei"
+    #: bash | python, or `nuclei` for a legacy template (never run).
+    language: str = "bash"
     #: SHA-256 of `template`. Approving a script means sending this
     #: back, so what is approved is exactly what was looked at.
     script_sha256: str | None = None
-    #: Scripts only: is the CURRENT text the approved text? Always true
-    #: for a nuclei template, which needs no approval.
-    approved: bool = True
+    #: Is the CURRENT text approved to run? Never for a legacy template.
+    approved: bool = False
+    #: Approved by the server's validator rather than a person; the Ghost
+    #: runs it with no network but the target.
+    auto_approved: bool = False
     approved_by: str | None = None
     approved_at: str | None = None
     target_url: str | None
@@ -3103,6 +3222,7 @@ async def _poc_detail(session: AsyncSession, poc: Poc, target: Target,
         state=pocwork.availability(poc),
         detail=pocwork.why_unconfirmed(poc),
         template=poc.template, language=poc.language or "nuclei",
+        auto_approved=bool(poc.auto_approved),
         script_sha256=pocscript.sha256(poc.template) if poc.template else None,
         approved=pocscript.approved(poc),
         approved_by=approver if script else None,
@@ -3135,16 +3255,15 @@ async def get_poc(poc_id: int, project: str = Query(...),
 
 
 @router.patch("/pocs/{poc_id}", response_model=PocDetail)
-async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
+async def edit_poc(poc_id: int, body: PocEdit, request: Request,
+                   project: str = Query(...),
                    pr: Project = Depends(require_project("user")),
                    user: User = Depends(get_current_user),
                    session: AsyncSession = Depends(get_session)):
     """Save an edited proof, and/or link it to its finding.
 
-    The script is checked by the same `pocbuild.check` a model's answer
-    goes through, and refused the same way: the agent image has no
-    interpreter, nuclei's `code` protocol is never enabled, and a
-    template with no matcher matches nothing and would read as FIXED.
+    The script is checked by the same `pocscript.check` a model's answer
+    goes through, and refused the same way. nuclei templates are refused.
 
     **Editing the SCRIPT clears the verdict.** What the last run said
     was about the script that ran, and keeping it against a changed one
@@ -3154,18 +3273,18 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
     verdict -- so a confirmed proof can gain a `vuln_id` and keep its
     confirmation.
     """
-    from ..agent.pocbuild import Rejected, check
-
     poc, target = await _poc_for(session, poc_id, pr)
     changed = False
+    if (body.template is not None or body.target_url is not None) \
+            and await pocapproval.pending(session, poc.id):
+        await require_person(request, user)
     if body.template is not None:
-        language = body.language or poc.language or "nuclei"
+        language = body.language or (
+            poc.language if pocscript.is_script(poc.language)
+            else pocscript.infer(body.template))
         try:
-            if pocscript.is_script(language):
-                template = pocscript.check(language, body.template)
-            else:
-                template = check(body.template)
-        except (Rejected, pocscript.ScriptRejected) as e:
+            template = pocscript.check(language, body.template)
+        except pocscript.ScriptRejected as e:
             raise HTTPException(422, f"this will not run: {e}") from e
         changed = ((poc.template or "") != template
                    or (poc.language or "nuclei") != language)
@@ -3176,6 +3295,7 @@ async def edit_poc(poc_id: int, body: PocEdit, project: str = Query(...),
             poc.approved_by_id = None
             poc.approved_at = None
             poc.approved_sha256 = None
+            poc.auto_approved = False
     if body.title is not None:
         poc.title = body.title.strip()[:500] or poc.title
     if body.target_url is not None:
@@ -3231,9 +3351,9 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
     operator who has just edited it wants, and the only way an edited
     proof ever gets a verdict.
 
-    No model is needed, so the only requirement is a Ghost: the image
-    has nuclei and this host does not, and a proof that runs from
-    Oddjob would be traffic at the client from the wrong address.
+    No model is needed, so the only requirement is a Ghost: scripts run
+    in its sandbox, and a proof that ran from Oddjob would be traffic at
+    the client from the wrong address.
 
     `user`, not `readonly`. This sends traffic at the client -- see
     `roe.IMPACT["poc"]`.
@@ -3249,6 +3369,11 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
                  "attempted and could not be written; write one in the "
                  "editor, or ask for a new proof from the finding.")
 
+    if not pocscript.is_script(poc.language):
+        raise HTTPException(
+            409, "this is a legacy nuclei template, which is no longer run. "
+                 "Ask for a new proof from the finding, or rewrite it as a "
+                 "bash or python script.")
     if not pocscript.approved(poc):
         raise HTTPException(
             409, f"this {poc.language} script has not been approved. A "
@@ -3256,15 +3381,16 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
                  f"before it runs at the client; any edit needs approving "
                  f"again. Approve it in the proof's editor.")
 
+    # An auto-approved script is still unread, so it still needs a Ghost
+    # that can cage it; one a person approved runs on any Ghost online.
     live = (await session.execute(
+        holding.ghost_query(pr.id) if poc.auto_approved else
         select(Agent.id).where(Agent.project_id == pr.id,
                                Agent.status == "online").limit(1))).first()
     if live is None:
         raise HTTPException(
-            409, f"no Ghost is online for {pr.code}, so there is nothing to "
-                 f"run it on. Oddjob does not run proofs itself: the agent "
-                 f"image has nuclei and this host does not, and traffic "
-                 f"from here comes from the wrong address.")
+            409, f"no Ghost able to run it is online for {pr.code}. Oddjob "
+                 f"does not run proofs itself.")
 
     url = ((body.url if body and body.url else None)
            or poc.target_url or target.host)
@@ -3286,13 +3412,15 @@ async def run_poc(poc_id: int, body: PocRequest | None = None,
     poc.target_url = str(url)[:2000]
     # Queued, not run. Everything a Ghost does is a task, and a
     # synchronous run would hold the request open for however long
-    # nuclei takes against a host that may not answer.
+    # the script takes against a host that may not answer.
     task = AgentTask(
         agent_id=None, project_id=pr.id, requested_by=user.id,
         kind="poc", priority=PRIORITY, status="queued",
         args=json.dumps({"poc_id": poc.id, **queued,
                          "template": poc.template,
-                         "language": poc.language or "nuclei"}))
+                         "language": poc.language,
+                         # Still caged if nobody has read it.
+                         "unattended": poc.auto_approved}))
     session.add(task)
     await session.flush()
     task_id = task.id
@@ -3320,20 +3448,19 @@ class PocApproveIn(BaseModel):
 async def approve_poc(poc_id: int, body: PocApproveIn,
                       project: str = Query(...),
                       pr: Project = Depends(require_project("user")),
-                      user: User = Depends(get_current_user),
+                      user: User = Depends(require_person),
                       session: AsyncSession = Depends(get_session)):
     """Approve a script proof's exact text, so it may run.
 
-    Only scripts need this; a nuclei template is declarative and runs
-    without it. Approval is of the TEXT: the hash sent must be the
+    Approval is of the TEXT: the hash sent must be the
     hash of the script as it is now, and any later edit un-approves
     it. No agent or MCP tool calls this -- a model may write a script,
     and a person decides whether it runs. See app/pocscript.py.
     """
     poc, target = await _poc_for(session, poc_id, pr)
     if not pocscript.is_script(poc.language):
-        raise HTTPException(422, "only script proofs (python, bash) need "
-                                 "approving; a nuclei template runs as is")
+        raise HTTPException(422, "a legacy nuclei template is never run, so "
+                                 "there is nothing to approve")
     if not (poc.template or "").strip():
         raise HTTPException(409, "there is no script to approve")
     now = pocscript.sha256(poc.template)
@@ -3344,6 +3471,14 @@ async def approve_poc(poc_id: int, body: PocApproveIn,
     poc.approved_sha256 = now
     poc.approved_by_id = user.id
     poc.approved_at = datetime.now(UTC)
+    poc.auto_approved = False      # a person has read this one
+    # It was waiting in Waiting Approvals: this answers that, and runs it.
+    waiting = await pocapproval.pending(session, poc.id)
+    for a in waiting:
+        a.status, a.decided_by = "approved", "human"
+        a.decided_by_user_id, a.decided_at = user.id, datetime.now(UTC)
+    if waiting:
+        await pocapproval.release(session, poc)
     await session.commit()
     await audit.record(session, "ui", "poc.approve", user=user, commit=True,
                        project_code=pr.code,

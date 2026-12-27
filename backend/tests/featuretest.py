@@ -126,7 +126,7 @@ viewer = r["access_token"]
 call("/api/projects/ALPHA/acl", "POST", {"username": "viewer", "role": "readonly"}, token=admin)
 st, r = call("/api/credentials?project=ALPHA", token=viewer)
 check("readonly sees the row", r["total"] == 1, f"total={r['total']}")
-check("readonly does NOT get the secret", r["items"][0]["secret"] is None, str(r["items"][0]["secret"]))
+check("readonly does NOT get the secret", r["items"][0]["secret"] is None)
 check("readonly still told one exists", r["items"][0]["secret_set"] is True)
 st, r = call(f"/api/credentials/{c['id']}", "PATCH", {"notes": "x"}, token=viewer)
 check("readonly cannot edit", st == 403, f"status={st}")
@@ -159,7 +159,9 @@ mixed = ids + [beta["items"][0]["id"]]
 st, r = call("/api/bulk/patch", "POST",
              {"kind": "targets", "ids": mixed, "fields": {"os": "Linux"}}, token=viewer)
 check("applies only the permitted subset", r["changed"] == 3 and r["skipped"] == 1, str(r))
-check("refusal names the row", any("no access" in e for e in r["errors"]), str(r["errors"]))
+# The viewer cannot see BETA, so its row is missing like one that never was.
+check("the row they cannot see is missing",
+      [x["id"] for x in r["results"] if x["result"] == "missing"] == mixed[-1:], str(r))
 st, b2 = call("/api/targets?project=BETA", token=admin)
 check("the BETA row was NOT touched", b2["items"][0]["os"] is None, str(b2["items"][0]["os"]))
 

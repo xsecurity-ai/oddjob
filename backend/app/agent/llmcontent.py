@@ -31,11 +31,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import redact
+from .. import jobs, llmroute, redact
 from ..models import (
     FindingSecret,
     LlmCall,
     LlmCallContent,
+    LlmConnection,
     LlmProfile,
     Project,
     Target,
@@ -172,7 +173,10 @@ def _named_secrets(value: Any, found: set[str]) -> None:
 def _withhold(inbound: list[dict], outbound: list[dict], kind: str) -> None:
     """Whole values that are not stored, decided by where they came from."""
     from ..routers.agent import INTEL_TRACE_TOOLS, SECRET_TOOLS, WITHHELD, WITHHELD_TRACE
+    from .inteltools import LOCAL_INTEL_TOOLS
 
+    # An unattended turn's `get_host` leaves the file preview out.
+    intel = LOCAL_INTEL_TOOLS if kind == "mission" else INTEL_TRACE_TOOLS
     if kind == "signin_review":
         for p in inbound + outbound:
             p["text"] = RECORDING
@@ -187,7 +191,7 @@ def _withhold(inbound: list[dict], outbound: list[dict], kind: str) -> None:
                 later["text"] = (WITHHELD_TRACE if later["name"] == "get_test_recording"
                                  and later["type"] == "tool_result" else AFTER_TRACE)
             break
-    if any(p["name"] in INTEL_TRACE_TOOLS for p in outbound
+    if any(p["name"] in intel for p in outbound
            if p["type"] == "tool_call"):
         answer = next((p for p in reversed(outbound)
                        if p["type"] == "text" and p["role"] == "assistant"), None)
@@ -265,6 +269,8 @@ async def _known(session: AsyncSession, project_id: int) -> set[str] | None:
     for token in (await session.execute(select(LlmProfile.token).where(
             LlmProfile.project_id == project_id))).scalars():
         found.add((token or "").strip())
+    for row in (await session.execute(select(LlmConnection))).scalars():
+        found.add(llmroute.token_of(row).strip())
     findings = (await session.execute(
         select(FindingSecret).join(Vuln, Vuln.id == FindingSecret.vuln_id)
         .join(Target, Target.id == Vuln.target_id)
@@ -332,6 +338,7 @@ async def add_call(session: AsyncSession, call: LlmCall) -> None:
     A call with no project is in nobody's log, so nothing is kept for it.
     """
     reply = call.__dict__.pop("_reply", None)
+    await jobs.account(session, call)
     if reply is not None and call.project_id is not None:
         try:
             async with session.begin_nested():

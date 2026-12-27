@@ -289,6 +289,15 @@ SPEC = [
              "their output is the only account of how they failed. Swept at "
              "startup and once a day. 0 or less is treated as the default "
              "(14) rather than 'keep nothing'."},
+    {"key": "trash.retention_days", "group": "Site",
+     "label": "Trash retention (days)", "type": "number", "default": 30,
+     "min": 0, "max": 365,
+     "help": "How long a deleted target, finding or report can be restored, "
+             "from 0 to 365 days. A project can set its own. 0 keeps nothing: "
+             "a delete is permanent at once. Lowering it removes what is now "
+             "too old at the next hourly purge, after you confirm. The items "
+             "hold everything the record held, secrets and captured traffic "
+             "included."},
     {"key": "events.retain_days", "group": "Site",
      "label": "Activity event retention (days)", "type": "number",
      "default": 0,
@@ -365,6 +374,39 @@ SPEC = [
      "help": "Free text — whose database this is, who to ask, ticket number."},
 
     # ---------------------------------------------------------------- agent
+    {"key": "agent.poc_approval", "group": "Agent",
+     "label": "Proof scripts: what runs without approval", "type": "select",
+     "options": ["read_only", "all"],
+     "option_labels": {
+         "read_only": "Read-only runs automatically, anything else needs approval",
+         "all": "Every script needs approval"},
+     "default": "read_only",
+     "help": "Scripts the model writes to validate findings. 'Read-only' means "
+             "the server can see the script only reads (GET, HEAD, OPTIONS, "
+             "TLS handshakes); anything else, and anything it cannot follow, "
+             "waits in Waiting Approvals. This check is a safety net, not a "
+             "guarantee. Scripts carrying a credential and scripts sent over "
+             "the API or MCP always need approval. A project with 'Auto-approve "
+             "agentic testing' on does not ask, whatever is chosen here."},
+    {"key": "agent.poc_approval_days", "group": "Agent",
+     "label": "Proof scripts: days to wait for an approval", "type": "number",
+     "default": 7,
+     "help": "After this long the finding is published as 'could not "
+             "validate: needs approval'."},
+
+    {"key": "agent.max_parallel_jobs", "group": "Agent",
+     "label": "Maximum parallel agent tasks", "type": "number", "default": 6,
+     "help": "AI jobs running at once, across every project and kind. One of "
+             "them is kept for chat. The rest wait in AI, Tasks."},
+    {"key": "agent.token_limit", "group": "Agent",
+     "label": "Token limit per 30 days, whole site (0 for none)",
+     "type": "number", "default": 0,
+     "help": "Once used, no more AI work starts until it is raised or time passes."},
+    {"key": "agent.cost_limit", "group": "Agent",
+     "label": "Cost limit per 30 days, whole site (0 for none)",
+     "type": "number", "default": 0,
+     "help": "Counted from the prices set on named model connections."},
+
     {"key": "agent.provider", "group": "Agent", "label": "Provider",
      "type": "select", "options": ["anthropic", "openai", "local"],
      "default": "anthropic",
@@ -522,6 +564,16 @@ SPEC = [
              "cannot create, edit or delete anything. Turn it on only when "
              "you want it filing findings and adding targets on your behalf."},
 
+    {"key": "agent.source_code", "group": "Agent",
+     "label": "Repository source code and models", "type": "select",
+     "options": ["configured", "local", "never"], "default": "configured",
+     "help": "Which models may read files of the repositories pulled into a "
+             "project, and programs decompiled in it. Configured: the model set "
+             "above, wherever it runs, and MCP clients. Local: only the local "
+             "provider. Never: no model; "
+             "people can still browse. Findings quote file names and may quote "
+             "a line, and are not covered by this."},
+
     {"key": "agent.egress_enforce", "group": "Agent",
      "label": "Scope on agent-directed external requests", "type": "select",
      "options": ["enforce", "warn"], "default": "enforce",
@@ -614,6 +666,52 @@ SPEC = [
              "engagement is governed separately: it follows that switch, and "
              "changing anyone's role additionally requires the person who "
              "sent the message to hold admin on that engagement."},
+    # -------------------------------------------------------- repositories
+    {"key": "repos.max_mb", "group": "Repositories",
+     "label": "Largest repository (MB)", "type": "number", "default": 500,
+     "help": "Applies to what is downloaded and to the unpacked files. A "
+             "repository over it is refused, not cut short."},
+    {"key": "repos.quota_gb", "group": "Repositories",
+     "label": "Disk space for all repositories (GB)", "type": "number",
+     "default": 10,
+     "help": "Copies are kept on this server's data volume, not in the "
+             "database. Over this total, new pulls are refused until "
+             "something is deleted."},
+    {"key": "repos.max_files", "group": "Repositories",
+     "label": "Most files in one repository", "type": "number",
+     "default": 50000},
+    {"key": "repos.max_file_mb", "group": "Repositories",
+     "label": "Largest single file (MB)", "type": "number", "default": 5,
+     "help": "A larger file is left out of the copy and counted, so the page "
+             "says how many are missing."},
+    {"key": "repos.repull_hours", "group": "Repositories",
+     "label": "Hours between automatic pulls", "type": "number", "default": 24,
+     "help": "For projects with the Scan repositories standing order on."},
+    {"key": "repos.review_tokens", "group": "Repositories",
+     "label": "AI source checks: tokens per run", "type": "number", "default": 2_000_000,
+     "help": "A run stops at this many and says what it did not read. A person "
+             "can choose another number for one run."},
+    {"key": "repos.review_parallel", "group": "Repositories",
+     "label": "AI source checks: conversations at once", "type": "number", "default": 2,
+     "help": "1 to 8. A local model answers more slowly with more."},
+    {"key": "repos.osv_lookup", "group": "Repositories",
+     "label": "Check dependencies against osv.dev", "type": "bool",
+     "default": True,
+     "help": "Sends the names and versions of a repository's dependencies to "
+             "osv.dev, and nothing else: no code, project or client name. "
+             "Off lists dependencies without checking them."},
+    # ------------------------------------------------------------ binaries
+    {"key": "binaries.max_mb", "group": "Binaries",
+     "label": "Largest program file (MB)", "type": "number", "default": 100,
+     "help": "For programs uploaded for Ghidra to read. At most 500."},
+    {"key": "binaries.quota_gb", "group": "Binaries",
+     "label": "Space for all program files (GB)", "type": "number", "default": 5,
+     "help": "They are kept in the database. Over this total, new ones are "
+             "refused until something is deleted."},
+    {"key": "binaries.minutes", "group": "Binaries",
+     "label": "Longest analysis (minutes)", "type": "number", "default": 30,
+     "help": "5 to 240. Functions Ghidra did not reach in time are counted, and "
+             "the rest is kept."},
 ]
 
 # Per-source amass API keys, one write-only secret each. Generated from
@@ -639,6 +737,9 @@ BY_KEY = {s["key"]: s for s in SPEC}
 #: What limits the models, or keeps the record of what they did: only a person
 #: signed in to the UI changes these.
 PERSON_ONLY = {"agent.allow_writes", "agent.egress_enforce",
-               "slack.chat_write_projects", "audit.retain_days"}
+               "slack.chat_write_projects", "audit.retain_days",
+               "agent.poc_approval", "agent.poc_approval_days",
+               "trash.retention_days", "agent.max_parallel_jobs",
+               "agent.token_limit", "agent.cost_limit"}
 SECRET_KEYS = {s["key"] for s in SPEC if s["type"] == "secret"}
 GROUPS = list(dict.fromkeys(s["group"] for s in SPEC))

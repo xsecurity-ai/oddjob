@@ -6,9 +6,9 @@
 |---|---|
 | **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
-| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **AI** | [Agentic usage](agentic.md) · [AI work queue](ai-queue.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · **Web UI** · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Binaries](binaries.md) · [Agent and Slack](reference-agent.md) · **Web UI** · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -80,6 +80,8 @@ tick the fields you want to change; the others are left alone. `host` and `port`
 cannot be changed in bulk. If a selection spans projects, the rows you may edit are
 changed and the rest are reported.
 
+Deleted targets, findings and reports can be restored: [Trash](trash.md).
+
 ## Tables remember how you left them
 
 Sort, filters, search, columns, page size and density are kept per table, in your
@@ -103,6 +105,15 @@ in `backend/app/actions.py` that refuses everything for now, so it reports
 
 The left rail is navigation and collapses to icons. The header shows the project.
 Both choices are kept in your browser.
+
+**AI → Tasks** opens one task at `?aitask=<id>`. `&tab=` names its tab and
+`&agent=` the session shown: a job id, or `oversight`. Without them it is the main
+agent's session. The list holds tasks across a project and those on one target or
+service; `?tab=queue` is all AI work. The former Sessions page redirects:
+`/sessions?agenticSession=<id>` opens the task with that id.
+
+The robot icon on Targets, Services and a target's page starts a task there, or
+opens the one already open: see [Tasks on a target](agentic.md#tasks-on-a-target).
 
 ## Theme
 

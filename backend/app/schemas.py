@@ -28,6 +28,7 @@ from . import cloudnames, cvss
 from .hosts import InvalidHost, validate_cloud_id, validate_host
 from .models import (
     IMPACT_CHOICES,
+    JWT_CHOICES,
     NMAP_CHOICES,
     NUCLEI_CHOICES,
     POC_CHOICES,
@@ -152,6 +153,8 @@ class ProjectUpdate(BaseModel):
     client: str | None = None
     description: str | None = None
     status: str | None = None
+    #: Closing a project (complete, archived) removes what is in its trash.
+    confirm_trash: bool = False
     # Empty string means "leave it alone", same rule as site settings;
     # clearing is an explicit DELETE.
     slack_token: str | None = None
@@ -180,12 +183,29 @@ class ProjectUpdate(BaseModel):
     auto_httpx: bool | None = None
     auto_poc: str | None = None
     kitchen_sink: bool | None = None
+    #: The Ghost's own checks. Not part of `kitchen_sink`. See
+    #: app/webscans.py.
+    auto_params: bool | None = None
+    auto_graphql: bool | None = None
+    auto_shares: bool | None = None
+    auto_xss: bool | None = None
+    #: "off" | "passive" (sends nothing) | "active".
+    auto_jwt: str | None = None
     #: Agentic testing after deterministic testing, and whether what it
     #: would hold for a person is approved automatically. See app/agentic.py.
     agentic_testing: bool | None = None
     agentic_auto_approve: bool | None = None
+    auto_repo_scan: bool | None = None
+    auto_source_checks: bool | None = None
     #: Whether sessions may also edit and delete recorded target data.
     agentic_auto_edit: bool | None = None
+    agentic_lead: bool | None = None
+    #: The named model connection this project is pinned to, and limits on
+    #: its AI work. Set by a person; null clears.
+    llm_connection_id: int | None = None
+    agent_max_jobs: int | None = Field(None, ge=0, le=1000)
+    agent_token_limit: int | None = Field(None, ge=0)
+    agent_cost_limit: float | None = Field(None, ge=0)
     #: Extra content-discovery paths, one per line. Appended to the
     #: agent's wordlist, never replacing it.
     url_wordlist: str | None = None
@@ -218,6 +238,8 @@ class ProjectUpdate(BaseModel):
     #: Confirm version-match findings with a nuclei run naming only their
     #: CVEs (#543). None leaves it alone. See Project.auto_version_confirm.
     auto_version_confirm: bool | None = None
+    #: AI triage of new findings. None leaves it alone.
+    auto_triage: bool | None = None
     #: How hard this engagement may lean on a target host:
     #: quiet | balanced | aggressive. None leaves it alone. See
     #: Project.noise_profile and app/noise.py.
@@ -376,6 +398,17 @@ class ProjectUpdate(BaseModel):
                 f"auto_web must be one of {', '.join(WEB_CHOICES)}")
         return v
 
+    @field_validator("auto_jwt")
+    @classmethod
+    def _jwt(cls, v: str | None) -> str | None:
+        """Same refusal, same reason."""
+        if v is None:
+            return None
+        v = (v or "").strip().lower()
+        if v not in JWT_CHOICES:
+            raise ValueError(f"auto_jwt must be one of {', '.join(JWT_CHOICES)}")
+        return v
+
     @field_validator("user_agent")
     @classmethod
     def _ua(cls, v: str | None) -> str | None:
@@ -443,9 +476,21 @@ class ProjectOut(ProjectBase):
     #: Deliberately does not imply the two lookups that send a
     #: client's domain to a third party.
     kitchen_sink: bool = False
+    auto_params: bool = False
+    auto_graphql: bool = False
+    auto_shares: bool = False
+    auto_xss: bool = False
+    auto_jwt: str = "off"
     agentic_testing: bool = False
     agentic_auto_approve: bool = False
+    auto_repo_scan: bool = False
+    auto_source_checks: bool = False
     agentic_auto_edit: bool = False
+    agentic_lead: bool = False
+    llm_connection_id: int | None = None
+    agent_max_jobs: int | None = None
+    agent_token_limit: int | None = None
+    agent_cost_limit: float | None = None
     url_wordlist: str | None = None
     user_agent: str | None = None
     #: Reported so the checkbox shows the state the server holds. When
@@ -469,6 +514,7 @@ class ProjectOut(ProjectBase):
     validate_secrets: bool = True
     #: See Project.auto_version_confirm.
     auto_version_confirm: bool = True
+    auto_triage: bool = True
     #: quiet | balanced | aggressive. How hard this engagement's own
     #: fetchers may lean on a target host. See Project.noise_profile.
     noise_profile: str = "balanced"
@@ -1192,6 +1238,8 @@ class VulnCreate(_VulnFields):
     #: True when a model chose the vector: shown as a suggestion until a
     #: person saves it.
     cvss_suggested: bool = False
+    #: Exchanges on the same host that show it (app/findingtraffic.py).
+    evidence_web_ids: list[int] = Field(default=[], max_length=20)
 
     _vec = field_validator("cvss_vector")(norm_cvss)
 
@@ -1235,12 +1283,27 @@ class VulnOut(_VulnFields):
     triage_note: str | None = None
     triage_by: str | None = None
     triage_at: datetime | None = None
+    #: For a finding in a pulled repository (app/repos/): which one, the
+    #: commit its line is in, the commit the verdict was given on, and the
+    #: later commit whose code there is different ("check again").
+    repository_id: int | None = None
+    repo_commit: str | None = None
+    #: Where a second reading of the code confirmed it. Not proof on a host.
+    code_confirmed_commit: str | None = None
+    triage_commit: str | None = None
+    recheck_commit: str | None = None
 
     #: CVSS 3.1 base vector, the score worked out from it, and who chose
     #: it: `model` (a suggestion nobody has saved) or `person`.
     cvss_vector: str | None = None
     cvss_score: float | None = None
     cvss_source: str | None = None
+    #: How it got published: `validated`, `could_not_validate`,
+    #: `not_validated`, `published_override`, or null (entered by a
+    #: person, or older than validation). See app/holding.py.
+    validation_state: str | None = None
+    validation_reason: str | None = None
+    validation_evidence: str | None = None
 
     # ---- lifecycle. See app/lifecycle.py ----------------------------
     #: Which tool reported it. NULL for a finding somebody typed in,
@@ -1308,9 +1371,10 @@ class _PocFields(BaseModel):
 
 class PocCreate(_PocFields):
     host: str
-    #: nuclei (default) | python | bash. A script is not run until a
-    #: person approves its text -- see app/pocscript.py.
-    language: Literal["nuclei", "python", "bash"] = "nuclei"
+    #: bash | python; left out, read from the shebang. `nuclei` is refused.
+    #: A script is not run until a person approves its text -- see
+    #: app/pocscript.py.
+    language: Literal["nuclei", "python", "bash"] | None = None
     #: The proof itself. Optional: a proof can be recorded first and
     #: written later in the editor.
     template: str | None = Field(default=None, max_length=200_000)
@@ -1337,7 +1401,7 @@ class PocOut(_PocFields):
     id: int
     #: The finding this proof proves, or null when it stands alone.
     vuln_id: int | None = None
-    language: str = "nuclei"
+    language: str = "bash"
     target_id: int
     host: str
     project_code: str
@@ -1385,6 +1449,9 @@ class BulkResult(BaseModel):
     updated: dict[str, int]
     skipped: dict[str, int]
     errors: list[str]
+    #: What was done differently from what the rows alone suggest: an address
+    #: another target holds, a provider's own name left out.
+    notes: list[str] = []
     elapsed_ms: int
 
 
@@ -2219,16 +2286,62 @@ class CredentialOut(CredentialBase):
 
 
 # ------------------------------------------------------- bulk edit/delete
+class DeletedOut(BaseModel):
+    """What became of a deleted target, finding or report."""
+    #: Its id in the trash, to undo with. Empty when it is gone for good.
+    trash_ids: list[int] = []
+    retention_days: int = 0
+    permanent: bool = False
+    #: A big target is still being moved, and is listed until that is done.
+    moving: bool = False
+    restorable_until: datetime | None = None
+    #: Another project has the target too: it was only taken out of this one.
+    kept_elsewhere: bool = False
+
+
 class BulkIds(BaseModel):
     """Operate on many rows by id. `kind` names the table."""
     kind: Literal["targets", "services", "vulns", "pocs", "credentials"]
     ids: list[int] = Field(min_length=1, max_length=10000)
+    #: Kept with a deleted target or finding in the trash.
+    reason: str | None = Field(None, max_length=1000)
 
 
 class BulkPatch(BulkIds):
+    """The same change to many rows, named by `ids` or chosen by `where`."""
+    kind: Literal["targets", "services", "vulns", "pocs", "credentials",
+                  "web", "logbook", "scope"]
+    ids: list[int] | None = Field(None, min_length=1, max_length=10000)
     # Only keys present are written, so a bulk edit that sets one field does
     # not blank the others.
     fields: dict[str, object] = Field(min_length=1)
+    #: Keep to one project: a row outside it is reported missing. Required
+    #: with `where`.
+    project: str | None = None
+    #: Conditions, as in `RecordFilter` (app/bulkrecords.py).
+    where: dict[str, object] | None = None
+    #: Work out what would happen and change nothing.
+    dry_run: bool = False
+    #: How many rows `where` matches, as `dry_run` said. Required above 10.
+    confirm_count: int | None = Field(None, ge=0)
+    #: Refuse a `where` that matches more than this.
+    max_rows: int = Field(5000, ge=1, le=5000)
+    #: id -> the `updated_at` the caller last read. A row that changed since
+    #: is left alone and reported as a conflict.
+    expected: dict[int, datetime] | None = None
+
+
+class BulkItem(BaseModel):
+    id: int
+    #: changed | unchanged | missing | refused | conflict. In a dry run, what
+    #: it would be.
+    result: str
+    error: str | None = None
+
+
+class BulkSample(BaseModel):
+    id: int
+    label: str
 
 
 class BulkOpResult(BaseModel):
@@ -2237,6 +2350,9 @@ class BulkOpResult(BaseModel):
     changed: int
     skipped: int
     errors: list[str]
+    #: A delete's items in the trash, and whether any of it is gone for good.
+    trash_ids: list[int] = []
+    permanent: bool = False
 
 
 # ------------------------------------------------- project scope/contacts

@@ -12,6 +12,11 @@ export interface WebAsset {
   /** null means the URL did not say — a fingerprinted bundle. NOT
    *  "current": unknown and up-to-date are different answers. */
   version: string | null
+  /** What the version rests on: a person, the file's own header, or its URL. */
+  version_source?: 'person' | 'header' | 'url' | null
+  version_evidence?: string | null
+  /** Where the file came from after redirects. */
+  final_url?: string | null
   seen_on: number
   sha256: string | null
   bytes: number | null
@@ -67,7 +72,10 @@ export interface Project {
   agentic_testing: boolean
   /** Standing order: approve what those sessions would wait for. */
   agentic_auto_approve: boolean
+  auto_repo_scan: boolean
+  auto_source_checks: boolean
   agentic_auto_edit: boolean
+  agentic_lead: boolean
   /** "off", or the lowest severity worth proving — the value is a
    *  floor, so "medium" covers medium, high and critical. */
   auto_poc: string
@@ -75,6 +83,13 @@ export interface Project {
   auto_vhost: boolean
   /** Probe every URL the project knows. */
   auto_httpx: boolean
+  /** The Ghost's own checks. Not part of `kitchen_sink`. */
+  auto_params: boolean
+  auto_graphql: boolean
+  auto_shares: boolean
+  auto_xss: boolean
+  /** 'off' | 'passive' (sends nothing) | 'active'. */
+  auto_jwt: string
   /** Everything on, at its most thorough. Resolved by the server when
    *  the policies are read rather than copied into the fields above,
    *  so turning it off returns the project to whatever was set
@@ -116,6 +131,7 @@ export interface Project {
    *  CVEs. On by default. Separate from `auto_nuclei`: it never starts a
    *  broad template run. */
   auto_version_confirm: boolean
+  auto_triage: boolean
   /** The token itself is never returned — only whether an override exists. */
   slack_token_set: boolean
   /** Whether a notification posted now would reach a channel: a token
@@ -138,6 +154,10 @@ export interface Project {
   slack_verbosity: string | null
   total_targets: number; total_services: number; total_vulns: number; total_pocs: number
   created_at: string; updated_at: string
+  llm_connection_id?: number | null
+  agent_max_jobs?: number | null
+  agent_token_limit?: number | null
+  agent_cost_limit?: number | null
 }
 
 /** The target color palette, and what each color means here. */
@@ -432,6 +452,9 @@ export interface Vuln {
   port: number | null; protocol: string | null
   /** Source location for code findings (SAST/SCA). null for network. */
   file_path: string | null; line_number: number | null
+  /** The repository a source code finding is in, the commit it was read
+   *  at, and the commit whose changes put its verdict in doubt. */
+  repository_id?: number | null; repo_commit?: string | null; recheck_commit?: string | null; code_confirmed_commit?: string | null
   description: string | null; remediation: string | null
   external_id: string | null
   created_at: string; updated_at: string
@@ -471,6 +494,44 @@ export interface Vuln {
   /** For a secret finding: valid | invalid | undetermined | skipped |
    *  pending | not_run. Null when the finding carries no credential. */
   secret_validation?: string | null
+
+  /** How it was published: validated | could_not_validate |
+   *  not_validated | published_override. Null: entered by a person, or
+   *  older than validation. */
+  validation_state?: string | null
+  validation_reason?: string | null
+  validation_evidence?: string | null
+}
+
+export type HeldState = 'candidate' | 'false_positive'
+
+/** A finding that is not a vulnerability entry. */
+export interface HeldFinding {
+  id: number
+  host: string
+  title: string
+  severity: string
+  scanner: string | null
+  port: number | null
+  state: string
+  reason: string | null
+  evidence: string | null
+  queued_at: string | null
+  finished_at: string | null
+}
+
+export interface ValidationStatus {
+  counts: Record<string, number>
+  model_configured: boolean
+  ghost_online: boolean
+  worker: string | null
+  triage_worker: string | null
+  triage_queued: number
+  /** Which proof scripts run by themselves. */
+  approval_mode: 'read_only' | 'all'
+  approval_days: number
+  total: number
+  items: HeldFinding[]
 }
 
 /** What validating a secret found. Never carries the value. */
@@ -494,17 +555,18 @@ export interface PocDetail {
   title: string
   state: string
   detail: string | null
-  /** The nuclei template. null when the build was refused — the row
+  /** The script. null when the build was refused — the row
    *  records that a proof was attempted and could not be written,
    *  which is not the same as one nobody has asked for. */
   template: string | null
-  /** nuclei | python | bash */
+  /** bash | python, or `nuclei` for a legacy template (never run). */
   language: PocLanguage
   /** SHA-256 of `template`; approving sends it back. */
   script_sha256: string | null
-  /** Scripts: is the current text the approved text? Always true for
-   *  a nuclei template, which needs no approval. */
+  /** Is the current text approved to run? Never for a legacy template. */
   approved: boolean
+  /** Approved by the server's validator, not a person. */
+  auto_approved: boolean
   approved_by: string | null
   approved_at: string | null
   target_url: string | null
@@ -827,11 +889,24 @@ export interface VulnsByTitleRow {
   triage_untriaged: number
 }
 
+/** A captured exchange that shows a finding. */
+export interface FindingExchange {
+  web_id: number
+  role: 'proof' | 'control' | 'related'
+  method: string
+  url: string
+  status_code: number | null
+}
+
 export interface VulnDetail extends Vuln {
+  /** Proof first. */
+  traffic?: FindingExchange[]
   /** Why a true positive has no CVSS vector yet. */
   cvss_pending?: string | null
   has_secret?: boolean
   secret_validation_detail?: SecretValidationDetail | null
+  /** An exposed `.git` this finding names, which a person may pull. */
+  exposed_git_url?: string | null
   occurrences: VulnOccurrence[]
   /** Whether the hosts were grouped by identifier or by title. */
   grouped_by: string
@@ -1070,6 +1145,43 @@ export interface Action {
 
 export interface BulkOpResult {
   kind: string; requested: number; changed: number; skipped: number; errors: string[]
+  /** For a delete: its items in the trash, and whether some is gone for good. */
+  trash_ids: number[]; permanent: boolean
+}
+
+/** What became of a deleted target, finding or report. */
+export interface Deleted {
+  trash_ids: number[]; retention_days: number; permanent: boolean
+  moving: boolean; restorable_until: string | null; kept_elsewhere: boolean
+}
+export type TrashKind = 'target' | 'finding' | 'report'
+export interface TrashItem {
+  id: number; kind: TrashKind; record_id: number; name: string; host: string | null
+  state: 'trashed' | 'moving' | 'restoring'
+  deleted_at: string; deleted_by: string | null
+  via: 'person' | 'chat' | 'session' | 'mcp' | 'api_key'; via_detail: string | null
+  reason: string | null; purge_at: string; closed_out: boolean
+  size_bytes: number; contents: Record<string, number>
+  /** A live target with the same name. */
+  found_again: number | null; error: string | null
+}
+export interface TrashPage {
+  total: number; size_bytes: number; retention_days: number; follows_site: boolean
+  next_purge_at: string; items: TrashItem[]
+}
+export interface TrashRestore {
+  restored: { id: number; kind: TrashKind; name: string; record_id: number
+              state: 'restored' | 'restoring' | 'merged'
+              not_restored: Record<string, number> }[]
+  failed: { id: number; error: string; merge_into?: string | null }[]
+}
+export interface TrashRetention {
+  /** What applies; 0 keeps nothing. */
+  days: number; site_days: number; project_days: number | null; max_days: number
+}
+export interface TrashImpact {
+  days: number; current_days: number; lowers: boolean; in_trash: number
+  removed_at_next_purge: number; warning: string
 }
 
 export type EntityKind = 'targets' | 'services' | 'vulns' | 'pocs' | 'credentials'
@@ -1080,6 +1192,9 @@ export interface SettingSpec {
    *  the password masked, so you can still see which database it is. */
   type: 'text' | 'number' | 'bool' | 'select' | 'secret' | 'dsn'
   options?: string[]; default?: unknown; help?: string
+  /** What a select shows for each option, when the value itself would not
+   *  explain the choice. */
+  option_labels?: Record<string, string>
   /** Which Test button governs this field; it cannot be saved untested. */
   gate?: 'smtp' | 'google' | 'postgres'
   /** Show this field only when every named setting has the given value.
@@ -1308,75 +1423,70 @@ export interface AgentSessionBrief {
 }
 
 /** A pending or settled decision the interception/approval gate made. */
+/** The task an approval or a rule belongs to; null for neither. */
+export interface TaskRef {
+  task_id: number | null
+  /** The first line of its goal. */
+  task_name: string | null
+  /** "Project", a host, or host:port/protocol. */
+  task_scope: string | null
+  task_open: boolean | null
+}
+
+/** What an AI task asks a person. */
+export interface TaskQuestion {
+  id: number
+  project_code: string
+  task_id: number
+  task_name: string
+  task_scope: string
+  /** The minion or planner that asked; null for the task itself. */
+  asked_by: string | null
+  question: string
+  options: string[]
+  asked_at: string
+  /** When it is told to decide by itself. */
+  decides_at: string | null
+  /** An API key's or an MCP client's answer, which only a person can send. */
+  draft: string | null
+  draft_by: string | null
+  can_answer: boolean
+}
+
 export interface WaitingApproval extends ApprovalRow {
   /** Null for a call made outside any project. */
   project_code: string | null
-  /** An agentic session, a task (mission), a chat thread, or a call with no
-   *  thread: an MCP client's or Slack's. */
-  source: 'session' | 'mission' | 'chat' | 'tool'
+  /** A task on one target (session) or across the project (mission), a
+   *  chat thread, a call with no thread (an MCP client's or Slack's), or a proof script. */
+  source: 'session' | 'mission' | 'chat' | 'tool' | 'proof'
   source_id: number | null
   title: string | null
   can_decide: boolean
 }
 
-export interface AgenticSession {
+export interface NewApprovalRule {
+  name: string
+  pattern_type: 'string' | 'regex' | 'argv_prefix'
+  pattern: string
+  effect: 'require' | 'deny'
+}
+
+export interface ApprovalRule extends TaskRef, Omit<NewApprovalRule, 'effect' | 'pattern_type'> {
   id: number
-  project_code: string
-  thread: number
-  target: string | null
-  /** Set when this session is confined to one service on the target,
-   *  rather than the whole host. */
-  service_id: number | null
-  service_port: number | null
-  service_protocol: string | null
-  status: string
-  reason: string | null
-  report: string | null
-  open: boolean
-  start_decided_by: string | null
-  start_decided_by_user: string | null
-  approvals_waiting: number
-  findings: number
-  ghost_tasks: number
-  turns_used: number
-  max_turns: number
-  /** Fresh input, output, and a tenth of what the provider had cached. */
-  tokens_used: number
-  max_tokens: number
-  tokens_total: number
-  /** 0 when the provider does not report it. */
-  tokens_cached: number
-  created_at: string
-  finished_at: string | null
-  /** For one in line; null otherwise. */
-  queue_position: number | null
-  queue_length: number | null
-  running_now: number | null
-  running_limit: number | null
-  started_at: string | null
-  last_turn_at: string | null
-  next_turn_at: string | null
-  in_turn: boolean
-  blocked_since: string | null
-  errors: number
-  last_error: string | null
-  last_error_at: string | null
-  /** It ended before it had done much: the host is not counted as tested. */
-  incomplete: boolean
-  retry_of: number | null
-  next_session: number | null
+  /** `allow`, matched by `tool`, is only ever for one task. */
+  effect: NewApprovalRule['effect'] | 'allow'
+  pattern_type: NewApprovalRule['pattern_type'] | 'tool'
+  scope: 'project' | 'site' | 'task'
+  /** Null for a rule on every project. */
+  project_code: string | null
+  enabled: boolean
+  /** Why it cannot be evaluated. On, it makes every call wait. */
+  problem: string | null
+  can_edit: boolean
+  created_by: string | null
 }
 
-export interface AgenticSessionDetail extends AgenticSession {
-  journal: { at: string; status: string; reason: string | null }[]
-  decisions: {
-    id: number; tool_name: string; subject: string; status: string
-    decided_by: string | null; decided_by_user: string | null
-    decided_at: string | null
-  }[]
-}
-
-export interface ApprovalRow {
+export interface ApprovalRow extends TaskRef {
   id: number
   session_id: number | null
   tool_name: string
@@ -1424,9 +1534,85 @@ export interface LlmCall {
   duration_ms: number | null
   started_at: string | null
   created_at: string
+  connection: string | null
+  cost: number | null
 }
 
 /** A project's spend, totalled the way a budget reads it. */
+export interface JobGoal {
+  id: number
+  title: string
+  status: 'open' | 'met' | 'dropped'
+  evidence: string | null
+  set_by: string
+  met_by: string | null
+}
+
+export interface Job {
+  id: number
+  project_code: string
+  type: string
+  status: 'queued' | 'running' | 'sleeping' | 'waiting_approval' | 'waiting_answer' | 'paused'
+    | 'completed' | 'failed' | 'cancelled'
+  title: string
+  target: string | null
+  ghost: string | null
+  connection: string | null
+  model: string | null
+  waiting_for: string | null
+  wake_at: string | null
+  paused_by: string | null
+  tokens: number
+  cost: number
+  queued_at: string
+  started_at: string | null
+  finished_at: string | null
+  mission_id: number | null
+  goals_open: number
+  goals_met: number
+  leases: Array<{ target: string; expires_at: string }>
+}
+
+export interface JobDetail extends Job {
+  role: string | null
+  brief: Record<string, unknown> | null
+  result: Record<string, unknown> | null
+  steer: string | null
+  goals: JobGoal[]
+}
+
+export interface JobPage {
+  items: Job[]
+  total: number
+  counts: Record<string, number>
+  running: number
+  max_parallel: number
+}
+
+export interface LlmConnection {
+  id: number
+  name: string
+  provider: 'anthropic' | 'openai' | 'local'
+  model: string
+  enabled: boolean
+  base_url: string | null
+  token_set: boolean
+  price_in: number | null
+  price_out: number | null
+  projects_pinned: number
+}
+
+export interface LlmConnectionIn {
+  name: string
+  provider: LlmConnection['provider']
+  model: string
+  base_url?: string | null
+  token?: string
+  enabled?: boolean
+  price_in?: number | null
+  price_out?: number | null
+}
+
 export interface LlmUsagePart {
   role: string
   /** text | thinking | tool_call | tool_result | note */
@@ -1597,9 +1783,9 @@ export interface GhostTaskRow {
   id: number
   kind: string
   subject: string
-  /** awaiting | in progress | cancelling | complete | failed |
-   *  cancelled. What an operator reading a table means by the stored
-   *  queued/claimed/running/done/failed/cancelled. `cancelling` is a
+  /** awaiting | in progress | cancelling | complete | not tested |
+   *  failed | cancelled. What an operator reading a table means by the
+   *  stored queued/claimed/running/done/not_tested/failed/cancelled. `cancelling` is a
    *  running task an operator has asked to stop, until its ghost
    *  reports it stopped. */
   state: string
@@ -1793,6 +1979,11 @@ export interface GhostAgent {
   }>
   /** The agent's own answer for its internet-facing address. */
   outbound_ip: string | null
+  /** Whether its IPv6 works, proven by a connection. Null from a Ghost too
+   *  old to say; it gets no IPv6-only work either. */
+  ipv6_ok: boolean | null
+  outbound_ipv6: string | null
+  ipv6_note: string | null
   /** How it got there: public-service, host-route,
    *  container-host-netns, container-internal, interface, unknown.
    *  Null from a Ghost too old to say. The six are not
@@ -1991,6 +2182,8 @@ export interface AutoscaleCloud {
   by_hand: number
   blocked: string | null
   behind: string | null
+  /** Waiting after a failed launch, until `retry_at`. */
+  waiting: boolean
   retry_at: string | null
   /** An estimate from list prices, or null when none is known. */
   usd_per_hour: number | null
@@ -2039,6 +2232,7 @@ export interface CloudAccount {
   ghost_insecure: boolean
   /** A scoped watchtower keeps each provisioned ghost on the newest image. */
   ghost_auto_update: boolean
+  ghost_ipv6: boolean
   ghost_memory_limit_mib: number | null
   max_instances: number
   /** Minutes between scheduled IP rotations; 0 = off. */
@@ -2078,6 +2272,7 @@ export interface CloudAccountIn {
   server_url?: string | null
   ghost_insecure?: boolean
   ghost_auto_update?: boolean
+  ghost_ipv6?: boolean
   ghost_memory_limit_mib?: number | null
   max_instances?: number
   rotate_minutes?: number
@@ -2383,8 +2578,17 @@ export interface Collateral {
   has_evidence: boolean
   first_seen: string
   last_seen: string
+  /** 0 when only a person has named it. */
   times_seen: number
+  /** Set when a person moved it here; `target_host` is the target it still is. */
+  moved_at: string | null
+  moved_by: string | null
+  moved_reason: string | null
+  target_host: string | null
+  vulns: number
 }
+/** Names moved, and why each of the others was not. */
+export interface CollateralMove { moved: string[]; refused: Record<string, string> }
 /** The evidence behind one collateral row, fetched on demand when the
  *  operator clicks its provenance. `text` is the DNS answer blob or the
  *  slice of the page asset that named it; `match_text` is the span to
@@ -2616,7 +2820,8 @@ export interface Mission {
   id: number
   thread: number
   goal: string
-  status: 'running' | 'waiting' | 'paused' | 'done' | 'stopped' | 'exhausted' | 'failed'
+  status: 'proposed' | 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'stopped' | 'exhausted'
+    | 'failed' | 'denied'
   reason: string | null
   report: string | null
   active: boolean
@@ -2626,6 +2831,7 @@ export interface Mission {
   turns_used: number
   max_turns: number
   tokens_used: number
+  /** 0: no limit. */
   max_tokens: number
   waiting_on: number
   deadline: string
@@ -2636,6 +2842,102 @@ export interface Mission {
   /** Distinct targets its scans named, and findings filed by or from it. */
   scanned: number
   findings: number
+  critical: number
+  high: number
+  project_code: string
+  /** `mission` across the project, `session` on one target or service. */
+  kind: 'mission' | 'session'
+  target: string | null
+  service_port: number | null
+  service_protocol: string | null
+  /** "Project", a host, or host:port/protocol. */
+  scope: string
+  /** Not finished. `active` leaves out one that has not started. */
+  open: boolean
+  /** Its status as the AI work queue says it. */
+  state: Job['status']
+  /** Its place among queued work, when it is. */
+  queue_place: number | null
+  /** A person (`owner`) or the Agentic testing standing order. */
+  started_by: 'person' | 'standing_order'
+  passes: number
+  pass_no: number
+  approvals_waiting: number
+  /** Ended with so little done that its target does not count as tested. */
+  incomplete: boolean
+  retry_of: number | null
+  /** The next task on the same target or service. */
+  next_task: number | null
+  /** Who or what let a task on one target start. */
+  approved_by: string | null
+  /** When it got its place, for a task on one target. */
+  started_at: string | null
+  blocked_since: string | null
+  last_error: string | null
+  last_error_at: string | null
+}
+
+/** What a task on one target is started with. */
+export interface TargetTaskIn {
+  host: string
+  port?: number
+  protocol?: string
+  goal: string
+  max_turns: number
+  max_minutes: number
+  /** 0: no limit. */
+  max_tokens: number
+  passes: number
+}
+
+/** One AI job of a task. */
+export interface MissionAgent {
+  /** Null until the task has been queued. */
+  job_id: number | null
+  role: 'orchestrator' | 'planner' | 'minion'
+  title: string
+  status: Job['status']
+  reason: string | null
+  /** Its conversation; null when it has none. */
+  thread: number | null
+  turns: number
+  /** Fresh input; what came from the cache is apart. */
+  tokens_in: number
+  tokens_cached: number
+  tokens_out: number
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface MissionTarget {
+  host: string
+  added: boolean
+  findings: number
+  done: string[]
+  waiting: number
+  failed: number
+  last_at: string | null
+}
+
+export interface MissionRetest {
+  id: number
+  vuln_id: number
+  host: string
+  finding: string
+  severity: string
+  verdict: string | null
+  retested_at: string | null
+}
+
+export interface MissionEvents {
+  items: {
+    at: string
+    kind: 'status' | 'approval' | 'model' | 'task' | 'control'
+    job_id: number | null
+    role: MissionAgent['role']
+    text: string
+  }[]
+  truncated: boolean
 }
 
 export interface MissionDetail extends Mission {
@@ -2645,6 +2947,8 @@ export interface MissionDetail extends Mission {
   }[]
   finding_list: { id: number; title: string; severity: string; host: string }[]
   found_hosts: string[]
+  /** Each pass that was ended. One that did nothing new was asked for again. */
+  pass_log: { n: number; summary: string; counted: boolean; at: string }[]
 }
 
 export interface MissionWarnings { automation: string[]; shared_targets: number }
@@ -2792,7 +3096,11 @@ export const api = {
           /** Offered tasks that have been run before. Only non-zero
            *  with `kitchenSink`, which is the only way one is
            *  offered at all. */
-          repeats: number }>(
+          repeats: number
+          /** Run, but the site answers a missing page as it does a real
+           *  one: neither owed nor covered. */
+          not_tested?: { kind: string; subject: string; reason: string
+                         partly: boolean; task_id: number }[] }>(
       '/api/targets/web-pending'
       + qs({ project, mode,
              kitchen_sink: kitchenSink ? 'true' : undefined })),
@@ -3041,6 +3349,14 @@ export const api = {
    *  become the verdict. */
   /** Approve a script proof's exact text so it may run. `sha256` is
    *  the `script_sha256` that was read; a changed script is refused. */
+  validation: (project: string, state: HeldState) =>
+    req<ValidationStatus>('/api/validation' + qs({ project, state, limit: 500 })),
+  publishHeld: (project: string, id: number) =>
+    req<{ ok: boolean }>(`/api/validation/findings/${id}/publish` + qs({ project }),
+      { method: 'POST' }),
+  triageUntriaged: (project: string) =>
+    req<{ queued: number; note: string }>('/api/validation/triage' + qs({ project }),
+      { method: 'POST' }),
   approvePoc: (project: string, id: number, sha256: string) =>
     req<PocDetail>(`/api/pocs/${id}/approve` + qs({ project }),
       { method: 'POST', body: JSON.stringify({ sha256 }) }),
@@ -3230,6 +3546,12 @@ export const api = {
       `/api/credentials/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}`,
       { method: 'PUT', body: JSON.stringify({ credential_ids: credentialIds }) }),
 
+  /** The same set of credentials for many targets, in one request. */
+  assignManyTargetCredentials: (project: string, hosts: string[], credentialIds: number[]) =>
+    req<{ changed: number; results: { host: string; result: string; error?: string | null }[] }>(
+      `/api/credentials/targets?project=${encodeURIComponent(project)}`,
+      { method: 'PUT', body: JSON.stringify({ hosts, credential_ids: credentialIds }) }),
+
   createTarget: (project: string, body: Record<string, unknown>) =>
     req<Target>('/api/targets' + qs({ project }), { method: 'POST', body: JSON.stringify(body) }),
   createService: (project: string, body: Record<string, unknown>) =>
@@ -3351,7 +3673,7 @@ export const api = {
   moveReport: (id: number, position: number) => req<Report>(`/api/reports/${id}/move`,
     { method: 'POST', body: JSON.stringify({ position }) }),
   /** Archived reports only: revisions and files go with it. */
-  deleteReport: (id: number) => req<void>(`/api/reports/${id}`, { method: 'DELETE' }),
+  deleteReport: (id: number) => req<Deleted>(`/api/reports/${id}`, { method: 'DELETE' }),
   editTimelineEntry: (project: string, id: number, body: { summary: string; detail: string | null }) =>
     req<unknown>(`/api/timeline/entries/${id}` + qs({ project }),
       { method: 'PATCH', body: JSON.stringify(body) }),
@@ -3437,6 +3759,14 @@ export const api = {
    *  page asset that named it — opened when its provenance is clicked. */
   collateralEvidence: (project: string, id: number) =>
     req<CollateralEvidence>(`/api/collateral/${id}/evidence` + qs({ project })),
+
+  moveToCollateral: (project: string,
+                     body: { hosts: string[]; reason?: string; bar?: boolean }) =>
+    req<CollateralMove>('/api/collateral/move' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(body) }),
+  moveFromCollateral: (project: string, hosts: string[]) =>
+    req<CollateralMove>('/api/collateral/move-back' + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ hosts }) }),
 
   /** Every exchange recorded for one URL. Drives the expanded row. */
   webByUrl: (target_id: number, url: string) =>
@@ -3660,11 +3990,44 @@ export const api = {
               thread?: number) =>
     req<AgentReply>('/api/agent/chat' + qs({ project, thread }),
       { method: 'POST', body: JSON.stringify({ message, history }) }),
+  /** The queue of AI work, on one project or every one the caller can see. */
+  jobs: (params: { project?: string | null; status?: string; type?: string; limit?: number }) =>
+    req<JobPage>('/api/jobs' + qs({ ...params, project: params.project ?? undefined })),
+  job: (id: number) => req<JobDetail>(`/api/jobs/${id}`),
+  jobAction: (id: number, action: 'cancel' | 'pause' | 'resume' | 'retry') =>
+    req<JobDetail>(`/api/jobs/${id}/${action}`, { method: 'POST', body: '{}' }),
+  steerJob: (id: number, note: string) =>
+    req<JobDetail>(`/api/jobs/${id}/steer`, { method: 'POST', body: JSON.stringify({ note }) }),
+  addJobGoal: (id: number, title: string) =>
+    req<JobDetail>(`/api/jobs/${id}/goals`, { method: 'POST', body: JSON.stringify({ title }) }),
+  setJobGoal: (id: number, goal: number, status: JobGoal['status'], evidence?: string) =>
+    req<JobDetail>(`/api/jobs/${id}/goals/${goal}`,
+      { method: 'PATCH', body: JSON.stringify({ status, evidence }) }),
+  llmConnections: () => req<LlmConnection[]>('/api/llm-connections'),
+  addLlmConnection: (body: LlmConnectionIn) =>
+    req<LlmConnection>('/api/llm-connections', { method: 'POST', body: JSON.stringify(body) }),
+  editLlmConnection: (id: number, body: Partial<LlmConnectionIn>) =>
+    req<LlmConnection>(`/api/llm-connections/${id}`,
+      { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteLlmConnection: (id: number) =>
+    req<void>(`/api/llm-connections/${id}`, { method: 'DELETE' }),
   /** This project's recent agent missions, newest first. */
   missions: (project: string, limit?: number) =>
     req<Mission[]>('/api/agent/missions' + qs({ project, limit })),
+  /** Tasks across a project and on one target or service together, on one
+   *  project or every one you can see. Open ones first, then the newest. */
+  tasks: (opts: { project?: string | null; scope?: string; state?: string; only?: number }) =>
+    req<Mission[]>('/api/agent/missions/all' + qs({ ...opts, project: opts.project ?? undefined })),
   mission: (project: string, id: number) =>
     req<MissionDetail>(`/api/agent/missions/${id}` + qs({ project })),
+  missionAgents: (project: string, id: number) =>
+    req<MissionAgent[]>(`/api/agent/missions/${id}/agents` + qs({ project })),
+  missionTargets: (project: string, id: number) =>
+    req<MissionTarget[]>(`/api/agent/missions/${id}/targets` + qs({ project })),
+  missionRetests: (project: string, id: number) =>
+    req<MissionRetest[]>(`/api/agent/missions/${id}/retests` + qs({ project })),
+  missionEvents: (project: string, id: number) =>
+    req<MissionEvents>(`/api/agent/missions/${id}/events` + qs({ project })),
   missionWarnings: (project: string) =>
     req<MissionWarnings>('/api/agent/missions/warnings' + qs({ project })),
   startMission: (project: string, body: MissionIn) =>
@@ -3683,35 +4046,55 @@ export const api = {
               | 'all' = 'pending') =>
     req<ApprovalRow[]>('/api/approvals' + qs({ project, status })),
   /** Everything waiting for a person, on every project you can see. */
+  /** What one task and its minions asked, decided or not, newest first. */
+  taskApprovals: (project: string, task: number) =>
+    req<ApprovalRow[]>('/api/approvals' + qs({ project, task, status: 'all', limit: 500 })),
   waitingApprovals: () => req<WaitingApproval[]>('/api/approvals/waiting'),
+  /** Open ones: a task's, or without one every one you can see. */
+  questions: (project?: string, task?: number) =>
+    req<TaskQuestion[]>('/api/questions' + qs({ project, task })),
+  answerQuestion: (project: string, id: number, answer: string) =>
+    req<TaskQuestion>(`/api/questions/${id}/answer` + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ answer }) }),
+  dismissQuestion: (project: string, id: number) =>
+    req<TaskQuestion>(`/api/questions/${id}/dismiss` + qs({ project }), { method: 'POST' }),
+  unlinkTraffic: (vuln: number, web: number) =>
+    req<FindingExchange[]>(`/api/vulns/${vuln}/traffic/${web}`, { method: 'DELETE' }),
+  /** Questions of AI tasks included. */
   waitingApprovalCount: () => req<{ count: number }>('/api/approvals/waiting/count'),
   /** Each id is checked against its own project; see `results`. */
   decideApprovals: (ids: number[], decision: 'approve' | 'deny') =>
     req<{ decided: number; results: { id: number; ok: boolean; error: string | null }[] }>(
       '/api/approvals/bulk', { method: 'POST', body: JSON.stringify({ ids, decision }) }),
-  agenticSessions: (project?: string | null) =>
-    req<AgenticSession[]>('/api/agentic-sessions' + qs({ project: project ?? undefined })),
-  /** Without a project, the session's own is used: a link from the
-   *  all-projects page carries only the id. */
-  agenticSession: (project: string | null, id: number) =>
-    req<AgenticSessionDetail>(`/api/agentic-sessions/${id}`
-      + qs({ project: project ?? undefined })),
-  /** Ask for a session on one host, or (with `port`) on one service of it.
-   *  Goes through the same approval gate as an automatic one -- a 409 means
-   *  it was refused outright (off, out of scope, scans not finished, one
-   *  of this scope already open), never that it is waiting. */
-  startAgenticSession: (project: string, host: string, port?: number, protocol?: string) =>
-    req<AgenticSession>('/api/agentic-sessions' + qs({ project }), {
-      method: 'POST', body: JSON.stringify({ host, port: port ?? null, protocol: protocol ?? 'tcp' }),
-    }),
-  stopAgenticSession: (project: string, id: number) =>
-    req<AgenticSession>(`/api/agentic-sessions/${id}/stop` + qs({ project }),
-      { method: 'POST', body: '{}' }),
+  /** A project's rules and the site-wide ones; without a project, every
+   *  project's you can see. */
+  approvalRules: (project: string | null) =>
+    req<ApprovalRule[]>('/api/approval-rules' + qs({ project: project ?? undefined })),
+  /** Without a project the rule is site-wide, which takes a site admin. */
+  createApprovalRule: (rule: NewApprovalRule, project: string | null) =>
+    req<ApprovalRule>('/api/approval-rules' + qs({ project: project ?? undefined }), {
+      method: 'POST', body: JSON.stringify({ ...rule, scope: project ? 'project' : 'site' }) }),
+  switchApprovalRule: (id: number, enabled: boolean) =>
+    req<ApprovalRule>(`/api/approval-rules/${id}`, {
+      method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  deleteApprovalRule: (id: number) =>
+    req<{ ok: boolean }>(`/api/approval-rules/${id}`, { method: 'DELETE' }),
+  /** Start a task on one host, or (with `port`) on one service of it. It
+   *  waits for the same approval as one the standing order opens -- a 409
+   *  means it was refused (off, out of scope, scans not finished, one of
+   *  this scope already open), never that it is waiting. */
+  startTargetTask: (project: string, body: TargetTaskIn) =>
+    req<{ id: number }>('/api/agentic-sessions' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(body) }),
   /** Approve or deny a held action. Stamps it decided_by=human. */
   decideApproval: (project: string, id: number,
                    decision: 'approve' | 'deny', note?: string) =>
     req<ApprovalRow>(`/api/approvals/${id}/decide` + qs({ project }),
       { method: 'POST', body: JSON.stringify({ decision, note }) }),
+  /** Approve it, and let its task make calls like it until the task ends. */
+  allowForTask: (project: string, id: number) =>
+    req<ApprovalRow>(`/api/approvals/${id}/decide` + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ decision: 'approve', for_task: true }) }),
   /** Turn a thread's auto-approve switch on or off. Per thread, and it
    *  never overrides a deny rule. */
   setTurbo: (project: string, thread: number, turbo: boolean) =>
@@ -3850,9 +4233,10 @@ export const api = {
   /** The handful of site settings any signed-in user may see. */
   settingsDefaults: () => req<PublicDefaults>('/api/settings/defaults'),
   saveSettings: (values: Record<string, unknown>,
-                 tokens: Record<string, string> = {}) =>
+                 tokens: Record<string, string> = {}, confirmTrash = false) =>
     req<SettingsBundle>('/api/settings', {
-      method: 'PATCH', body: JSON.stringify({ values, test_tokens: tokens }),
+      method: 'PATCH', body: JSON.stringify({
+        values, test_tokens: tokens, confirm_trash: confirmTrash }),
     }),
   clearSetting: (key: string) =>
     req<void>(`/api/settings/${encodeURIComponent(key)}`, { method: 'DELETE' }),
@@ -4064,6 +4448,10 @@ export const api = {
   setAutoscalePolicy: (project: string | undefined, body: AutoscalePolicyIn) =>
     req<AutoscalePolicy>(autoscalePolicyUrl(project),
       { method: 'PUT', body: JSON.stringify(body) }),
+  /** Skip the rest of a cloud's wait after a failed launch, for one try. */
+  tryCloudNow: (project: string, provider: CloudProvider) =>
+    req<AutoscalePolicy>('/api/ghosts/cloud/autoscale-try' + qs({ project, provider }),
+      { method: 'POST' }),
   /** A project: follow the site default. The site: remove the default. */
   dropAutoscalePolicy: (project?: string) =>
     req<AutoscalePolicy>(autoscalePolicyUrl(project), { method: 'DELETE' }),
@@ -4111,7 +4499,29 @@ export const api = {
    *  caller's role against the target and cascades to secrets;
    *  proofs are kept (SET NULL) as evidence it was real. */
   deleteVuln: (vulnId: number) =>
-    req<void>(`/api/vulns/${vulnId}`, { method: 'DELETE' }),
+    req<Deleted>(`/api/vulns/${vulnId}`, { method: 'DELETE' }),
+
+  // ---- trash (backend/app/routers/trash.py) ----
+  trashPage: (project: string, o: { q?: string; kind?: string; sort?: string
+                                    order?: 'asc' | 'desc'; limit?: number; offset?: number }) =>
+    req<TrashPage>(`/api/projects/${encodeURIComponent(project)}/trash` + qs(o)),
+  trashRestore: (project: string, ids: number[], merge = false) =>
+    req<TrashRestore>(`/api/projects/${encodeURIComponent(project)}/trash/restore`,
+      { method: 'POST', body: JSON.stringify({ ids, merge }) }),
+  /** For good. Without `ids`, everything in it, and `confirm` is the project's code. */
+  trashPurge: (project: string, ids: number[] | null, confirm = '') =>
+    req<{ deleted: number }>(`/api/projects/${encodeURIComponent(project)}/trash/purge`,
+      { method: 'POST', body: JSON.stringify({ ids, confirm }) }),
+  trashRetention: (project: string) =>
+    req<TrashRetention>(`/api/projects/${encodeURIComponent(project)}/trash/retention`),
+  setTrashRetention: (project: string, days: number | null, confirm = false) =>
+    req<TrashRetention>(`/api/projects/${encodeURIComponent(project)}/trash/retention`,
+      { method: 'PUT', body: JSON.stringify({ days, confirm }) }),
+  /** What a value would remove. `days` null is the site's; no project, the site itself. */
+  trashImpact: (project: string | null, days: number | null) =>
+    req<TrashImpact>((project
+      ? `/api/projects/${encodeURIComponent(project)}/trash/retention/preview`
+      : '/api/settings/trash/preview') + qs({ days })),
 
   /** Change the severity of one finding. A person's judgement about
    *  how bad it is, independent of what the scanner reported. */
@@ -4560,7 +4970,7 @@ export const api = {
   /** What deleting a project would destroy. Counted, not estimated. */
   deletionPreview: (project: string) => req<{
     code: string; targets: number; services: number; vulns: number
-    pocs: number; credentials: number; agents: number
+    pocs: number; credentials: number; agents: number; trash: number
     /** Non-empty when agents would go with it — the one consequence
      *  that reaches outside this database. */
     agent_warning: string
@@ -4610,6 +5020,8 @@ export const api = {
   updateProject: (project: string, body: {
     name?: string; client?: string | null; codename?: string | null
     description?: string | null; status?: string
+    /** Closing a project removes what is in its trash. */
+    confirm_trash?: boolean
     /** Standing orders. Admin only — the server answers 403 to anyone
      *  else, which is why the UI does not offer them to a plain user. */
     auto_amass?: boolean; auto_resolve_ips?: boolean
@@ -4618,6 +5030,8 @@ export const api = {
     auto_nuclei?: string
     auto_poc?: string
     auto_vhost?: boolean; auto_httpx?: boolean; kitchen_sink?: boolean
+    auto_params?: boolean; auto_graphql?: boolean; auto_shares?: boolean
+    auto_xss?: boolean; auto_jwt?: string
     url_wordlist?: string | null; user_agent?: string | null
     user_agent_random?: boolean
     /** Bash run as root on each AWS Ghost's EC2 host at provision.
@@ -4639,6 +5053,11 @@ export const api = {
     validate_secrets?: boolean
     /** See Project.auto_version_confirm. */
     auto_version_confirm?: boolean
+    auto_triage?: boolean
+    llm_connection_id?: number | null
+    agent_max_jobs?: number | null
+    agent_token_limit?: number | null
+    agent_cost_limit?: number | null
   }) =>
     req<Project>(`/api/projects/${encodeURIComponent(project)}`,
       { method: 'PATCH', body: JSON.stringify(body) }),
@@ -4997,6 +5416,7 @@ export interface AuditPage {
 /** The violation report, shared by the read and the apply. */
 export interface ScopeApplyResult {
   project: string
+  trash_ids: number[]
   scope_defined: boolean
   violations: Array<{
     id: number

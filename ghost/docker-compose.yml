@@ -59,6 +59,11 @@ services:
       - NET_RAW
       - NET_ADMIN
       - NET_BIND_SERVICE
+      # A proof script runs as a throwaway unprivileged user; these two
+      # are what let root become it. Without them the agent does not
+      # report `script_sandbox` and is never given an unattended proof.
+      - SETUID
+      - SETGID
 
     # Host networking, deliberately. On a bridge the container's
     # traffic is NATed through the Docker host, so every packet the

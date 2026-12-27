@@ -6,9 +6,9 @@
 |---|---|
 | **Start** | [Overview](README.md) · [Full setup](docs/setup.md) · [Configuration](docs/configuration.md) · [Environment variables](docs/environment.md) · [PostgreSQL setup](docs/postgresql.md) · [Upgrading and releases](docs/upgrading.md) · [Deployment files](deploy/README.md) · **Security** |
 | **Ghosts** | [What a Ghost is](ghost/README.md) · [Advanced Ghost configuration](docs/ghosts.md) · [Scanners and tools](docs/ghost-tools.md) · [Browse through a Ghost](docs/ghost-proxy.md) · [Ghost traffic](docs/ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](docs/cloud-permissions.md) · [Cloud Ghosts](docs/cloud-ghosts.md) |
-| **AI** | [Agentic usage](docs/agentic.md) · [MCP setup and usage](docs/mcp.md) |
+| **AI** | [Agentic usage](docs/agentic.md) · [AI work queue](docs/ai-queue.md) · [MCP setup and usage](docs/mcp.md) |
 | **Develop** | [Local development](docs/development.md) · [Unit tests](docs/testing.md) · [Agent evals](backend/evals/README.md) · [Bugs and feature requests](docs/CONTRIBUTING.md) |
-| **Reference** | [Reference](docs/reference.md) · [Importing](docs/reference-importing.md) · [Software and CVEs](docs/reference-software.md) · [Agent and Slack](docs/reference-agent.md) · [Web UI](docs/reference-ui.md) · [Test accounts](docs/credentials-recorder.md) · [Recorder contract](docs/credentials-desktop-contract.md) · [Observability](docs/observability.md) · [Performance](docs/performance.md) |
+| **Reference** | [Reference](docs/reference.md) · [Importing](docs/reference-importing.md) · [Software and CVEs](docs/reference-software.md) · [Repositories](docs/repositories.md) · [Binaries](docs/binaries.md) · [Agent and Slack](docs/reference-agent.md) · [Web UI](docs/reference-ui.md) · [Trash](docs/trash.md) · [Test accounts](docs/credentials-recorder.md) · [Recorder contract](docs/credentials-desktop-contract.md) · [Observability](docs/observability.md) · [Performance](docs/performance.md) |
 
 <!-- /toc -->
 
@@ -84,6 +84,8 @@ and is the point here. It is bounded, and the bounds matter:
 - **Imported files are untrusted.** XML is parsed with `defusedxml`:
   external entities are refused and internal entity expansion is blocked
   — a 331-byte document expands to 1 MB without it.
+- **Uploaded programs are hostile**, and never run. Only the optional Ghidra
+  container opens one: [how it is contained](docs/binaries.md#how-it-is-contained).
 
 ## Secrets in this repository
 

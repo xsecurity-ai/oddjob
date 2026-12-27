@@ -107,6 +107,30 @@ for _i, (_names, *_rest) in enumerate(_ALIASES):
         _BY_ALIAS[_fold(_n)] = _i
 
 
+#: What a scanner's check is called, after the product it looks for.
+_CHECK = re.compile(r"\s+(?:-\s*)?(?:version(?:\s+(?:disclosure|detection|detect))?"
+                    r"|passive(?:\s+detection(?:\s*-.*)?)?)$|\s+-\s*detect$", re.I | re.S)
+#: Checks and products written as one word. The `generic` ones are what a
+#: check for a web firewall answers when it only knew the server's own page.
+_WRITTEN = {"nginxgeneric": "nginx", "apachegeneric": "Apache HTTP Server",
+            "aspgeneric": "ASP.NET"}
+_CHECKED = {"aspnet": "ASP.NET", "asp.net": "ASP.NET", "aspnetmvc": "ASP.NET MVC",
+            "asp.net mvc": "ASP.NET MVC"}
+
+
+def real_name(name: str) -> str:
+    """The product that a scanner's label is about: `AspNet Version Disclosure`
+    is ASP.NET. Any other name is returned as it is."""
+    text = " ".join(name.split())
+    if whole := _WRITTEN.get(text.lower()):
+        return whole
+    base = _CHECK.sub("", text)
+    if base == text or not any(c.isalpha() for c in base):
+        return name
+    i = _BY_ALIAS.get(_fold(base))
+    return _CHECKED.get(base.lower()) or (_ALIASES[i][3] if i is not None else base)
+
+
 @dataclass(frozen=True)
 class Product:
     """Who a label refers to. `key` is what rows group on."""

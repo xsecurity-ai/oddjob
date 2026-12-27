@@ -6,7 +6,7 @@ import { api, type LlmCall, type LlmUsageSummary } from '../lib/api'
 import { DataTable } from './DataTable'
 import { LlmCallModal } from './LlmCallModal'
 import type { ColumnDef } from '../lib/columns'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 /**
  * The agent call-log and its totals (feat-08).
@@ -40,12 +40,12 @@ function fmtDuration(ms: number | null): string {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`
 }
 
-const KIND_COLOR: Record<string, string> = {
+const KIND_COLOR: Record<string, string> = themed(() => ({
   chat: neon.cyan,
   remediation: neon.purple,
   poc: neon.orange,
   slack: neon.green,
-}
+}))
 
 function num(field: string, header: string, width = 92): ColumnDef<LlmCall> {
   return {
@@ -113,6 +113,7 @@ export function AgentUsagePanel({ project }: { project: string | null }) {
                    whiteSpace: 'nowrap' }}>{p.value as string}</Box>
       ),
     },
+    { field: 'connection', headerName: 'Connection', width: 140 },
     num('prompt_tokens', 'Prompt'),
     num('completion_tokens', 'Completion', 104),
     {

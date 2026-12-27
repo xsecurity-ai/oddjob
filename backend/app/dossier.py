@@ -331,7 +331,7 @@ async def _web(session, t, pids, c) -> list[str]:
                TargetWafObservation.project_id.in_(pids))
         .order_by(TargetWafObservation.id.desc()).limit(5))).scalars().all()
     out += [c(f"WAF seen: {c.free(w.product, 60) or 'unnamed'} on "
-              f"{c.free(w.endpoint, 120)} ({w.observation_type})") for w in waf]
+              f"{c.free(w.endpoint, 120)} ({w.observed_result})") for w in waf]
     return out
 
 

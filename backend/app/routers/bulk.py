@@ -25,26 +25,29 @@ from __future__ import annotations
 
 import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, clouds
+from .. import addresses, bulkedit, clouds, holding, trash
+from ..bulkedit import BulkPatchResult
+from ..bulkrecords import access, usable
 from ..db import get_session
 from ..events import broker
-from ..hosts import InvalidHost, validate_host
+from ..hosts import InvalidHost, canonical_ip, validate_host
 from ..models import (
     ROLE_ORDER,
-    SEVERITIES,
     Credential,
     Poc,
     Project,
     ProjectACL,
     Service,
     Target,
+    TargetAddress,
     User,
     Vuln,
     implies_alive,
+    target_address_links,
 )
 from ..schemas import (
     BulkIds,
@@ -60,8 +63,8 @@ from ..schemas import (
 from ..scope import BARRED
 from ..scopegate import index_for
 from ..security import effective_role, get_current_user, is_site_admin_member
-from ..targetshare import in_project
-from ..vulnquery import operator_sets, scanner_says, upsert_vuln
+from ..targetshare import in_project, leave
+from ..vulnquery import scanner_says, upsert_vuln
 
 router = APIRouter(prefix="/api/bulk", tags=["bulk"])
 
@@ -134,10 +137,40 @@ async def _lock_for_vector(session: AsyncSession, v: Vuln, data: dict) -> None:
         await session.refresh(v, with_for_update={"key_share": True})
 
 
+async def _held_elsewhere(session: AsyncSession, pid: int, made: list[str]) -> list[str]:
+    """Which of the targets just created are addresses of a named one (#46).
+
+    They stay targets of their own: an address can serve several names, and
+    picking one is `_take_name`'s decision, once a lookup says which. But that
+    later folds the row away, so the import says what it knew.
+    """
+    ips = sorted(h for h in made if canonical_ip(h))
+    out: list[str] = []
+    for i in range(0, len(ips), 1000):
+        held: dict[str, list[str]] = {}
+        for addr, host in (await session.execute(
+                select(TargetAddress.address, Target.host)
+                .join(target_address_links,
+                      target_address_links.c.address_id == TargetAddress.id)
+                .join(Target, Target.id == target_address_links.c.target_id)
+                .where(in_project(pid), TargetAddress.address.in_(ips[i:i + 1000]),
+                       Target.host != TargetAddress.address)
+                .order_by(Target.host))).all():
+            held.setdefault(addr, []).append(host)
+        for addr, hosts in held.items():
+            also = f" and {len(hosts) - 3} more" if len(hosts) > 3 else ""
+            out.append(f"{addr} was created as a target of its own; it is also an "
+                       f"address of {', '.join(hosts[:3])}{also}")
+    if len(out) > MAX_ERRORS:
+        out = [*out[:MAX_ERRORS], f"... and {len(out) - MAX_ERRORS} more like these"]
+    return out
+
+
 @router.post("", response_model=BulkResult)
 async def bulk_import(payload: BulkPayload,
                       user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
+    holding.mark_person()          # not held, unless a model is writing
     t0 = time.perf_counter()
     created = {"targets": 0, "services": 0, "vulns": 0, "pocs": 0}
     updated = {"targets": 0, "services": 0, "vulns": 0, "pocs": 0}
@@ -252,6 +285,8 @@ async def bulk_import(payload: BulkPayload,
     # then silently fail to add up.
     seen: set[str] = set()
     dupes = 0
+    made: list[str] = []
+    provider_names: list[str] = []
     for host, data in clean_targets:
         if host in seen:
             dupes += 1
@@ -261,6 +296,7 @@ async def bulk_import(payload: BulkPayload,
             # CNAME to azurewebsites.net, a CDN edge). They are not client
             # assets and should not be created in bulk.
             skipped["targets"] += 1
+            provider_names.append(host)
             continue
         cur = existing.get(host)
         fresh = {k: v for k, v in data.items() if k in TARGET_FIELDS}
@@ -270,6 +306,7 @@ async def bulk_import(payload: BulkPayload,
             await session.flush()
             await addresses.attach(session, cur, data.get("ip_addresses") or [])
             existing[host] = cur
+            made.append(host)
             created["targets"] += 1
         else:
             # Call once: _set_if_given mutates, so a second call would always
@@ -297,10 +334,12 @@ async def bulk_import(payload: BulkPayload,
                     # Same rule as the declared-targets loop above: a child
                     # row (service, vuln) pointing at a provider zone is not
                     # a client asset to create.
+                    provider_names.append(host)
                     continue
                 t = Target(project_id=pr.id, host=host)
                 session.add(t)
                 existing[host] = t
+                made.append(host)
                 created["targets"] += 1
         else:
             note(f"{len(orphans)} host(s) referenced but not declared, and "
@@ -350,7 +389,8 @@ async def bulk_import(payload: BulkPayload,
     rows = child_clean["vulns"]
     if rows:
         ids = [tid[h] for h, _ in rows if h in tid]
-        stmt = select(Vuln).where(Vuln.target_id.in_(ids)).order_by(Vuln.id)
+        stmt = (select(Vuln).where(Vuln.target_id.in_(ids)).order_by(Vuln.id)
+                .execution_options(**holding.SEE))
         if any(data.get("cvss_vector") for _, data in rows):
             # Held before who saved each vector is looked at, so a person's
             # save cannot land in between. All at once and in id order: locked
@@ -431,11 +471,15 @@ async def bulk_import(payload: BulkPayload,
                 else:
                     skipped["pocs"] += 1
 
+    notes = await _held_elsewhere(session, pr.id, made)
+    if provider_names:
+        notes.append(f"{len(provider_names)} name(s) of a cloud provider were not "
+                     f"made targets: {', '.join(sorted(provider_names)[:10])}")
     await session.commit()
     if any(created.values()) or any(updated.values()):
         await broker.publish("bulk", project=pr.code, created=created, updated=updated)
     return BulkResult(project=pr.code, created=created, updated=updated,
-                      skipped=skipped, errors=errors,
+                      skipped=skipped, errors=errors, notes=notes,
                       elapsed_ms=int((time.perf_counter() - t0) * 1000))
 
 
@@ -449,22 +493,6 @@ async def bulk_import(payload: BulkPayload,
 _MODELS = {"targets": Target, "services": Service, "vulns": Vuln,
            "pocs": Poc, "credentials": Credential}
 
-# Only these may be set in bulk. An allow list, not a deny list: without it a
-# caller could bulk-write project_id and move rows between engagements, or
-# host and break the join key.
-_PATCHABLE = {
-    # `ip_address` is gone from here: it is not a column any more,
-    # and a bulk edit that set one address would have had to mean
-    # "and delete the others", which is not a thing to do to a
-    # multi-selection by accident. Addresses are edited per target.
-    "targets": {"alive", "hacked", "os", "notes", "tags"},
-    "services": {"state", "name", "product", "version", "banner"},
-    "vulns": {"severity", "status", "description", "remediation"},
-    "pocs": {"status", "exit_code", "notes"},
-    "credentials": {"kind", "validated", "source", "notes", "service", "port"},
-}
-
-
 async def _project_of(session: AsyncSession, kind: str, row) -> int:
     if kind == "targets":
         return row.project_id
@@ -477,6 +505,8 @@ async def _project_of(session: AsyncSession, kind: str, row) -> int:
 async def _authorised(session: AsyncSession, user: User, kind: str, rows: list):
     """Split rows into (allowed, refused-with-reason, codes-of-the-allowed).
 
+    A row the caller cannot see is in none of them: to them it does not exist.
+
     The codes come back because one bulk call can span engagements, and the
     change event has to go to each of them separately -- resolved here, while
     the rows are still loaded and, in the delete case, still exist.
@@ -484,13 +514,18 @@ async def _authorised(session: AsyncSession, user: User, kind: str, rows: list):
     ok, bad = [], []
     codes: set[str] = set()
     cache: dict[int, str | None] = {}
+    seen = await access(session, user, rows)
     for r in rows:
+        if r.id not in seen:
+            continue
         pid = await _project_of(session, kind, r)
         if pid not in cache:
             cache[pid] = await effective_role(session, user, pid)
         role = cache[pid]
         if role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]:
-            bad.append((r.id, role or "no access"))
+            # No role there, but they see it: a target shared with them.
+            bad.append((r.id, f"user required; you have {role}" if role else
+                        "another project holds this, and only its members can delete it here"))
         else:
             ok.append(r)
             pr = await session.get(Project, pid)
@@ -500,16 +535,38 @@ async def _authorised(session: AsyncSession, user: User, kind: str, rows: list):
 
 
 @router.post("/delete", response_model=BulkOpResult)
-async def bulk_delete(body: BulkIds, user: User = Depends(get_current_user),
+async def bulk_delete(body: BulkIds, request: Request,
+                      user: User = Depends(get_current_user),
                       session: AsyncSession = Depends(get_session)):
-    """Delete many rows by id. Deleting a target cascades to its children."""
+    """Delete many rows by id. Deleting a target takes everything on it along.
+
+    Targets and findings go to their project's trash, if it keeps one; the
+    other kinds are deleted for good. A target another project also has is
+    only taken out of this one. A row the caller cannot see is counted with the
+    ids that do not exist.
+    """
     Model = _MODELS[body.kind]
-    rows = (await session.execute(select(Model).where(Model.id.in_(body.ids)))).scalars().all()
+    ids = set(body.ids)
+    rows = (await session.execute(
+        select(Model).where(Model.id.in_(usable(ids))))).scalars().all()
     ok, bad, codes = await _authorised(session, user, body.kind, rows)
-    for r in ok:
-        await session.delete(r)
+    deleted: dict[int, trash.Deleted] = {}
+    if body.kind in ("targets", "vulns"):
+        roots = {}
+        for r in ok:
+            pid = await _project_of(session, body.kind, r)
+            if body.kind == "vulns" or await leave(session, r, pid) == "sole":
+                roots[r.id] = pid
+        deleted = await trash.delete(
+            session, {"targets": "target", "vulns": "finding"}[body.kind], roots,
+            user=user, via=trash.channel(request), reason=body.reason)
+    else:
+        for r in ok:
+            await session.delete(r)
     await session.commit()
-    missing = len(body.ids) - len(rows)
+    if deleted:
+        trash.worker.wake()
+    missing = len(ids) - len(ok) - len(bad)
     errors = [f"id {i}: {why}" for i, why in bad[:20]]
     if missing:
         errors.append(f"{missing} id(s) did not exist")
@@ -517,56 +574,24 @@ async def bulk_delete(body: BulkIds, user: User = Depends(get_current_user),
         for code in sorted(codes):
             await broker.publish(body.kind, action="bulk_delete",
                                  count=len(ok), project=code)
+            if deleted:
+                await broker.publish("trash", action="put", project=code)
     return BulkOpResult(kind=body.kind, requested=len(body.ids), changed=len(ok),
-                        skipped=len(body.ids) - len(ok), errors=errors)
+                        skipped=len(body.ids) - len(ok), errors=errors,
+                        trash_ids=[i for d in deleted.values() for i in d.items],
+                        permanent=not deleted or not all(d.days for d in deleted.values()))
 
 
-@router.post("/patch", response_model=BulkOpResult)
+@router.post("/patch", response_model=BulkPatchResult)
 async def bulk_patch(body: BulkPatch, user: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
-    """Set the same fields on many rows."""
-    Model = _MODELS[body.kind]
-    allowed = _PATCHABLE[body.kind]
-    unknown = set(body.fields) - allowed
-    if unknown:
-        raise HTTPException(
-            422, f"cannot bulk-set {sorted(unknown)} on {body.kind}; "
-                 f"allowed: {sorted(allowed)}")
+    """Set the same fields on many rows, by `ids` or by `where`.
 
-    fields = dict(body.fields)
-    # A person choosing a severity for a selection. Validated (it was
-    # stored verbatim before) and marked operator-set, so the next import
-    # of any of these findings does not put the scanner's value back
-    # (#526). Set even where the value already matches: picking it is
-    # the judgement.
-    sev = None
-    if body.kind == "vulns" and "severity" in fields:
-        sev = str(fields.pop("severity") or "").lower()
-        if sev not in SEVERITIES:
-            raise HTTPException(
-                422, f"severity is one of {', '.join(SEVERITIES)}")
-
-    rows = (await session.execute(select(Model).where(Model.id.in_(body.ids)))).scalars().all()
-    ok, bad, codes = await _authorised(session, user, body.kind, rows)
-    changed = 0
-    for r in ok:
-        touched = False
-        for k, v in fields.items():
-            if getattr(r, k) != v:
-                setattr(r, k, v)
-                touched = True
-        if sev is not None:
-            touched = touched or r.severity != sev
-            operator_sets(r, sev, None)
-        changed += 1 if touched else 0
-    await session.commit()
-    missing = len(body.ids) - len(rows)
-    errors = [f"id {i}: {why}" for i, why in bad[:20]]
-    if missing:
-        errors.append(f"{missing} id(s) did not exist")
-    if changed:
-        for code in sorted(codes):
-            await broker.publish(body.kind, action="bulk_patch",
-                                 count=changed, project=code)
-    return BulkOpResult(kind=body.kind, requested=len(body.ids), changed=changed,
-                        skipped=len(body.ids) - changed, errors=errors)
+    Each row is checked and written as its own edit route would, and
+    `results` says what became of each. A row the caller cannot see is
+    `missing`. A `where` needs a `project`, and above 10 rows a
+    `confirm_count` that matches: `dry_run` gives the number and a sample.
+    With `expected`, a row that changed since it was read is a `conflict`.
+    Sending the same change twice changes nothing the second time.
+    """
+    return await bulkedit.patch(session, user, body)

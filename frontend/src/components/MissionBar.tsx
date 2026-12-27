@@ -11,7 +11,8 @@ import { neon } from '../theme'
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Start, watch and stop the agent's missions on this project. The bar
- *  shows the live one, else the one that wrote the chat in view. */
+ *  shows the open one that writes the chat in view, else the newest open one,
+ *  else the one that wrote this chat. */
 export function MissionBar({ project, thread, configured, onOpen }: {
   project: string
   thread: number | null
@@ -35,9 +36,10 @@ export function MissionBar({ project, thread, configured, onOpen }: {
     onSettled: refresh,
   })
 
-  const live = missions.data?.find((m) => m.active)
-  // The live one first: its Watch and Stop must be reachable from any chat.
-  const shown = live ?? missions.data?.find((m) => m.thread === thread)
+  const going = missions.data?.filter((m) => m.active) ?? []
+  // An open one first: its Watch and Stop must be reachable from any chat.
+  const shown = going.find((m) => m.thread === thread) ?? going[0]
+    ?? missions.data?.find((m) => m.thread === thread)
   const failed = missions.error ?? stop.error
 
   return (
@@ -51,8 +53,11 @@ export function MissionBar({ project, thread, configured, onOpen }: {
           </Tooltip>
           <Typography sx={{ fontSize: 11, color: neon.muted }}>
             turn {shown.turns_used}/{shown.max_turns} ·{' '}
-            {shown.tokens_used.toLocaleString()}/{shown.max_tokens.toLocaleString()} tokens
+            {shown.tokens_used.toLocaleString()}{shown.max_tokens
+              ? `/${shown.max_tokens.toLocaleString()}` : ''} tokens
             {shown.reason ? ` · ${shown.reason}` : ''}
+            {shown.queue_place ? ` · number ${shown.queue_place} in line` : ''}
+            {going.length > 1 ? ` · ${going.length - 1} more open, in AI → Tasks` : ''}
           </Typography>
         </>}
         <Box sx={{ flex: 1 }} />
@@ -65,15 +70,10 @@ export function MissionBar({ project, thread, configured, onOpen }: {
             Stop
           </Button>
         )}
-        <Tooltip title={live ? 'One mission at a time on a project' : ''}>
-          <span>
-            <Button size="small" startIcon={<RocketIcon />}
-              disabled={!configured || !!live || missions.isLoading}
-              onClick={() => setOpen(true)}>
-              New mission
-            </Button>
-          </span>
-        </Tooltip>
+        <Button size="small" startIcon={<RocketIcon />} disabled={!configured}
+          onClick={() => setOpen(true)}>
+          New mission
+        </Button>
       </Stack>
       {shown?.report && (
         <Typography sx={{ fontSize: 12, mt: 0.5, maxHeight: 96, overflow: 'auto',

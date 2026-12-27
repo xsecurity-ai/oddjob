@@ -27,6 +27,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from . import holding
 from .targetshare import in_project
 
 #: How strong the evidence is, strongest first -- NOT how bad the
@@ -945,7 +946,9 @@ async def _sync_vulns(session, project_id: int,
     existing = {v.external_id: v for v in (await session.execute(
         _select(Vuln).join(Vuln.target)
         .where(Vuln.external_id.like(f"{VULN_PREFIX}%"))
-        .where(Vuln.target.has(project_id=project_id)))).scalars().all()}
+        .where(Vuln.target.has(project_id=project_id))
+        .execution_options(**holding.SEE)))
+        .scalars().all()}
 
     open_now = 0
     for host, c in wanted.items():

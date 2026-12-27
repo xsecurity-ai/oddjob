@@ -57,7 +57,7 @@ import time
 
 from sqlalchemy import func, select
 
-from . import roe, secretdetector, secretvalidate
+from . import holding, roe, secretdetector, secretvalidate
 from .db import SessionLocal
 from .events import broker
 from .models import Agent, AgentTask, FindingSecret, Project, Target, Vuln
@@ -130,7 +130,10 @@ async def project_tick(pid: int, last_queued: dict[int, float],
             # the backlog, so "on create" means within a step, not after
             # the whole history.
             .order_by(FindingSecret.id.desc())
-            .limit(SCAN_BATCH))).all()
+            .limit(SCAN_BATCH)
+            # A candidate's credential is checked: that check is how
+            # it gets validated.
+            .execution_options(**holding.SEE))).all()
         todo = []
         for sec, v, tg in rows:
             if secretdetector.validation_rule(sec.detector) is None:

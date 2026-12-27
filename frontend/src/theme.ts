@@ -24,6 +24,24 @@ export const neon = { ...byId(DEFAULT_THEME).palette }
 /** The whole active theme definition, not just its colors. */
 export let active: ThemeDef = byId(DEFAULT_THEME)
 
+/** A module-level object built from the palette. Modules load before the saved
+ *  theme is applied, so one written as a plain literal keeps the default
+ *  theme's colors; this is built again whenever the theme changed. */
+export function themed<T extends object>(make: () => T): T {
+  let made: T | undefined
+  let of: ThemeDef | undefined
+  const now = () => {
+    if (!made || of !== active) [made, of] = [make(), active]
+    return made
+  }
+  return new Proxy({} as T, {
+    get: (_, k) => Reflect.get(now(), k),
+    has: (_, k) => Reflect.has(now(), k),
+    ownKeys: () => Reflect.ownKeys(now()),
+    getOwnPropertyDescriptor: (_, k) => Reflect.getOwnPropertyDescriptor(now(), k),
+  })
+}
+
 /** Accent halo. Kept subtle — two layers, not five.
  *
  *  Returns nothing on a theme that does not suit it: on a light scheme a

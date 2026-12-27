@@ -36,6 +36,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Vuln
 
+from . import holding
+
 log = logging.getLogger("oddjob.vulnquery")
 
 #: `Vuln.severity_source` values. A tool's reading, or a person's.
@@ -111,9 +113,14 @@ def record_triage(v: Vuln, triage: str, note: str | None,
     """
     moved = v.triage != triage
     noted = (not moved and note is not None and note != v.triage_note)
+    if not (moved or noted) and v.recheck_commit:
+        # "Code changed, check again": the same verdict given now IS news,
+        # and the note already there still explains it.
+        noted, note = True, v.triage_note
     if moved or noted:
         v.triage = triage
         v.triage_note = note
+        v.triage_commit, v.recheck_commit = v.repo_commit, None
         v.triage_by = actor
         v.triage_at = at or datetime.now(UTC)
     return moved, noted
@@ -136,7 +143,10 @@ async def existing_vuln(session: AsyncSession, target_id: int,
         select(Vuln)
         .where(Vuln.target_id == target_id, Vuln.external_id == external_id)
         .order_by(Vuln.id)
-        .limit(2))).scalars().all()
+        .limit(2)
+        # Candidates and suppressed rows too: a rescan must find them
+        # again, not file them a second time.
+        .execution_options(**holding.SEE))).scalars().all()
     if len(rows) > 1:
         # Not an error here -- the finding still gets amended -- but the
         # database now holds a duplicate that should be merged. (#441)

@@ -47,6 +47,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from . import jobs, llmroute
 from .db import SessionLocal
 
 log = logging.getLogger("oddjob.slack.chat")
@@ -1002,7 +1003,7 @@ async def model_chat(session, project, system: str, tools, *, user=None):
     from .agent.tools import run as run_tool
     from .routers.agent import _resolve
 
-    provider, token, model, _src, base_url, cfg = await _resolve(session, project)
+    provider, token, model, src, base_url, cfg = await _resolve(session, project)
     if provider == "local" and not base_url:
         return None, ("No local model server is configured for this "
                       "engagement, so I cannot answer.")
@@ -1048,16 +1049,18 @@ async def model_chat(session, project, system: str, tools, *, user=None):
         from .agent import gate as _gate
         gate_ctx = _gate.GateContext(
             project_id=(project.id if project else None),
-            session_id=None, turbo=False,
+            session_id=None, turbo=False, guarded=True, agent="slack",
             user_id=user.id if user is not None else None)
         await _end()
-        with _gate.active(gate_ctx):
-            if provider == "anthropic":
-                r = await anthropic_chat(token, model, system, messages, tools,
-                                         run_tool_short, steps)
-            else:
-                r = await openai_chat(token, model, system, messages, tools,
-                                      run_tool_short, steps, base_url=base_url)
+        async with jobs.slot(project.id if project else None, "chat",
+                             "Question from Slack") as slot:
+            with _gate.active(gate_ctx):
+                if provider == "anthropic":
+                    r = await anthropic_chat(token, model, system, messages, tools,
+                                             run_tool_short, steps)
+                else:
+                    r = await openai_chat(token, model, system, messages, tools,
+                                          run_tool_short, steps, base_url=base_url)
         # The Slack path has no AgentSession and does not commit the
         # handling session, so the usage row lands on its own, in its
         # own short-lived session -- the spend is a project's either way.
@@ -1065,11 +1068,14 @@ async def model_chat(session, project, system: str, tools, *, user=None):
             from .agent.accounting import llm_call_from_reply
             from .agent.llmcontent import add_call
             async with SessionLocal() as acct:
-                await add_call(acct, llm_call_from_reply(
+                call = llm_call_from_reply(
                     r, provider=provider, model=model,
                     project_id=(project.id if project else None),
                     kind="slack", started_at=started,
-                    finished_at=datetime.now(UTC)))
+                    finished_at=datetime.now(UTC))
+                call.job_id = slot and slot.id
+                call.connection = llmroute.name_of(src) or None
+                await add_call(acct, call)
                 await acct.commit()
         except Exception:                            # noqa: BLE001
             log.warning("could not record Slack LLM usage", exc_info=True)
@@ -1102,13 +1108,15 @@ async def handle(inc: Incoming, bot_token: str, bot_user_id: str | None,
         if not authz.ok:
             return authz.refusal
 
+        from .mcpclient import tools_for as external_tools
         pr = authz.project
         names = await _known_names(session, workspace_key(bot_token))
         transcript, _n = build_transcript(
             inc.history or [{"user": inc.user, "text": inc.text}],
             bot_user_id, names)
 
-        tools = tools_for(session, authz)
+        tools = tools_for(session, authz) + await external_tools(
+            session, pr, authz.user, authz.role, "slack", authz.data_writes)
         writes = WRITES_ON if (authz.data_writes or authz.members) else WRITES_OFF
         system = SYSTEM.format(
             code=pr.code, client=f" for {pr.client}" if pr.client else "",
@@ -1266,11 +1274,24 @@ async def report_thread(inc: Incoming, bot_token: str, cfg: dict) -> str | None:
             # The channel's project is final: a link to another project's
             # report is never followed.
             return None
-        from .slack import stored_off
-        project_id = authz.project.id
-        answer = await report_thread_reply(session, authz, link.report_id, inc.text,
-                                           cfg.get("site.base_url"))
-        return None if await stored_off(session, project_id) else answer
+        from .slack import owns_channel, stored_off
+        from .slackcmd import NOT_OURS, no_file, send_report_file
+        if not await owns_channel(session, authz.project, bot_token, inc.channel):
+            return NOT_OURS
+        project, user_id, before = authz.project, authz.user.id, report.revision
+        project_id, report_id = project.id, link.report_id
+        only_file = strip_mentions(inc.text).lower().strip(" .!`*_") == "file"
+        answer = (f"Revision {before}" if only_file else await report_thread_reply(
+            session, authz, report_id, inc.text, cfg.get("site.base_url")))
+        await session.refresh(report)
+        if only_file or report.revision > before:
+            why = await send_report_file(
+                session, project, user_id, report_id, bot_token=bot_token,
+                channel=inc.channel, thread=inc.thread_ts,
+                comment=sanitise_outgoing(answer))
+            answer = "" if why is None else answer + no_file(why)
+        # Said nowhere, rather than None: that would ask the agent instead.
+        return "" if await stored_off(session, project_id) else answer
 
 
 async def on_event(event: dict, bot_token: str, bot_user_id: str | None,

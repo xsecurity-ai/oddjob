@@ -765,5 +765,50 @@ check("a new catalog entry is visible immediately (write invalidates the catalog
       cat_after["total"] == cat_before["total"] + 1
       and any(r["name"] == "Catalog-buster" for r in cat_after["items"]))
 
+print("== a library version recorded by hand (#53) ==")
+LIB = "https://cache.acme.example/js/jquery.prettyPhoto.js?v=11.4.14"
+VER = "/api/web/assets/version?project=ACME"
+seen = {"url": LIB, "version": "3.1.6", "evidence": "Header: Version: 3.1.6"}
+r = call(VER, "POST", seen, admin)
+check("a file no crawl has seen needs the page that loads it", r.status_code == 404
+      and "page" in r.text)
+seen |= {"page": "https://cache.acme.example/", "name": "jquery.prettyPhoto"}
+check("a version needs evidence",
+      call(VER, "POST", {**seen, "evidence": " "}, admin).status_code == 422)
+check("a reader records none", call(VER, "POST", seen, tokens["reader"]).status_code == 403)
+r = call(VER, "POST", seen, tokens["writer"])
+check("with both it is recorded", r.status_code == 200
+      and r.json()["version_source"] == "person", r.text[:200])
+one = call(f"/api/web/assets/{r.json()['id']}", token=admin).json()
+check("the asset says who vouches and with what", one["version"] == "3.1.6"
+      and one["version_evidence"] == "Header: Version: 3.1.6"
+      and one["loaded_by"] == ["https://cache.acme.example/"])
+call("/api/software/import-inventory?project=ACME", "POST", token=admin)
+rows = call("/api/software/deployments?project=ACME&limit=10000", token=admin).json()["items"]
+mine = [r for r in rows if r["software"] == "jquery.prettyPhoto"]
+check("Known Software has it at that version", [r["reported_version"] for r in mine] == ["3.1.6"],
+      str(mine)[:200])
+r = call(VER, "POST", {**seen, "version": ""}, admin)
+check("an empty version takes it back", r.status_code == 200 and r.json()["version"] is None)
+check("...once", call(VER, "POST", {**seen, "version": ""}, admin).status_code == 409)
+
+print("== the software cleanup (#13) ==")
+CLEAN = "/api/software/cleanup"
+check("only a site admin sees the preview",
+      call(f"{CLEAN}/preview?project=ACME", token=tokens["writer"]).status_code == 403)
+r = call(f"{CLEAN}/preview?project=ACME", token=admin)
+check("the preview counts per project", r.status_code == 200
+      and r.json()["projects"][0]["project"] == "ACME"
+      and "would_remove" in r.json()["projects"][0], r.text[:200])
+check("...one at a time: it has to be named",
+      call(f"{CLEAN}/preview", token=admin).status_code == 422)
+check("a cleanup needs the project's code",
+      call(f"{CLEAN}?project=ACME", "POST", {"confirm": "yes"}, admin).status_code == 422)
+r = call(f"{CLEAN}?project=ACME", "POST", {"confirm": "ACME"}, admin)
+check("with it, it runs to the end", r.status_code == 200 and r.json()["done"], r.text[:200])
+check("an unknown run cannot be exported or restored",
+      call(f"{CLEAN}/runs/{'0' * 32}/export", token=admin).status_code == 404
+      and call(f"{CLEAN}/runs/{'0' * 32}/restore", "POST", {}, admin).status_code == 404)
+
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

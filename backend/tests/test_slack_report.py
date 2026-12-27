@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 if not os.environ.get("ODDJOB_DATABASE_URL"):
     pytest.skip("needs a PostgreSQL database", allow_module_level=True)
 
-from app import slack, slackcmd
+from app import slack, slackchat, slackcmd
 from app.db import DATABASE_URL, engine
 from app.models import (
     Base,
@@ -22,6 +22,7 @@ from app.models import (
     ReportPack,
     ReportPackRevision,
     ReportRevision,
+    Setting,
     Target,
     User,
     Vuln,
@@ -55,6 +56,14 @@ async def db(monkeypatch):
             markdown="# Title\n\n## Summary\ntext\n\n## Findings\nmore",
             lint={"findings": [{"message": "Section 'Scope' is missing"}]})
 
+    async def fake_name(token, channel):
+        return "eng-rp"
+
+    async def no_upload(token, channel, thread, name, data, comment=""):
+        return Posted(False, error=slack.NEEDS_FILES)
+
+    monkeypatch.setattr(slackchat, "channel_name", fake_name)
+    monkeypatch.setattr(slack, "upload", no_upload)
     monkeypatch.setattr(slack, "post", fake_post)
     monkeypatch.setattr(slackcmd, "_respond", fake_respond)
     monkeypatch.setattr(reports_draft, "create_draft", fake_draft)
@@ -65,7 +74,9 @@ async def db(monkeypatch):
         async with isolated.begin() as conn:
             await conn.run_sync(lambda c: Base.metadata.create_all(c, checkfirst=False))
         async with make_session() as s:
-            pr, other = Project(code="RP", name="Rep"), Project(code="NOPE", name="Other")
+            pr = Project(code="RP", name="Rep", slack_channel="eng-rp", slack_channel_id="C1")
+            other = Project(code="NOPE", name="Other")
+            s.add(Setting(key="slack.bot_token", value="xoxb-t"))
             user = User(username="writer")
             s.add_all([pr, other, user])
             await s.flush()
@@ -132,6 +143,35 @@ async def test_all_and_ids_and_title(db):
     assert len(drafts[-1].finding_ids) == 2 and drafts[-1].title == "Quarterly memo"
     await run(db, "memo My own title")
     assert drafts[-1].title == "My own title" and len(drafts[-1].finding_ids) == 1
+
+
+async def test_at_least_a_severity(db):
+    *_, replies, drafts = db
+    await run(db, "pentest severity&gt;=high")          # as Slack sends it
+    assert len(drafts[-1].finding_ids) == 1
+    await run(db, "pentest severity>=low")
+    assert len(drafts[-1].finding_ids) == 2             # not the false positive
+    await run(db, "pentest severity>=critical")
+    assert len(drafts) == 2 and "No open findings match" in replies[-1]
+    await run(db, "pentest severity>5")
+    assert len(drafts) == 2 and "_Usage:_" in replies[-1]
+
+
+@pytest.mark.parametrize("change", [
+    {"slack_channel": "eng-moved", "slack_channel_id": "C2"},
+    {"slack_delivery": "override", "slack_token": "xoxb-clients-own"},
+    {"slack_disabled": True},
+])
+async def test_only_in_the_projects_own_channel(db, change):
+    make_session, pr, _user, posts, replies, drafts = db
+    async with make_session() as s:
+        for key, value in change.items():
+            setattr(await s.get(Project, pr.id), key, value)
+        await s.commit()
+    await run(db, "pentest")
+    await run(db, "file 1", role="readonly")
+    assert not drafts and not posts
+    assert replies[0] == slackcmd.NOT_OURS
 
 
 async def test_errors_and_permissions(db):

@@ -31,7 +31,7 @@ import { SEVERITY_COLOR as SEV } from '../lib/severity'
 import type { ColumnDef } from '../lib/columns'
 import { AssetModal } from './AssetModal'
 import { DataTable } from './DataTable'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 import { useExpand, useRouteParam, useTab } from '../lib/route'
 
 /** The groupings the Assets tab renders. */
@@ -39,12 +39,12 @@ const ASSET_BY = ['library', 'page', 'inside'] as const
 
 /** Color by what the thing is, so the shape of a page's dependency
  *  list is readable without reading every row. */
-const KIND: Record<string, string> = {
+const KIND: Record<string, string> = themed(() => ({
   script: neon.cyan,
   stylesheet: neon.purple,
   font: neon.yellow,
   iframe: neon.pink,
-}
+}))
 
 export function WebAssetsPanel({ project }: { project: string | null }) {
   // The grouping lives in the URL under `?tab=` -- the same parameter

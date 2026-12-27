@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import secrets
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
@@ -30,6 +31,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import holding, toolstats
 from .db import get_session
 from .models import (
     ROLE_ORDER,
@@ -139,6 +141,10 @@ class _AuditActor(NamedTuple):
 
 async def get_current_user(request: Request,
                            session: AsyncSession = Depends(get_session)) -> User:
+    # The MCP server marks its calls: findings a model writes are held for
+    # validation (app/holding.py). Only ever makes a request LESS trusted.
+    if request.headers.get("X-Oddjob-Origin", "").lower() == "agent":
+        holding.ORIGIN.set("agent")
     auth = request.headers.get("Authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else None
     if not token:
@@ -184,6 +190,8 @@ async def get_current_user(request: Request,
                 # than only the person who minted the key.
                 request.state.api_key_name = k.name
                 request.state.api_key_bypass = k.bypass_approvals
+                if why := toolstats.from_mcp(request.headers):
+                    raise HTTPException(403, why)
                 return u
             break
         raise HTTPException(401, "invalid or revoked api key")
@@ -200,12 +208,18 @@ async def get_current_user(request: Request,
     return u
 
 
+def is_person(request: Request) -> bool:
+    """Whether this request is from somebody signed in to the UI."""
+    from .toolrun import IN_TOOL
+    return (getattr(request.state, "api_key_name", None) is None and not IN_TOOL.get()
+            and holding.ORIGIN.get() != "agent")
+
+
 async def require_person(request: Request,
                          user: User = Depends(get_current_user)) -> User:
     """Somebody signed in to the UI: not an API key, and not a tool a model
     called. What releases a model's calls is decided here and nowhere else."""
-    from .toolrun import IN_TOOL
-    if getattr(request.state, "api_key_name", None) is not None or IN_TOOL.get():
+    if not is_person(request):
         raise HTTPException(403, "a person signed in to Oddjob has to do this; "
                                  "an API key or an agent cannot")
     return user
@@ -269,6 +283,26 @@ async def effective_role(session: AsyncSession, user: User, project_id: int) -> 
     if not roles:
         return None
     return max(roles, key=lambda r: ROLE_ORDER.get(r, -1))
+
+
+async def roles_on(session: AsyncSession, user: User,
+                   project_ids: Iterable[int]) -> dict[int, str]:
+    """`effective_role` for many projects at once. No access: not in it."""
+    ids = list(project_ids)
+    if not ids:
+        return {}
+    if await is_site_admin_member(session, user.id):
+        return dict.fromkeys(ids, "admin")
+    conds = [ProjectACL.user_id == user.id]
+    if gids := [g.id for g in user.groups]:
+        conds.append(ProjectACL.group_id.in_(gids))
+    out: dict[int, str] = {}
+    for pid, role in await session.execute(
+            select(ProjectACL.project_id, ProjectACL.role).where(
+                ProjectACL.project_id.in_(ids), or_(*conds))):
+        if pid not in out or ROLE_ORDER.get(role, -1) > ROLE_ORDER.get(out[pid], -1):
+            out[pid] = role
+    return out
 
 
 async def visible_project_ids(session: AsyncSession, user: User) -> list[int] | None:

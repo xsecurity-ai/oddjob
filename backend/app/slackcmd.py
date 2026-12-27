@@ -32,7 +32,9 @@ command is a console over what Oddjob already knows plus the few controls
 """
 from __future__ import annotations
 
+import html
 import logging
+import re
 
 import httpx
 
@@ -57,9 +59,10 @@ HELP = (
     "(`all`: every project, site admins)\n"
     "• `tasks [queue [kind] | running | failed [hours] | ghost <name>]` — "
     "this project's Ghost tasks\n"
-    "• `report` — list report types · `report <type> [tp|all|<ids>] [title…]` — "
-    "draft a report into a thread (`tp`, the default, uses confirmed true "
-    "positives)\n"
+    "• `report` — list report types · `report <type> "
+    "[tp|all|severity>=high|<ids>] [title…]` — draft a report into a thread "
+    "(`tp`, the default, uses confirmed true positives) · `report file <number>` "
+    "— post a report's PDF\n"
     "• `audit ips [since]` · `audit events [since] [action]` · "
     "`audit actor <user> [since]` — who did what, and Ghost IP history "
     "(`since`: `24h`, `7d`, or a date)\n"
@@ -1257,6 +1260,7 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
     from sqlalchemy import func, select
 
     from .models import Agent, AgentTask
+    from .tasking import NOT_TESTED
     from .taskqueue import level_name, queue_order
 
     if not _need(authz.role, "readonly"):
@@ -1282,7 +1286,8 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
         recent = dict((await session.execute(
             select(AgentTask.status, func.count())
             .where(AgentTask.project_id == pr.id, AgentTask.finished_at >= day,
-                   AgentTask.status.in_(("done", "failed", "cancelled")))
+                   AgentTask.status.in_(("done", "failed", "cancelled",
+                                         NOT_TESTED)))
             .group_by(AgentTask.status))).all())
         kinds = (await session.execute(
             select(AgentTask.kind, func.count())
@@ -1295,7 +1300,9 @@ async def _cmd_tasks(session, authz, rest, base) -> str:
         lines = [f"*Tasks for {pr.code}*",
                  f"*Queued:* {counts.get('queued', 0)} · *Running:* {running}",
                  f"*Last 24 h:* {recent.get('done', 0)} done · "
-                 f"{recent.get('failed', 0)} failed · {recent.get('cancelled', 0)} cancelled"]
+                 f"{recent.get('failed', 0)} failed · {recent.get('cancelled', 0)} cancelled"
+                 + (f" · {recent[NOT_TESTED]} not tested" if recent.get(NOT_TESTED)
+                    else "")]
         if kinds:
             lines.append("*Queued by kind:* " + " · ".join(f"{k} {n}" for k, n in kinds))
         if oldest is not None:
@@ -1399,7 +1406,6 @@ _AUDIT_USAGE = ("_Usage:_ `/oddjob audit ips [since]` · `audit events [since] [
 def parse_since(word: str | None, now):
     """`24h` / `7d` / `30m` / an ISO date -> an aware datetime, or None if
     `word` is not a since-expression (so it can be a filter instead)."""
-    import re
     from datetime import UTC, datetime, timedelta
     if not word:
         return None
@@ -1432,7 +1438,6 @@ async def _cmd_audit(session, authz, rest, *, bot_token: str = "") -> str:
     """
     import csv
     import io
-    import re
     from datetime import UTC, datetime
 
     from sqlalchemy import select
@@ -1540,9 +1545,14 @@ async def _cmd_audit(session, authz, rest, *, bot_token: str = "") -> str:
 # report -- draft a report from Slack into a thread (#8, slice 1)
 # ====================================================================
 _REPORT_USAGE = ("_Usage:_ `/oddjob report` lists report types · "
-                 "`/oddjob report <type> [tp|all|<id>,<id>…] [title…]` drafts one. "
+                 "`/oddjob report <type> [tp|all|severity>=high|<id>,<id>…] "
+                 "[title…]` drafts one. "
                  "`tp` (default) = findings triaged true positive; `all` = every "
-                 "finding not dismissed; or a comma list of finding ids.")
+                 "finding not dismissed; `severity>=high` = those of at least that "
+                 "severity; or a comma list of finding ids. "
+                 "`/oddjob report file <number>` posts a report's PDF.")
+
+_AT_LEAST = re.compile(r"severity>=(critical|high|medium|low|info)")
 
 
 async def _report_types(session, project_id: int) -> list[tuple[str, str, int]]:
@@ -1574,16 +1584,20 @@ async def _report_finding_ids(session, project_id: int, pick: str) -> list[int] 
     """The findings a `report` draws on, or an error line."""
     from sqlalchemy import select
 
-    from .models import DISMISSED_TRIAGE, Target, Vuln
+    from .models import DISMISSED_TRIAGE, SEVERITIES, Target, Vuln
     from .reports.drafting import MAX_FINDINGS
     from .targetshare import in_project
-    if pick in ("tp", "all"):
+    least = _AT_LEAST.fullmatch(pick)
+    if pick in ("tp", "all") or least:
         q = (select(Vuln.id).join(Target, Target.id == Vuln.target_id)
              .where(in_project(project_id)))
         if pick == "tp":
             q = q.where(Vuln.triage == "true_positive")
         else:
             q = q.where(Vuln.triage.is_(None) | Vuln.triage.notin_(DISMISSED_TRIAGE))
+        if least:
+            q = q.where(Vuln.severity.in_(
+                SEVERITIES[:SEVERITIES.index(least[1]) + 1]))
         ids = list((await session.execute(
             q.order_by(Vuln.id).limit(MAX_FINDINGS + 1))).scalars())
         if len(ids) > MAX_FINDINGS:
@@ -1591,6 +1605,7 @@ async def _report_finding_ids(session, project_id: int, pick: str) -> list[int] 
                     f"most {MAX_FINDINGS}. Pass the ids to use instead.")
         if not ids:
             return ("No findings are triaged true positive yet." if pick == "tp"
+                    else f"No open findings match `{pick}`." if least
                     else "No open findings to draft from.")
         return ids
     try:
@@ -1602,10 +1617,66 @@ async def _report_finding_ids(session, project_id: int, pick: str) -> list[int] 
     return ids
 
 
+NOT_OURS = ("Reports are only posted in the project's own Slack channel, and this is "
+            "not it.")
+
+
+async def send_report_file(session, project, user_id: int, report_id: int, *,
+                           bot_token: str, channel: str, thread: str | None,
+                           comment: str) -> str | None:
+    """Upload a report's current revision as a PDF. -> why not, or None when sent.
+
+    Checked at the last moment, because drafting took a while: the report is
+    this project's, the channel is too, and Slack is on.
+    """
+    from fastapi import HTTPException
+
+    from . import slack
+    from .models import Report, User
+    from .routers.reports import export_pdf
+
+    report = await session.get(Report, report_id)
+    if report is None or report.project_id != project.id:
+        return "that report is not this project's"
+    if not await slack.owns_channel(session, project, bot_token, channel):
+        return NOT_OURS
+    try:
+        name, data = await export_pdf(session, await session.get(User, user_id),
+                                      report_id, to="to the project's Slack channel")
+    except HTTPException as e:
+        return (e.detail if isinstance(e.detail, str) else
+                str((e.detail or {}).get("error") or "it could not be exported"))
+    if await slack.stored_off(session, project.id):
+        return slack.DISABLED
+    sent = await slack.upload(bot_token, channel, thread, name, data, comment)
+    return None if sent.ok else (sent.error or "Slack refused it")
+
+
+async def _cmd_report_file(session, authz, number: str, *, bot_token, channel_id,
+                           user_id, response_url) -> None:
+    """`/oddjob report file <number>`: the PDF, for anyone who may read it."""
+    from sqlalchemy import select
+
+    from .models import Report
+    report = None
+    if number.isdigit() and int(number) < 2**31:
+        report = (await session.execute(select(Report).where(
+            Report.project_id == authz.project.id,
+            Report.number == int(number)))).scalar_one_or_none()
+    if report is None:
+        await _respond(response_url, "Which report? Give its number, as in "
+                                     "`/oddjob report file 3`.")
+        return
+    why = await send_report_file(
+        session, authz.project, authz.user.id, report.id, bot_token=bot_token,
+        channel=channel_id, thread=None,
+        comment=f"<@{user_id}> asked for report #{number}, revision {report.revision}.")
+    if why:
+        await _respond(response_url, f"The file was not sent: {why}.".replace("..", "."))
+
+
 def report_summary(detail, base: str | None, code: str) -> str:
     """The thread reply for a finished draft: sections, size and lint."""
-    import re
-
     from .slackchat import sanitise_outgoing
 
     heads = [m.group(1).strip() for m in
@@ -1665,8 +1736,17 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
         await _respond(response_url, f"*Report types for {pr.code}:*\n" + "\n".join(
             f"• `{slug}` — {name}" for slug, name, _ in types) + "\n" + _REPORT_USAGE)
         return
+    if words[0].lower() == "file":
+        await _cmd_report_file(session, authz, words[1] if len(words) > 1 else "",
+                               bot_token=bot_token, channel_id=channel_id,
+                               user_id=user_id, response_url=response_url)
+        return
     if not _need(authz.role, "user"):
         await _respond(response_url, "Drafting a report needs the *user* role on this project.")
+        return
+    from .slack import owns_channel
+    if not await owns_channel(session, pr, bot_token, channel_id):
+        await _respond(response_url, NOT_OURS)
         return
     slug = words[0].lower()
     match = next((t for t in types if t[0] == slug), None)
@@ -1674,31 +1754,36 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
         await _respond(response_url, f"No report type `{slug}`. Run `/oddjob report` "
                                      "for the list.")
         return
-    pick = words[1].lower() if len(words) > 1 else "tp"
+    # Slack sends `>` as `&gt;`.
+    pick = html.unescape(words[1]).lower() if len(words) > 1 else "tp"
     title_words = words[2:]
     # Anything starting with a digit is an id list (and is validated as
     # one); otherwise the second word already belongs to the title.
-    if pick not in ("tp", "all") and not pick[:1].isdigit():
+    if (pick not in ("tp", "all") and not pick[:1].isdigit()
+            and not pick.startswith("severity>")):
         pick, title_words = "tp", words[1:]
     ids = await _report_finding_ids(session, pr.id, pick)
     if isinstance(ids, str):
         await _respond(response_url, ids)
         return
     title = " ".join(title_words)[:200] or f"{match[1]} — {pr.code}"
+    asker = authz.user.id
     parent = await _post_or_reply(
         bot_token, channel_id, response_url,
         f"<@{user_id}> is drafting a *{sanitise_outgoing(match[1])}* report "
         f"from {len(ids)} finding(s)… the result will be in this thread.")
     thread = parent.ts if parent.ok else None
     project_id = pr.id
+    drafted = None
     try:
         detail = await create_draft(
             DraftReport(pack_revision_id=match[2], title=title, finding_ids=ids),
-            pr.id, authz.user.id, session)
+            pr.id, asker, session)
         text = report_summary(detail, base, pr.code)
         if thread and await _link_report_thread(session, channel_id, thread, detail.id):
             text += ("\n_Reply in this thread with what to change "
                      "(e.g. \"make the summary shorter\") and I will save a new revision._")
+            drafted = detail.id
     except HTTPException as e:
         text = sanitise_outgoing(f"Could not draft the report: {e.detail}")
     except Exception as e:                                # noqa: BLE001
@@ -1708,6 +1793,16 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
     if await stored_off(session, project_id):    # switched off while drafting
         return
     if thread:
+        if drafted is not None:
+            # The summary goes with the file; without one it is a plain reply.
+            why = await send_report_file(
+                session, pr, asker, drafted, bot_token=bot_token, channel=channel_id,
+                thread=thread, comment=text)
+            if why is None:
+                return
+            text += no_file(why)
+            if await stored_off(session, project_id):
+                return
         posted = await _post_or_reply(bot_token, channel_id, response_url, text,
                                       thread_ts=thread)
         if not posted.ok:
@@ -1717,11 +1812,13 @@ async def _cmd_report(session, authz, rest, base, *, bot_token, channel_id,
         await _respond(response_url, text)
 
 
+def no_file(why: str) -> str:
+    return f"\n_No file attached: {why.rstrip('.')}._"
+
+
 async def report_thread_reply(session, authz, report_id: int, text: str,
                               base: str | None) -> str:
     """A reply in a report's draft thread: an edit request -> a new revision."""
-    import re
-
     from fastapi import HTTPException
 
     from .routers.reports import request_review
@@ -1731,7 +1828,8 @@ async def report_thread_reply(session, authz, report_id: int, text: str,
     if not request or request.lower() in ("help", "?"):
         return ("Reply with what to change in this draft (for example \"tighten the "
                 "summary\" or \"put the high-severity items first\"); each reply "
-                "saves a new revision. Reply `final` to ask for review.")
+                "saves a new revision. Reply `file` for the PDF, or `final` to "
+                "ask for review.")
     if not _need(authz.role, "user"):
         return "Editing a report needs the *user* role on this project."
     try:

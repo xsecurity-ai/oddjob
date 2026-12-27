@@ -162,17 +162,37 @@ class DigitalOceanFleet(Fleet):
         if self.tag not in (found.get("tags") or []):
             raise CloudApiError(f"firewall {self.firewall_name} exists but does "
                                 f"not cover tag {self.tag}; delete it")
-        have = {str(r.get("ports")) for r in found.get("inbound_rules") or []
-                if r.get("protocol") == "tcp"}
+        have = self._open_ports(found, "0.0.0.0/0")
         missing = [r for r in inbound if r["ports"] not in have]
         if missing:
             self.http.call("POST", f"/v2/firewalls/{found['id']}/rules",
                            json={"inbound_rules": missing})
         return found["id"]
 
+    @staticmethod
+    def _open_ports(firewall: dict, source: str) -> set[str]:
+        return {str(r.get("ports")) for r in firewall.get("inbound_rules") or []
+                if r.get("protocol") == "tcp"
+                and source in ((r.get("sources") or {}).get("addresses") or [])}
+
+    def prepare_ipv6(self, *, subnet_id: str | None, security_group_id: str | None,
+                     instance_type: str, reserved: int = 0) -> dict:
+        """A Droplet setting; there is no network to make."""
+        return {}
+
+    def open_ipv6(self, ports, *, subnet_id: str | None = None,
+                  group: str | None = None) -> None:
+        found = self.http.call("GET", f"/v2/firewalls/{group}")["firewall"]
+        have = self._open_ports(found, "::/0")
+        missing = [{"protocol": "tcp", "ports": p, "sources": {"addresses": ["::/0"]}}
+                   for p in map(str, sorted({int(x) for x in ports})) if p not in have]
+        if missing:
+            self.http.call("POST", f"/v2/firewalls/{group}/rules",
+                           json={"inbound_rules": missing})
+
     def launch(self, *, ami: str, instance_type: str, user_data: str,
                name: str, subnet_id: str | None, security_group_id: str | None,
-               key_name: str | None) -> str:
+               key_name: str | None, ipv6: dict | None = None) -> str:
         if not security_group_id:
             raise CloudApiError("no firewall in place; a Droplet without one "
                                 "would accept everything, so none was created")
@@ -182,6 +202,8 @@ class DigitalOceanFleet(Fleet):
             "user_data": user_data, "tags": ["oddjob-ghost", self.tag]}
         if subnet_id:
             body["vpc_uuid"] = subnet_id
+        if ipv6:
+            body["ipv6"] = True
         if key_name:
             body["ssh_keys"] = [key_name]
         return str(self.http.call("POST", "/v2/droplets", json=body)["droplet"]["id"])

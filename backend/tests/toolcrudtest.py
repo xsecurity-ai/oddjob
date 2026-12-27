@@ -25,10 +25,10 @@ import httpx
 import toolcoverage
 from sqlalchemy import func, select
 
+from app import bulkedit, bulkrecords, tooldefs, toolrun
 from app import models as m
-from app import tooldefs, toolrun
 from app.agent import gate, sessions
-from app.agent.tools import build
+from app.agent.tools import Focus, build
 from app.agent.tools import run as run_tool
 from app.agent.untrusted import unframe
 from app.db import SessionLocal
@@ -162,6 +162,8 @@ async def seed(s, entity, pid):
         row = {
             "service": lambda: m.Service(port=n, **on),
             "finding": lambda: m.Vuln(title=f"Finding {n}", severity="low", **on),
+            "trash item": lambda: m.TrashItem(kind="target", root_id=n, name=host, state="trashed",
+                                              via="person", deleted_at=m.utcnow(), **own),
             "poc": lambda: m.Poc(title=f"PoC {n}", **on),
             "log book entry": lambda: m.LogbookEntry(action="tried", outcome="failed", **on, **own),
             "timeline entry": lambda: m.Event(kind="note", summary=f"note {n}", **on),
@@ -187,6 +189,7 @@ async def seed(s, entity, pid):
             "contact": lambda: m.ProjectContact(name=f"Contact {n}", **own),
             "shell session": lambda: m.ShellSession(**own),
             "browser session": lambda: m.BrowserSession(**own),
+            "program": lambda: m.Binary(name=f"p{n}", status="done", **own),
             "WAF observation": lambda: m.TargetWafObservation(endpoint=f"https://{host}/", **on, **own),
             "ghost": lambda: m.Agent(name=f"g{n}", callback_key_hash="x", **own),
             "category": lambda: m.Category(name=f"Cat {n}", slug=f"cat-{n}"),
@@ -236,6 +239,19 @@ def shape(path):
     return "/".join("{}" if p.startswith("{") else p for p in path.split("/"))
 
 
+def takes(op, name, body):
+    """Whether the route has a body argument of this name. `where.host` is one
+    of the conditions the kind takes, `fields.status` one of what it may set."""
+    group, _, inner = name.partition(".")
+    if not inner:
+        return name in body
+    if group == "fields":
+        return inner in bulkedit.EDITS[op.fixed["kind"]].fields
+    kinds = ([bulkrecords.KINDS[op.fixed["kind"]]] if op.bulk
+             else bulkrecords.KINDS.values())
+    return group in body and any(inner in k.filters for k in kinds)
+
+
 routes = {(shape(path), verb.upper()): r for path, verbs in spec["paths"].items()
           for verb, r in verbs.items()}
 for op in tooldefs.OPS:
@@ -248,7 +264,7 @@ for op in tooldefs.OPS:
     body = fields(content["application/json"]["schema"]) if content else {}
     unknown = [p.name for p in op.params if op.kind != "delete" and (
         (p.where == "query" and (p.field or p.name) not in query)
-        or (p.where == "body" and (p.field or p.name) not in body))]
+        or (p.where == "body" and not takes(op, p.field or p.name, body)))]
     unknown += [k for k in op.fixed if k.lstrip("?") not in (query if k[0] == "?" else body)]
     check(f"{op.name} matches {op.method} {op.path}", not unknown, unknown)
 problems = toolcoverage.check(spec, {t["name"] for t in catalog()})
@@ -266,6 +282,10 @@ for op in tooldefs.OPS:
         continue
     row = db(lambda s, e=op.entity: seed(s, e, B))
     args = filled(op, row)
+    if op.bulk:
+        change = next(p for p in op.params if p.field.startswith("fields."))
+        args = {"ids": [row.id], change.name: change.enum[0] if change.enum
+                else {"boolean": True, "[string]": ["x"]}.get(change.type, "x")}
     if op.mcp:
         out = mcp("root", op.name, **args)
     else:
@@ -276,6 +296,37 @@ for op in tooldefs.OPS:
                     via="agent"))
         out = LOOP.run_until_complete(agent_call())
     check(op.name, str(out.get("error", "")).startswith(f"no such {op.entity} here"), out)
+
+print("\n== a conversation about one host keeps to it ==")
+near = db(lambda s: seed(s, "finding", A))
+far = db(lambda s: seed(s, "finding", A))
+near_host, far_host = (db(lambda s, r=r: s.get(m.Target, r.target_id)).host for r in (near, far))
+
+
+def focused(name, **args):
+    async def go():
+        async with SessionLocal() as s:
+            return await toolrun.call(tooldefs.BY_NAME[name], args, toolrun.Caller(
+                user=await s.get(m.User, UIDS["root"]), project=await s.get(m.Project, A),
+                via="agent", focus=Focus(near.target_id, near_host, frozenset({near_host}))))
+    return LOOP.run_until_complete(go())
+
+
+out = focused("get_records", kind="vulns", ids=[near.id, far.id])
+check("another host's id is missing", [i["id"] for i in out.get("items", [])] == [near.id]
+      and out["missing"] == [far.id], out)
+out = focused("get_records", kind="vulns")
+check("and every one means this host's",
+      {i["host"] for i in out.get("items", [])} == {near_host}, out)
+check("another host by name", "another host" in str(
+    focused("get_records", kind="vulns", where_host=far_host)))
+check("a kind with no host", "error" in focused("get_records", kind="reports"))
+check("a change by another host's id", "another host" in str(
+    focused("update_findings", ids=[far.id], status="closed")))
+out = focused("update_findings", where_severity=near.severity, status="closed", dry_run=True)
+check("a change by condition", "result" in out and near.id in [
+    r["id"] for r in out["result"]["results"]] and far.id not in [
+    r["id"] for r in out["result"]["results"]], out)
 
 # ------------------------------------------------------------------ deletes
 print("\n== every delete: preview, token, delete, audit ==")
@@ -408,6 +459,11 @@ check("an entry Oddjob wrote cannot be edited", "itself" in str(
     mcp("root", "edit_timeline_entry", entry_id=row.id, summary="x").get("error")))
 
 print("\n== creating and editing ==")
+out = mcp("tester", "add_credential", host="c.acme.example", secret=SECRET)
+check("what a later scan would send waits for a person",
+      out.get("approval_required") and SECRET not in json.dumps(out), out)
+check("...which a site admin can change", policy("add_credential", False)[0] == 200
+      and policy("edit_contact", False)[0] == 200)
 out = mcp("tester", "add_credential", host="c.acme.example", username="svc", secret=SECRET)
 check("a credential is added and its value not returned",
       out.get("ok") and SECRET not in json.dumps(out), out)
@@ -417,6 +473,8 @@ check("a contact is added", out.get("ok"), out)
 out = mcp("lead", "edit_contact", contact_id=out["result"]["id"], phone="555-0100")
 check("...and edited, keeping the rest", out["result"]["phone"] == "555-0100"
       and out["result"]["name"] == "Pat Example", out)
+policy("add_credential", True)
+policy("edit_contact", True)
 row = db(lambda s: seed(s, "fact", A))
 out = mcp("tester", "edit_fact", fact_id=row.id, body="corrected")
 check("a fact is corrected", out["result"]["body"] == "corrected", out)
@@ -632,11 +690,15 @@ listing = mcp("root", "get_site_settings", project=None)
 check("site settings are read", listing["settings"]["site.name"]["label"] == "Site name", listing)
 out = mcp("root", "edit_site_settings", project=None,
           values={"websearch.api_key": SECRET, "site.name": "Synthetic"})
-check("a secret is stored and not returned", out.get("ok") and SECRET not in json.dumps(out)
-      and db(lambda s: s.get(m.Setting, "websearch.api_key")).value == SECRET, out)
+check("an engagement's credential is not one for the site", out.get("refused"), out)
+SITE_KEY = "synthetic-site-key-for-tests"
+out = mcp("root", "edit_site_settings", project=None,
+          values={"websearch.api_key": SITE_KEY, "site.name": "Synthetic"})
+check("a secret is stored and not returned", out.get("ok") and SITE_KEY not in json.dumps(out)
+      and db(lambda s: s.get(m.Setting, "websearch.api_key")).value == SITE_KEY, out)
 listing = mcp("root", "get_site_settings", project=None)
 check("...then shown only as set", listing["settings"]["websearch.api_key"].get("secret_set")
-      and SECRET not in json.dumps(listing))
+      and SITE_KEY not in json.dumps(listing))
 for key, value in (("agent.allow_writes", True), ("agent.egress_enforce", "warn"),
                    ("slack.chat_write_projects", "TOOLA"), ("audit.retain_days", 1)):
     out = mcp("root", "edit_site_settings", project=None, values={key: value})
@@ -809,6 +871,7 @@ for method, path, body, query in (
         ("PATCH", "/api/projects/TOOLA", {"agentic_auto_approve": True}, None),
         ("POST", "/api/approval-rules", {"name": "x", "pattern_type": "string", "pattern": "x"},
          {"project": "TOOLA"}),
+        ("PATCH", "/api/approval-rules/1", {"enabled": False}, {}),
         ("DELETE", "/api/approval-rules/1", None, {"project": "TOOLA"})):
     status = LOOP.run_until_complete(as_tool(method, path, body, query))
     check(f"{method} {path.replace(str(pending), 'N')} from a tool", status == 403, status)

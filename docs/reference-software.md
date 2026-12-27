@@ -6,9 +6,9 @@
 |---|---|
 | **Start** | [Overview](../README.md) · [Full setup](setup.md) · [Configuration](configuration.md) · [Environment variables](environment.md) · [PostgreSQL setup](postgresql.md) · [Upgrading and releases](upgrading.md) · [Deployment files](../deploy/README.md) · [Security](../SECURITY.md) |
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
-| **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
+| **AI** | [Agentic usage](agentic.md) · [AI work queue](ai-queue.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · **Software and CVEs** · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · **Software and CVEs** · [Repositories](repositories.md) · [Binaries](binaries.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -55,6 +55,91 @@ source.
 
 The inventory rebuilds itself after `ODDJOB_SOFTWARE_REFRESH` seconds (`20`)
 without new data. If that conflicts with an edit somebody is making, the edit wins.
+
+### Where a library's version comes from
+
+A script or stylesheet has a `version_source`. A stronger one is never replaced by a
+weaker one:
+
+| `version_source` | Means |
+|---|---|
+| `person` | recorded by hand, with `version_evidence` |
+| `header` | the file's own opening comment, such as `/*! jQuery v3.6.0 */` |
+| `url` or empty | the file name, the path or `?v=` |
+
+A `?v=` is ignored when differently named files on the host share it, or when a page
+on the host reports that version for another product, such as the CMS. The version is
+then unknown, Known Software says so, and no CVE is matched to it. Findings already
+filed from such a version stay for you to triage.
+
+To record one yourself, use `record_library_version` or:
+
+```bash
+curl -X POST 'localhost:8000/api/web/assets/version?project=FALCON-1' \
+  -H "Authorization: Bearer msk_…" -H 'Content-Type: application/json' -d '{
+    "url": "https://app.acme.example/js/jquery.prettyPhoto.js?v=11.4.14",
+    "version": "3.1.6", "evidence": "File header: Version: 3.1.6"}'
+```
+
+Add `page`, the page that loads it, for a file no crawl has seen. An empty `version`
+takes yours back.
+
+### Files behind a redirect
+
+A finding in a script names the address that served the file, after redirects, which
+is `final_url` on the asset. Files fetched before 0.17.3 did not keep it. To correct
+their findings, queue them to be fetched and read again:
+
+```bash
+curl -X POST 'localhost:8000/api/web/assets/recheck-locations?project=FALCON-1&limit=200' \
+  -H "Authorization: Bearer msk_…"
+```
+
+This sends one request per file to the client's hosts, at the usual pace and under
+the scope check, so nothing does it for you. Repeat until `left` is 0.
+
+### One finding, several files
+
+When an opengrep rule matches the same code on the same line of several files, such
+as a library served twice, that is one finding. Its evidence names one file and lists
+the others under **Also in**. Different code in another file is a finding of its own.
+A file stays with its finding when its content hash, version or `?v=` changes, and
+leaves the list once it is read again without the match. A credential found by a
+secret scanner is one finding per target, however many files it is in.
+
+Before 0.18.2 files with different code shared a finding too. Upgrading changes
+nothing by itself, and a finding keeps its triage, notes and PoCs. As files are read
+again, a target gets at most 3 new findings for a rule and line, 25 a day and 100 in
+all. Files beyond that are listed on the finding there is, under **where the rule
+matched different code**. New findings wait in the usual queues for validation and
+triage.
+
+### Clean up what is not a product
+
+Early versions stored three things as software that are not: bundle hashes and a
+site's own file names, lists of products as one product, and scanner labels such as
+"AspNet Version Disclosure". New ones are read correctly. An inventory import removes
+file names that are still on an asset. The rest waits for a site admin to preview and
+clean it. The preview changes nothing:
+
+```bash
+A='Authorization: Bearer <a site admin'"'"'s session token>'
+U=localhost:8000/api/software/cleanup
+curl -H "$A" "$U/preview?project=FALCON-1"             # one project at a time
+curl -X POST -H "$A" -H 'Content-Type: application/json' \
+  -d '{"confirm": "FALCON-1"}' "$U?project=FALCON-1"   # repeat with "run" until done
+curl -H "$A" "$U/runs?project=FALCON-1"
+curl -H "$A" -OJ "$U/runs/<run>/export"
+curl -X POST -H "$A" "$U/runs/<run>/restore"
+```
+
+Cleaning and restoring need a person's session, not an API key. A deployment goes
+only when nobody has worked on it and every observation behind it is one of these.
+A scanner label's deployments move to the product it means (`would_move`), with their
+evidence; one that the product already has is removed. `no_room` counts those left
+where they are because the product is full. What is removed is stored with the
+project and can be put back. A second preview or cleanup is refused with 409 while
+one is running.
 
 ### Fingerprint rules
 

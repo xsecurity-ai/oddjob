@@ -1,10 +1,10 @@
-"""Watch, start and stop agentic testing sessions. The work is
-app/agent/sessions.py.
+"""AI tasks on one target or service ("agentic sessions" in these routes): start,
+watch and stop them. The work is app/agent/sessions.py; AI -> Tasks reads them
+through routers/missions.py, beside the tasks across a project.
 
-Not the chat's `/api/agent/sessions`, which lists threads: a session here is a
-run of testing against one host. The standing order opens them; one may also
-be asked for by hand. Either way it is approved on the approvals routes, never
-here.
+Not the chat's `/api/agent/sessions`, which lists threads. The standing order
+opens these; one may also be asked for by hand (the robot icon). Either way it
+is approved on the approvals routes, never here.
 """
 from __future__ import annotations
 
@@ -12,12 +12,12 @@ import json
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit, targetshare
-from ..agent import missionctx
+from ..agent import missionctx, passes
 from ..agent import sessions as core
 from ..db import get_session
 from ..events import broker
@@ -61,6 +61,10 @@ class AgenticSessionOut(BaseModel):
     report: str | None = None
     #: Not finished.
     open: bool
+    #: A person asked for it, rather than the standing order.
+    by_hand: bool = False
+    passes: int = 1
+    pass_no: int = 1
     #: "human", "auto" or "rule", once its start has been decided.
     start_decided_by: str | None = None
     start_decided_by_user: str | None = None
@@ -151,9 +155,6 @@ async def _out(session: AsyncSession,
         Project.id.in_({m.project_id for m in rows})))).all())
     hosts = dict((await session.execute(select(Target.id, Target.host).where(
         Target.id.in_({m.target_id for m in rows if m.target_id})))).all())
-    services = {r.id: r for r in (await session.execute(
-        select(Service.id, Service.port, Service.protocol).where(
-            Service.id.in_({m.service_id for m in rows if m.service_id})))).all()}
     starts = {a.session_id: a for a in (await session.execute(
         select(Approval).where(Approval.session_id.in_(threads),
                                Approval.tool_name == core.START_TOOL))).scalars()}
@@ -181,14 +182,15 @@ async def _out(session: AsyncSession,
     # is the next host-wide session, not a sibling scoped to one of its
     # services, and a service-scoped session's is the next of that same
     # service -- never each other's.
-    later: dict[tuple[int, int | None], list[int]] = {}
-    for tid, sid, mission_id in (await session.execute(
-            select(AgentMission.target_id, AgentMission.service_id, AgentMission.id)
+    later: dict[tuple, list[int]] = {}
+    for *scope, mission_id in (await session.execute(
+            select(AgentMission.target_id, AgentMission.service_port,
+                   AgentMission.service_protocol, AgentMission.id)
             .where(AgentMission.kind == "session",
                    AgentMission.project_id.in_({m.project_id for m in rows}),
                    AgentMission.target_id.in_({m.target_id for m in rows if m.target_id}))
             .order_by(AgentMission.id))).all():
-        later.setdefault((tid, sid), []).append(mission_id)
+        later.setdefault(tuple(scope), []).append(mission_id)
     now = datetime.now(UTC)
     taking = set((await session.execute(select(AgentMission.id).where(
         AgentMission.lease_until > now, AgentMission.in_turn.is_(True)))).scalars())
@@ -197,17 +199,18 @@ async def _out(session: AsyncSession,
         used = spent.get(m.session_id)
         queued = m.id in place
         start = starts.get(m.session_id)
-        svc = services.get(m.service_id) if m.service_id else None
         out.append(AgenticSessionOut(
             id=m.id, project_code=codes[m.project_id], thread=m.session_id,
             target=hosts.get(m.target_id), service_id=m.service_id,
-            service_port=svc.port if svc else None,
-            service_protocol=svc.protocol if svc else None,
+            service_port=m.service_port, service_protocol=m.service_protocol,
             status=m.status,
             reason=_reason(m, place.get(m.id), in_line.get(m.project_id, 0),
                            running.get(m.project_id, 0), m.id in taking,
                            bool(taking)),
             report=m.report, open=m.status in core.OPEN,
+            by_hand=(m.by_hand if m.by_hand is not None
+                     else bool(start) and start.note == core.BY_HAND),
+            passes=m.passes, pass_no=m.pass_no,
             start_decided_by=start.decided_by if start else None,
             start_decided_by_user=(who.get(start.decided_by_user_id)
                                    if start else None),
@@ -229,8 +232,8 @@ async def _out(session: AsyncSession,
             incomplete=core.incomplete(m.status, m.reason, m.turns_used,
                                        m.max_turns, findings.get(m.id, 0)),
             retry_of=m.retry_of_id,
-            next_session=next((i for i in later.get((m.target_id, m.service_id), ())
-                               if i > m.id), None)))
+            next_session=next((i for i in later.get(
+                (m.target_id, m.service_port, m.service_protocol), ()) if i > m.id), None)))
     return out
 
 
@@ -300,6 +303,15 @@ class StartIn(BaseModel):
     #: whole host. Left out, it is a host-wide session.
     port: int | None = None
     protocol: str = "tcp"
+    #: What to work at, in words. It widens nothing: the host, the tools and
+    #: what waits for approval are the same whatever it says.
+    goal: str | None = Field(None, max_length=4000)
+    max_turns: int = Field(core.Ask().turns, ge=1, le=1000)
+    max_minutes: int = Field(core.Ask().minutes, ge=1, le=1440)
+    #: 0: no limit of its own. The site's and the project's still hold.
+    max_tokens: int = Field(core.Ask().tokens, ge=0, le=2_000_000_000)
+    #: How many times it goes over the target before it may finish.
+    passes: int = Field(core.Ask().passes, ge=1, le=passes.MAX_PASSES)
 
 
 @router.post("", response_model=AgenticSessionOut, status_code=201)
@@ -307,7 +319,7 @@ async def start(body: StartIn,
                 pr: Project = Depends(require_project("user")),
                 user: User = Depends(get_current_user),
                 session: AsyncSession = Depends(get_session)):
-    """Ask for a session on one host, or (with `port`) on one service of it.
+    """Start a task on one host, or (with `port`) on one service of it.
     It waits for approval like any other."""
     host = body.host.strip().lower()
     target = (await session.execute(
@@ -330,7 +342,10 @@ async def start(body: StartIn,
                 404, f"no {proto} service at {host}:{body.port} on {pr.code}")
     code = pr.code
     try:
-        made = await core.start_by_hand(session, pr, target, user, service=service)
+        made = await core.start_by_hand(
+            session, pr, target, user, service=service,
+            asked=core.Ask((body.goal or "").strip() or None, body.max_turns,
+                           body.max_minutes, body.max_tokens, body.passes))
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     detail = f"session {made} on {host}" + (f":{body.port}/{proto}" if service else "")

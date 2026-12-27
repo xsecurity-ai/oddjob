@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import contextvars
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     JSON,
@@ -42,6 +42,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -54,6 +55,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     false,
+    func,
     text,
     true,
 )
@@ -187,6 +189,11 @@ NUCLEI_CHOICES = ("off", "vuln", "tech", "both",
                   # CVEs the local corpus already matched to a
                   # service on that host. See automation.NUCLEI_KINDS.
                   "confirm", "both+confirm")
+
+#: What `Project.auto_jwt` does with a captured JSON Web Token: nothing,
+#: read it (sends nothing), or also send unsigned copies back to the page
+#: it was used on.
+JWT_CHOICES = ("off", "passive", "active")
 
 
 class Project(Base, TimestampMixin):
@@ -386,12 +393,28 @@ class Project(Base, TimestampMixin):
     #: "is this real" now and "has it been fixed" on any later run.
     auto_poc: Mapped[str] = mapped_column(
         String(16), default="off", server_default="off")
+    #: Standing order: the model triages each new finding (app/agent/
+    #: triage.py). On by default; inert without a model, and it never
+    #: reaches back over findings that existed already.
+    auto_triage: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true())
 
+    #: Days a deleted target, finding or report can be restored. NULL follows
+    #: the site setting, 0 keeps nothing. Written by one route: app/routers/trash.py.
+    trash_retention_days: Mapped[int | None] = mapped_column(Integer)
     #: Start an agentic testing session on each target once its
     #: deterministic testing has finished (app/agentic.py). Off by default,
     #: and deliberately not part of `kitchen_sink`.
     agentic_testing: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
+    #: "Scan repositories": every pull is followed by the scanners, and
+    #: repositories are pulled again on a schedule (repos/service.py).
+    auto_repo_scan: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
+    #: "AI source checks": after a pull, a model reads the files that changed
+    #: (repos/review.py). Nothing until a person has confirmed a first run.
+    auto_source_checks: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
     #: Approve what those sessions would otherwise hold for a person. It
     #: widens nothing: scope, the rules of engagement, deny rules and
     #: budgets apply as before. A separate decision from the one above.
@@ -399,8 +422,19 @@ class Project(Base, TimestampMixin):
         Boolean, nullable=False, default=False, server_default="false")
     #: Let those sessions also edit and delete what is recorded about targets,
     #: approved the same way. Its own decision, and off once the one above is.
+    #: AI tasks may work as a team: a planner and minions under the task.
+    agentic_lead: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="0", default=False)
     agentic_auto_edit: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
+    #: The one model connection this project's AI work runs on; null: in turn.
+    llm_connection_id: Mapped[int | None] = mapped_column(
+        ForeignKey("llm_connections.id", ondelete="SET NULL"), index=True)
+    #: Limits on this project's AI work, set by a person. Null or 0: none.
+    #: Tokens and cost are counted over the last 30 days.
+    agent_max_jobs: Mapped[int | None] = mapped_column(Integer)
+    agent_token_limit: Mapped[int | None] = mapped_column(BigInteger)
+    agent_cost_limit: Mapped[float | None] = mapped_column(Float)
     #: Who switched each on. Sessions act with the first one's rights, and
     #: an automatic approval is recorded against the second.
     agentic_by_id: Mapped[int | None] = mapped_column(
@@ -431,6 +465,24 @@ class Project(Base, TimestampMixin):
     #: off until somebody says.
     kitchen_sink: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false")
+
+    #: The Ghost's own checks, run from what other scans found: see
+    #: app/webscans.py. All off by default, and none of them part of
+    #: `kitchen_sink`: a project that has that on asked for the scans it
+    #: listed at the time, not for new traffic after an upgrade.
+    auto_params: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    auto_graphql: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    auto_shares: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    auto_xss: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    #: See JWT_CHOICES.
+    auto_jwt: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="off", server_default="off")
+    #: How far `webscans.sweep` has read: the kinds, a time and a row id.
+    scan_cursor: Mapped[str | None] = mapped_column(String(160))
 
     #: Extra paths for content discovery, one per line, APPENDED to
     #: whichever wordlist the agent is using rather than replacing it.
@@ -1094,6 +1146,422 @@ class KnownSoftware(Base, TimestampMixin):
     revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
 
+class Repository(Base, TimestampMixin):
+    """A source code repository this engagement can read. See app/repos/.
+
+    The files are NOT here: they are on the data volume, under
+    `repos.paths.root()`, in the directory `snapshot` names. The row says
+    which copy that is, where it came from, and why reading it is allowed.
+
+    **Access is not authorisation.** `access` records how it became
+    readable; `authorized_at` records that somebody was entitled to say
+    yes. Without the second nothing is fetched, scanned or shown.
+    """
+    __tablename__ = "repositories"
+    __table_args__ = (
+        UniqueConstraint("project_id", "url_key", name="uq_repository_project_url"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The `repo` target its findings hang from (`Vuln.target_id` is NOT NULL).
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+    #: github | gitlab | bitbucket | azure | git | upload
+    provider: Mapped[str] = mapped_column(String(16))
+    #: Never holds a credential: `repos.urls.parse` refuses one.
+    url: Mapped[str] = mapped_column(String(1000))
+    #: SHA-256 of the normalised location, so two spellings are one row.
+    url_key: Mapped[str] = mapped_column(String(64))
+    owner: Mapped[str | None] = mapped_column(String(255))
+    name: Mapped[str] = mapped_column(String(255))
+    #: unknown | public | private | internal
+    visibility: Mapped[str] = mapped_column(
+        String(16), default="unknown", server_default="unknown")
+    default_branch: Mapped[str | None] = mapped_column(String(255))
+    #: public | client_provided | credential_found | exposed_git
+    access: Mapped[str] = mapped_column(String(24))
+    notes: Mapped[str | None] = mapped_column(Text)
+    #: The finding that led here (an exposed .git, a leaked token).
+    found_by_vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL", use_alter=True,
+                   name="fk_repositories_found_by_vuln"), index=True)
+
+    #: scope | confirmed. `scope`: its host is on the project's in list.
+    #: `confirmed`: a signed-in person said it is authorised.
+    authorized_basis: Mapped[str | None] = mapped_column(String(16))
+    authorized_by: Mapped[str | None] = mapped_column(String(128))
+    authorized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    #: token | deploy_key | None. The value is sealed (repos/creds.py) and
+    #: no route returns it. `credential_id` refers to a stored one instead.
+    cred_kind: Mapped[str | None] = mapped_column(String(16))
+    cred_username: Mapped[str | None] = mapped_column(String(255))
+    cred_sealed: Mapped[str | None] = mapped_column(Text)
+    credential_id: Mapped[int | None] = mapped_column(
+        ForeignKey("credentials.id", ondelete="SET NULL"), index=True)
+    #: scheme://host:port it was given for. It is sent nowhere else.
+    cred_host: Mapped[str | None] = mapped_column(String(300))
+    #: The ssh host key a deploy key may be offered to, `known_hosts` form.
+    ssh_host_key: Mapped[str | None] = mapped_column(Text)
+
+    #: Branch, tag or commit to pull. None: the default branch.
+    ref: Mapped[str | None] = mapped_column(String(255))
+    full_history: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
+
+    #: new | queued | pulling | ready | failed
+    status: Mapped[str] = mapped_column(
+        String(16), default="new", server_default="new", index=True)
+    status_detail: Mapped[str | None] = mapped_column(Text)
+    #: The commit on disk (for an upload, the archive's SHA-256).
+    commit: Mapped[str | None] = mapped_column(String(64))
+    committed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    commits: Mapped[int | None] = mapped_column(Integer)
+    snapshot: Mapped[str | None] = mapped_column(String(40))
+    size_bytes: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0")
+    file_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
+    #: JSON {reason: count} for entries left out of the copy.
+    skipped: Mapped[str | None] = mapped_column(Text)
+    pulled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(String(128))
+
+
+class RepositoryPull(Base):
+    """One attempt to fetch a repository, and which commit it brought."""
+    __tablename__ = "repository_pulls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    repository_id: Mapped[int] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True)
+    #: ghost | server | upload
+    via: Mapped[str] = mapped_column(String(8))
+    #: The Ghost's name and the address the provider saw, where known.
+    source: Mapped[str | None] = mapped_column(String(255))
+    source_ip: Mapped[str | None] = mapped_column(String(64))
+    task_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), index=True)
+    ref: Mapped[str | None] = mapped_column(String(255))
+    full_history: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
+    #: queued | fetching | received | reading | done | failed
+    status: Mapped[str] = mapped_column(
+        String(16), default="queued", server_default="queued", index=True)
+    error: Mapped[str | None] = mapped_column(Text)
+    commit: Mapped[str | None] = mapped_column(String(64))
+    previous_commit: Mapped[str | None] = mapped_column(String(64))
+    #: Paths added or changed since the previous copy; None on the first.
+    changed_files: Mapped[int | None] = mapped_column(Integer)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    requested_by: Mapped[str | None] = mapped_column(String(128))
+    #: Comma-separated scanners to start when it is done.
+    then_scan: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RepositoryScan(Base):
+    """One scanner over one commit of a pulled copy."""
+    __tablename__ = "repository_scans"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    repository_id: Mapped[int] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True)
+    #: semgrep | trufflehog | osv | map
+    tool: Mapped[str] = mapped_column(String(16))
+    commit: Mapped[str | None] = mapped_column(String(64))
+    changed_only: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
+    #: trufflehog: read earlier commits too.
+    history: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
+    #: queued | running | done | failed
+    status: Mapped[str] = mapped_column(
+        String(16), default="queued", server_default="queued", index=True)
+    #: What it did NOT look at, or why it failed.
+    detail: Mapped[str | None] = mapped_column(Text)
+    files: Mapped[int | None] = mapped_column(Integer)
+    findings: Mapped[int | None] = mapped_column(Integer)
+    new_findings: Mapped[int | None] = mapped_column(Integer)
+    requested_by: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RepositoryCheck(Base):
+    """What a project changed about the source checks (repos/checks/): a
+    built-in one it switched off, or one of its own."""
+    __tablename__ = "repository_checks"
+    __table_args__ = (UniqueConstraint("project_id", "slug", name="uq_repocheck_slug"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    slug: Mapped[str] = mapped_column(String(80))
+    #: NULL: the row is about the built-in check of that name.
+    definition: Mapped[str | None] = mapped_column(Text)
+    #: draft (nobody has reviewed it, so it never runs) | on | off
+    state: Mapped[str] = mapped_column(String(8), default="on", server_default="on")
+    #: The finding a model drafted it from.
+    from_vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL"), index=True)
+    created_by: Mapped[str | None] = mapped_column(String(128))
+    reviewed_by: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+
+
+class RepositoryReview(Base):
+    """One run of the source checks over one commit."""
+    __tablename__ = "repository_reviews"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    repository_id: Mapped[int] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True)
+    commit: Mapped[str | None] = mapped_column(String(64))
+    #: planning | estimated (waits for a person) | running | paused | done |
+    #: stopped | failed
+    status: Mapped[str] = mapped_column(
+        String(16), default="planning", server_default="planning", index=True)
+    detail: Mapped[str | None] = mapped_column(Text)
+    #: Only files the last pull changed.
+    changed_only: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
+    #: Read again what an earlier run already read unchanged.
+    fresh: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"))
+    passes: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    token_cap: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    tokens_used: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    #: JSON: checks, files and approximate tokens, as shown before starting.
+    estimate: Mapped[str | None] = mapped_column(Text)
+    #: JSON {slug: why it was not run}.
+    skipped: Mapped[str | None] = mapped_column(Text)
+    #: JSON, written at the end: files read of the total, limits reached,
+    #: findings not seen this time.
+    coverage: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(String(160))
+    #: NULL: the standing order.
+    requested_by: Mapped[str | None] = mapped_column(String(128))
+    confirmed_by: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RepositoryReviewUnit(Base):
+    """One conversation of a review: a check over a few files, or a second
+    look at one candidate. What a restart continues from."""
+    __tablename__ = "repository_review_units"
+    __table_args__ = (Index("ix_repo_review_units_next", "review_id", "status"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[int] = mapped_column(
+        ForeignKey("repository_reviews.id", ondelete="CASCADE"))
+    #: find | verify | recheck
+    kind: Mapped[str] = mapped_column(String(8))
+    slug: Mapped[str] = mapped_column(String(80))
+    pass_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    #: JSON [[path, blob sha, [lines]]]
+    files: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    #: The check's text and the prompts it was run with.
+    digest: Mapped[str | None] = mapped_column(String(64))
+    candidate_id: Mapped[int | None] = mapped_column(
+        ForeignKey("repository_review_candidates.id", ondelete="CASCADE"), index=True)
+    vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL"), index=True)
+    #: queued | running | done | limit (the token cap came first) | failed
+    status: Mapped[str] = mapped_column(
+        String(8), default="queued", server_default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    detail: Mapped[str | None] = mapped_column(Text)
+
+
+class RepositoryReviewCandidate(Base):
+    """Something a pass reported, with the line it quoted. Becomes a finding
+    when the second reading agrees, or a person files it."""
+    __tablename__ = "repository_review_candidates"
+    __table_args__ = (UniqueConstraint("review_id", "key", name="uq_repocand_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[int] = mapped_column(
+        ForeignKey("repository_reviews.id", ondelete="CASCADE"), index=True)
+    key: Mapped[str] = mapped_column(String(64))
+    path: Mapped[str] = mapped_column(String(1024))
+    line: Mapped[int] = mapped_column(Integer)
+    quote: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(String(300))
+    detail: Mapped[str] = mapped_column(Text)
+    severity: Mapped[str] = mapped_column(String(16), default="medium", server_default="medium")
+    cvss_vector: Mapped[str | None] = mapped_column(String(128))
+    fix: Mapped[str | None] = mapped_column(Text)
+    #: JSON lists: the checks and the passes that reported it.
+    slugs: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    passes: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    #: NULL until read again: confirmed | refuted | unsure
+    verdict: Mapped[str | None] = mapped_column(String(12))
+    reason: Mapped[str | None] = mapped_column(Text)
+    vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL"), index=True)
+
+
+class RepositoryLink(Base):
+    """A target or a software record this repository is the source of."""
+    __tablename__ = "repository_links"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "target_id", name="uq_repolink_target"),
+        UniqueConstraint("repository_id", "software_id", name="uq_repolink_software"),
+        CheckConstraint("(target_id IS NULL) <> (software_id IS NULL)",
+                        name="ck_repolink_one"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    repository_id: Mapped[int] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True)
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), index=True)
+    software_id: Mapped[int | None] = mapped_column(
+        ForeignKey("known_software.id", ondelete="CASCADE"), index=True)
+    created_by: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+
+
+class RepositoryLead(Base):
+    """A route, host or API description read out of the code.
+
+    A SUGGESTION. Nothing here is a target, and no scanner reads it.
+    """
+    __tablename__ = "repository_leads"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "key", name="uq_repolead_key"),
+        Index("ix_repolead_repo_kind", "repository_id", "kind", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    repository_id: Mapped[int] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"))
+    #: route | host | spec
+    kind: Mapped[str] = mapped_column(String(8))
+    #: SHA-256 of kind and value; values are too long to index.
+    key: Mapped[str] = mapped_column(String(64))
+    value: Mapped[str] = mapped_column(String(1000))
+    #: The HTTP method of a route, the format of a spec.
+    detail: Mapped[str | None] = mapped_column(String(64))
+    file_path: Mapped[str] = mapped_column(String(1024))
+    line_number: Mapped[int | None] = mapped_column(Integer)
+    commit: Mapped[str | None] = mapped_column(String(64))
+    #: new | queued | linked | dismissed
+    state: Mapped[str] = mapped_column(
+        String(12), default="new", server_default="new")
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+    decided_by: Mapped[str | None] = mapped_column(String(128))
+
+
+class RepositoryDependency(Base):
+    """A package a lockfile in the pulled copy names."""
+    __tablename__ = "repository_dependencies"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "key", name="uq_repodep"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    repository_id: Mapped[int] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True)
+    #: SHA-256 of the four fields below: together they can outgrow a btree entry.
+    key: Mapped[str] = mapped_column(String(64))
+    ecosystem: Mapped[str] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(255))
+    version: Mapped[str] = mapped_column(String(128))
+    file_path: Mapped[str] = mapped_column(String(1024))
+    #: JSON list of advisory ids, or None: not checked.
+    advisories: Mapped[str | None] = mapped_column(Text)
+
+
+class Binary(Base, TimestampMixin):
+    """A compiled program people collected, for Ghidra to read. app/binaries.py.
+
+    Unique by content in a project, which is also what makes one analysis per
+    file. `sha256` is null only while the file is still arriving.
+    """
+    __tablename__ = "binaries"
+    __table_args__ = (
+        UniqueConstraint("project_id", "sha256", name="uq_binary_project_sha256"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    size: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    sha1: Mapped[str | None] = mapped_column(String(40))
+    md5: Mapped[str | None] = mapped_column(String(32))
+    created_by: Mapped[str | None] = mapped_column(String(128))
+
+    #: uploading | new | queued | running | done | failed
+    status: Mapped[str] = mapped_column(
+        String(12), default="uploading", server_default="uploading", index=True)
+    #: Why it failed.
+    detail: Mapped[str | None] = mapped_column(Text)
+    requested_by: Mapped[str | None] = mapped_column(String(128))
+    requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: How long this run may take.
+    seconds: Mapped[int | None] = mapped_column(Integer)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    #: SHA-256 of what the worker was given to name this run.
+    ticket_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+
+
+class BinaryPart(Base):
+    """A sealed piece of a program, or of what Ghidra said about it.
+
+    `kind` and `n`: `file` in 1 MB pieces; `overview`, `functions` and
+    `strings`, one each; and `code`, one per function, numbered as in
+    `functions`. Nothing here can be searched by the database, on purpose.
+    """
+    __tablename__ = "binary_parts"
+
+    binary_id: Mapped[int] = mapped_column(
+        ForeignKey("binaries.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12), primary_key=True)
+    n: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sealed: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class SoftwareCleanup(Base):
+    """What one step of a software cleanup removed, so it can be put back (#13).
+
+    `kind` is `names` (a batch of `[asset id, name]` pairs) or `software` (one
+    dossier: the deployments and evidence taken off it, and the whole document
+    when nothing was left). Written in the transaction that removes it.
+    """
+    __tablename__ = "software_cleanups"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    run: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    #: How many asset names or deployments are in `data`.
+    count: Mapped[int] = mapped_column(Integer)
+    data: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow)
+    restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PortScanCoverage(Base):
     """Which ports have been scanned with which technique, per target.
 
@@ -1304,6 +1772,38 @@ class Vuln(Base, TimestampMixin):
     #: become the one that authenticates.
     poc_request_mode: Mapped[str | None] = mapped_column(String(16))
 
+    # ---- validated before publishing --------------------------------
+    #
+    # See app/holding.py. `candidate`, `validating` and `false_positive`
+    # rows are NOT vulnerability entries and no ordinary query returns
+    # them; the other values say how a published one got there. NULL is a
+    # finding a person entered, or one older than this column.
+    validation_state: Mapped[str | None] = mapped_column(String(24), index=True)
+    #: Why it could not be validated, or why it was judged false.
+    validation_reason: Mapped[str | None] = mapped_column(Text)
+    #: What the proof printed, kept with the verdict.
+    validation_evidence: Mapped[str | None] = mapped_column(Text)
+    validation_queued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    #: Model calls that failed, so one finding cannot be retried for ever.
+    validation_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
+    #: The `poc` task and proof in flight. Plain ids: either may be
+    #: deleted, and the worker reads a missing one as "no answer".
+    validation_task_id: Mapped[int | None] = mapped_column(Integer)
+    validation_poc_id: Mapped[int | None] = mapped_column(Integer)
+    validation_finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+
+    # ---- AI triage (app/agent/triage.py) ------------------------------
+    #: Waiting for the model to triage it. Set when a finding is created
+    #: or published in a project with `auto_triage` on, or by the
+    #: "triage untriaged" action; never swept over old rows by itself.
+    ai_triage_queued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True)
+    ai_triage_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
+
     # ---- formal verification: proof strength and status ------------
     #
     # See `app/verification.py`. These say what was DEMONSTRATED about a
@@ -1376,6 +1876,18 @@ class Vuln(Base, TimestampMixin):
     #: the target's host (the repo slug) it identifies the exact position.
     file_path: Mapped[str | None] = mapped_column(String(1024))
     line_number: Mapped[int | None] = mapped_column(Integer)
+    #: The repository and commit that file is in (app/repos/).
+    repository_id: Mapped[int | None] = mapped_column(
+        ForeignKey("repositories.id", ondelete="SET NULL"), index=True)
+    repo_commit: Mapped[str | None] = mapped_column(String(64))
+    #: The commit a person's verdict was given on, and the later one whose
+    #: copy no longer has the same lines there. The verdict stands; the
+    #: second column asks for it to be looked at again.
+    triage_commit: Mapped[str | None] = mapped_column(String(64))
+    recheck_commit: Mapped[str | None] = mapped_column(String(64))
+    #: The commit at which a second reading of the code agreed with this
+    #: finding (repos/review.py). It says nothing about a live target.
+    code_confirmed_commit: Mapped[str | None] = mapped_column(String(64))
 
     target: Mapped[Target] = relationship(back_populates="vulns")
     evidence_quotes: Mapped[list[FindingEvidenceQuote]] = relationship(
@@ -1668,18 +2180,23 @@ class Poc(Base, TimestampMixin):
     exit_code: Mapped[int | None] = mapped_column(Integer)
     notes: Mapped[str | None] = mapped_column(Text)
 
-    #: The proof itself: a nuclei template (YAML), or a python or bash
-    #: script when `language` says so. See app/pocscript.py.
-    #:
-    #: Templates stay the default, and the only thing a model writes on
-    #: its own (`auto_poc`): YAML with matchers cannot open a socket of
-    #: its own choosing, and a script on the engagement's own
-    #: infrastructure can. A script runs only once a person has
-    #: approved its exact text (`approved_sha256`).
+    #: The proof itself: a bash or python script (legacy rows: a nuclei
+    #: template, never run). See app/pocscript.py. A script runs only
+    #: while its text hashes to `approved_sha256`: set by a person, or by
+    #: the validator for its own credential-free scripts.
     template: Mapped[str | None] = mapped_column(Text)
-    #: nuclei | python | bash
+    #: bash | python. `nuclei` is LEGACY: a template written before proofs
+    #: became scripts. It is kept, never run, and can be written again.
     language: Mapped[str] = mapped_column(
-        String(8), default="nuclei", server_default="nuclei")
+        String(8), default="bash", server_default="nuclei")
+    #: The proof of a finding that is not published yet. Hidden with it.
+    held: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
+    #: The server's own validator wrote this script and marked it to run
+    #: without a person reading it. Only ever set for a script that holds
+    #: no credential; the Ghost cages those (no egress but the target).
+    auto_approved: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false())
     #: Who approved the script, when, and the SHA-256 of the exact text
     #: they approved. A script runs only while its text still hashes to
     #: this -- an edit, by anyone or anything, un-approves it.
@@ -2908,6 +3425,12 @@ class LlmCall(Base, TimestampMixin):
     #: table a budget reads.
     user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"))
+    #: The AI job it was part of (app/jobs.py), the model connection that
+    #: served it, and what it cost at that connection's prices.
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="SET NULL"), index=True)
+    connection: Mapped[str | None] = mapped_column(String(128))
+    cost: Mapped[float | None] = mapped_column(Float)
 
     #: Which task the call served: chat | remediation | poc | slack.
     kind: Mapped[str] = mapped_column(
@@ -3107,7 +3630,18 @@ class WebAsset(Base, TimestampMixin):
 
     #: Inferred from the filename. None means the URL did not say.
     name: Mapped[str | None] = mapped_column(String(128))
+    #: "" is a version that was read and REJECTED: the site's cache-buster.
     version: Mapped[str | None] = mapped_column(String(64))
+    #: What `version` rests on, strongest first: `person` (somebody recorded
+    #: it, with `version_evidence`), `header` (the file's own banner says so)
+    #: or `url`. NULL is a row whose file has not been read for a banner yet.
+    #: A weaker one never replaces a stronger one (app/assetversions.py).
+    version_source: Mapped[str | None] = mapped_column(String(8))
+    version_evidence: Mapped[str | None] = mapped_column(Text)
+    #: Where the bytes came from, after any redirects. `url` stays what the
+    #: page asked for; a finding in the file is located by this (#58). NULL:
+    #: not fetched, or fetched before this was kept.
+    final_url: Mapped[str | None] = mapped_column(Text)
 
     #: Set once the bytes have been fetched. Absent means the asset
     #: is known by reference only -- nothing has retrieved it.
@@ -3186,6 +3720,30 @@ class WebAssetFile(Base, TimestampMixin):
         DateTime(timezone=True))
 
     asset: Mapped[WebAsset] = relationship()
+
+
+class FindingFile(Base):
+    """A file that a finding of a code rule was seen in (app/fileidentity.py)."""
+    __tablename__ = "finding_files"
+    __table_args__ = (
+        UniqueConstraint("vuln_id", "key", name="uq_finding_files_vuln_key"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vuln_id: Mapped[int] = mapped_column(ForeignKey("vulns.id", ondelete="CASCADE"))
+    #: sha256 of which file it is. Not of what is in it.
+    key: Mapped[str] = mapped_column(String(64))
+    #: NULL for a page. Gone with the asset.
+    asset_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_assets.id", ondelete="CASCADE"), index=True)
+    url: Mapped[str] = mapped_column(Text)
+    path: Mapped[str] = mapped_column(Text)
+    #: The file the finding's own location and evidence are about.
+    main: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    #: Hashes of the code matched, space separated. Empty: not known, for the
+    #: file of a finding from before this table.
+    code: Mapped[str] = mapped_column(Text, default="", server_default="")
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class WebAssetEndpoint(Base, TimestampMixin):
@@ -3606,6 +4164,39 @@ class DomainSearch(Base, TimestampMixin):
     note: Mapped[str | None] = mapped_column(Text)
 
 
+class ScanCandidate(Base, TimestampMixin):
+    """One thing a Ghost check is worth running against, once.
+
+    Written by `webscans.sweep` and queued by the standing orders. The
+    unique key is the dedupe: see that module for what makes two addresses
+    the same thing to check.
+    """
+    __tablename__ = "scan_candidates"
+    __table_args__ = (
+        UniqueConstraint("project_id", "kind", "subject_key",
+                         name="uq_scan_candidate"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: Led by the unique constraint's index, so it needs none of its own.
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(32))
+    #: sha256: the key itself holds a URL, which can be too long to index.
+    subject_key: Mapped[str] = mapped_column(String(64))
+    #: With any token taken out.
+    url: Mapped[str] = mapped_column(Text)
+    #: The exchange it was seen in, and which token of it. Not foreign keys:
+    #: a check that ran stays run when the exchange is deleted.
+    web_id: Mapped[int | None] = mapped_column(Integer)
+    token: Mapped[str | None] = mapped_column(String(16))
+    #: When a task was queued for it, and which.
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    task_id: Mapped[int | None] = mapped_column(Integer)
+    #: When the scope gate last refused it, which sends it to the back.
+    looked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class DomainCandidate(Base, TimestampMixin):
     """A hostname worth trying, and why.
 
@@ -3725,6 +4316,21 @@ class DiscoveredAsset(Base, TimestampMixin):
     page_url: Mapped[str | None] = mapped_column(Text)
     match_offset: Mapped[int | None] = mapped_column(Integer)
     match_text: Mapped[str | None] = mapped_column(String(200))
+
+    # --- put here by a person, not by a sighting (#52) -------------------
+    #: When somebody moved it here, and who. NULL: only ever sighted.
+    moved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    moved_by: Mapped[str | None] = mapped_column(String(128))
+    #: Why, in their words. Not `reason`, which each sighting rewrites.
+    moved_reason: Mapped[str | None] = mapped_column(Text)
+    #: The target this was. The row itself is untouched, with its findings
+    #: and log book; while `moved_at` is set it is left out of THIS project's
+    #: target lists. Per project, because a target can be shared.
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+    #: The exclusion the move added, so that moving back can take it off.
+    scope_entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("project_scope.id", ondelete="SET NULL"), index=True)
 
     first_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow)
@@ -4721,6 +5327,8 @@ class ImportJob(Base, TimestampMixin):
     requested_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"))
     filename: Mapped[str] = mapped_column(String(300), default="upload")
+    #: Who uploaded: "person" or "agent" (see app/holding.py).
+    origin: Mapped[str | None] = mapped_column(String(8))
     fmt: Mapped[str] = mapped_column(String(32), default="auto")
     mode: Mapped[str] = mapped_column(String(8), default="strict")
     status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
@@ -4993,6 +5601,12 @@ class Agent(Base, TimestampMixin):
     #: What qualifies it: which lookup failed, what the address is not.
     #: Prose from the agent, for a tooltip rather than a column.
     outbound_ip_note: Mapped[str | None] = mapped_column(Text)
+    #: Whether its IPv6 works, proven by a connection. NULL: it has not
+    #: said, which app/ipv6.py reads as no.
+    ipv6_ok: Mapped[bool | None] = mapped_column(Boolean)
+    outbound_ipv6: Mapped[str | None] = mapped_column(String(45))
+    #: How it was decided, or what failed.
+    ipv6_note: Mapped[str | None] = mapped_column(Text)
     #: What `outbound_ip` is CALLED, from a PUBLIC resolver.
     #:
     #: 8.8.8.8 and not the agent's own resolver, which is the whole
@@ -5266,6 +5880,10 @@ class CloudAccount(Base, TimestampMixin):
     #: to the image it launched with until it is reprovisioned.
     ghost_auto_update: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False)
+    #: Give new instances IPv6 as well. Off by default: it can add a network
+    #: to the account. A launch goes on without it when it cannot be set up.
+    ghost_ipv6: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False)
     #: Optional Go soft memory limit in MiB for new instances.
     ghost_memory_limit_mib: Mapped[int | None] = mapped_column(Integer)
 
@@ -5326,6 +5944,11 @@ class CloudAccount(Base, TimestampMixin):
     #: launched; off leaves version drift to watchtower alone.
     autoscale_recycle_stale: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False)
+    #: When a signed-in person last changed these settings or tested them with
+    #: success. The autoscaler does not wait because of launches that failed
+    #: before then. Never set for an API key or a model.
+    failures_cleared_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
 
 
 class AutoscalePolicy(Base, TimestampMixin):
@@ -5714,24 +6337,21 @@ class AgentMission(Base, TimestampMixin):
     """
     __tablename__ = "agent_missions"
     __table_args__ = (
-        # One live mission per project, enforced where a race cannot get by.
-        # Agentic sessions have their own limits (app/agentic.py).
-        Index("uq_agent_missions_active", "project_id", unique=True,
-              postgresql_where=text("status IN ('running', 'waiting', 'paused') "
-                                    "AND kind = 'mission'")),
         # One open session per (target, service) -- a host-wide session and
         # one scoped to each of its services may all be open at once, but
         # never two of the same scope -- and one per scan generation ever.
-        # `service_id` is NULL for a host-wide session, and NULL = NULL is
-        # never true in a unique index, so both are folded through COALESCE
-        # to a sentinel no real row can have.
+        # The scope is the stored port and protocol, not `service_id`: that
+        # goes NULL with the service and would then read as host-wide. NULL =
+        # NULL is never true in a unique index, hence the COALESCE.
         Index("uq_agent_sessions_open", "project_id", "target_id",
-              text("COALESCE(service_id, -1)"), unique=True,
+              text("COALESCE(service_port, -1)"),
+              text("COALESCE(service_protocol, '')"), unique=True,
               postgresql_where=text(
                   "kind = 'session' AND status IN "
                   "('proposed', 'queued', 'running', 'waiting', 'paused')")),
         Index("uq_agent_sessions_generation", "project_id", "target_id",
-              "scan_gen", text("COALESCE(service_id, -1)"), unique=True,
+              "scan_gen", text("COALESCE(service_port, -1)"),
+              text("COALESCE(service_protocol, '')"), unique=True,
               postgresql_where=text("kind = 'session'")),
         Index("ix_agent_missions_due", "status", "next_run_at"),
     )
@@ -5745,21 +6365,40 @@ class AgentMission(Base, TimestampMixin):
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True)
     goal: Mapped[str] = mapped_column(Text)
-    #: "mission" (a goal somebody typed, AI -> Tasks) or "session" (agentic
-    #: testing of one target, AI -> Sessions; see app/agentic.py).
+    #: "mission" (a goal across the project's scope) or "session" (a task on
+    #: one target or service; app/agent/sessions.py). AI -> Tasks lists both.
     kind: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="mission", default="mission")
     #: The one host a session is about.
     target_id: Mapped[int | None] = mapped_column(
         ForeignKey("targets.id", ondelete="SET NULL"), index=True)
-    #: Narrows a session to one service on that host; NULL for a host-wide
-    #: one. SET NULL rather than CASCADE: a service dropping out of the
-    #: inventory should not take the record of having tested it along.
+    #: The record of the service a session is narrowed to, while there is one.
+    #: SET NULL rather than CASCADE: a service dropping out of the inventory
+    #: should not take the record of having tested it along.
     service_id: Mapped[int | None] = mapped_column(
         ForeignKey("services.id", ondelete="SET NULL"), index=True)
+    #: What a session is confined to, kept from its start; NULL for a
+    #: host-wide one. Never read the limit from `service_id`.
+    service_port: Mapped[int | None] = mapped_column(Integer)
+    service_protocol: Mapped[str | None] = mapped_column(String(8))
     #: The port-scan task that began the scan generation a session answers.
     #: Not a foreign key: it is a mark, and outlives the task row.
     scan_gen: Mapped[int | None] = mapped_column(Integer)
+    #: Whether a person asked for a session rather than the standing order.
+    #: NULL on one from before this was kept.
+    by_hand: Mapped[bool | None] = mapped_column(Boolean)
+    #: The time it may take, counted from when it gets its place.
+    max_minutes: Mapped[int | None] = mapped_column(Integer)
+    #: How many times it goes over its goal, and which it is on
+    #: (app/agent/passes.py, which also owns the JSON in `pass_state`).
+    passes: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="1", default=1)
+    pass_no: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="1", default=1)
+    pass_state: Mapped[str | None] = mapped_column(Text)
+    #: "Test from source": the repository a session reads while it tests.
+    repository_id: Mapped[int | None] = mapped_column(
+        ForeignKey("repositories.id", ondelete="SET NULL"), index=True)
     #: Since when a session has been unable to act (approval, no Ghost).
     #: That time is not charged against its time budget.
     blocked_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -5823,6 +6462,187 @@ def _journal(_mapper, _connection, m: AgentMission) -> None:
     m.journal = json.dumps(rows)
 
 
+class LlmConnection(Base, TimestampMixin):
+    """A named model the site runs AI work on, beside the one Site Config names.
+
+    Work that no project setting or pin ties to a model takes these in turn
+    (app/jobs.py). The token is write-only: no route or tool returns it.
+    """
+    __tablename__ = "llm_connections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    #: anthropic | openai | local
+    provider: Mapped[str] = mapped_column(String(16))
+    model: Mapped[str] = mapped_column(String(128))
+    base_url: Mapped[str | None] = mapped_column(Text)
+    #: Plaintext only when no encryption key is configured (app/secretcrypto.py).
+    token: Mapped[str | None] = mapped_column(Text)
+    token_enc: Mapped[str | None] = mapped_column(Text)
+    enc_alg: Mapped[str | None] = mapped_column(String(32))
+    enc_key_id: Mapped[str | None] = mapped_column(String(64))
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="1", default=True)
+    #: USD per million tokens, for cost limits. Null counts as free.
+    price_in: Mapped[float | None] = mapped_column(Float)
+    price_out: Mapped[float | None] = mapped_column(Float)
+
+
+class AgentJob(Base, TimestampMixin):
+    """One piece of AI work: a chat turn, a task, a session, a proof, a triage.
+
+    The queue (app/jobs.py). A job holds a slot only while `status` is
+    `running`: waiting on a Ghost task, a person or the clock is `sleeping`
+    or `waiting_approval` and holds nothing.
+    """
+    __tablename__ = "agent_jobs"
+    __table_args__ = (
+        Index("ix_agent_jobs_status", "status", "priority", "queued_at"),
+        Index("ix_agent_jobs_project_id_id", "project_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: chat | mission | session | proof | validation | triage
+    kind: Mapped[str] = mapped_column(String(16))
+    #: queued | running | sleeping | waiting_approval | paused | completed |
+    #: failed | cancelled
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="queued", default="queued")
+    priority: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    title: Mapped[str] = mapped_column(String(300))
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+    mission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="CASCADE"), index=True)
+    #: The finding a proof, validation or triage job is about.
+    vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL"), index=True)
+    #: Whose rights the work runs with; null for the server's own workers.
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    #: The Ghost this work sticks to.
+    agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), index=True)
+    #: Which model served it: "site" or a connection's name, and the model.
+    connection: Mapped[str | None] = mapped_column(String(128))
+    model: Mapped[str | None] = mapped_column(String(128))
+    wait_reason: Mapped[str | None] = mapped_column(Text)
+    #: When to look again, whatever has happened.
+    wake_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Notes from a person, handed to the next turn once.
+    steer: Mapped[str | None] = mapped_column(Text)
+    paused_by: Mapped[str | None] = mapped_column(String(128))
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: While running: refreshed by whoever runs it. Past, the slot is free.
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    cost: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default="0", default=0.0)
+    # What a lead AI needs, so that adding one changes no table.
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str | None] = mapped_column(String(32))
+    model_reason: Mapped[str | None] = mapped_column(Text)
+    #: JSON: what the job was asked, and what came of it (findings, facts,
+    #: open questions, status), readable without the transcript.
+    brief: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[str | None] = mapped_column(Text)
+
+
+class JobGoal(Base, TimestampMixin):
+    """Something a job is to establish, closed with what shows it."""
+    __tablename__ = "job_goals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(500))
+    #: open | met | dropped
+    status: Mapped[str] = mapped_column(
+        String(8), nullable=False, server_default="open", default="open")
+    evidence: Mapped[str | None] = mapped_column(Text)
+    #: A username, or "agent".
+    set_by: Mapped[str] = mapped_column(String(128))
+    met_by: Mapped[str | None] = mapped_column(String(128))
+    met_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AgentQuestion(Base, TimestampMixin):
+    """What an AI task, or one of its minions, asked a person
+    (app/agent/questions.py). The words are a model's: show them as such."""
+    __tablename__ = "agent_questions"
+    __table_args__ = (
+        Index("uq_agent_questions_open", "mission_id", unique=True,
+              postgresql_where=text("status = 'open'")),
+        Index("ix_agent_questions_waiting", "project_id", "id",
+              postgresql_where=text("status = 'open'")),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The task, and whoever asked: the task itself or one of its minions.
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="CASCADE"), index=True)
+    mission_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="CASCADE"), index=True)
+    question: Mapped[str] = mapped_column(Text)
+    #: Answers to choose from, as a JSON list.
+    options: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="[]", default="[]")
+    #: open | answered | dismissed | timed_out | ended
+    status: Mapped[str] = mapped_column(
+        String(12), nullable=False, server_default="open", default="open")
+    answer: Mapped[str | None] = mapped_column(Text)
+    #: An API key's or an MCP client's answer. The asker never sees it: a
+    #: person sends it, changed or not, as their own.
+    draft: Mapped[str | None] = mapped_column(Text)
+    draft_by: Mapped[str | None] = mapped_column(String(200))
+    settled_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Whether whoever asked has had a turn that was told.
+    told: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="0", default=False)
+
+
+class FindingTraffic(Base, TimestampMixin):
+    """An exchange that shows a finding. Only which one: never its text."""
+    __tablename__ = "finding_traffic"
+    __table_args__ = (
+        UniqueConstraint("vuln_id", "web_address_id", name="uq_finding_traffic"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vuln_id: Mapped[int] = mapped_column(
+        ForeignKey("vulns.id", ondelete="CASCADE"), index=True)
+    web_address_id: Mapped[int] = mapped_column(
+        ForeignKey("web_addresses.id", ondelete="CASCADE"), index=True)
+    #: proof | control | related
+    role: Mapped[str] = mapped_column(
+        String(8), nullable=False, server_default="proof", default="proof")
+
+
+class TargetLease(Base, TimestampMixin):
+    """One job testing one target at a time. Expires on its own."""
+    __tablename__ = "target_leases"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), unique=True)
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AgentTask(Base, TimestampMixin):
     """One unit of work handed to an agent.
 
@@ -5832,7 +6652,7 @@ class AgentTask(Base, TimestampMixin):
     reads it, so a scan run remotely lands exactly as one run locally.
 
     Status is a deliberate ladder: queued -> claimed -> running ->
-    done|failed|cancelled. `claimed` exists so two agents polling the
+    done|not_tested|failed|cancelled. `claimed` exists so two agents polling the
     same queue cannot both take the same task.
     """
     __tablename__ = "agent_tasks"
@@ -5870,6 +6690,10 @@ class AgentTask(Base, TimestampMixin):
     #: The mission that queued this, so it knows what it is waiting for.
     mission_id: Mapped[int | None] = mapped_column(
         ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True)
+
+    #: The AI work (app/jobs.py) that queued this.
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="SET NULL"), index=True)
 
     #: For `geo` routing: which region this work must run from. Set by
     #: the operator, because the alternative is resolving the target's
@@ -5918,6 +6742,9 @@ class AgentTask(Base, TimestampMixin):
     #: task produced priority -1, which nobody could tell apart from a
     #: real band. Not indexed, for the reason `priority` is not.
     queue_pos: Mapped[int | None] = mapped_column(BigInteger)
+    #: Set when a Ghost without IPv6 passed this over because every target
+    #: is on IPv6 only; hides it from such Ghosts until then. app/ipv6.py.
+    ipv6_wait_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     #: How many times an agent has tried and failed this.
     #:
     #: A failure is usually about the agent or the moment, not the
@@ -6466,6 +7293,11 @@ class ExplorationNode(Base, TimestampMixin):
     __table_args__ = (
         Index("ix_expl_nodes_project_type", "project_id", "node_type"),
         Index("ix_expl_nodes_session", "session_id"),
+        # Trashing a finding or log book entry takes the nodes that mirror it.
+        Index("ix_expl_nodes_vuln", "vuln_id",
+              postgresql_where=text("vuln_id IS NOT NULL")),
+        Index("ix_expl_nodes_logbook", "logbook_id",
+              postgresql_where=text("logbook_id IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -6612,6 +7444,10 @@ RULE_EFFECTS = ("require", "deny")
 #: compound command.
 RULE_PATTERN_TYPES = ("string", "regex", "argv_prefix")
 
+#: What a rule limited to one task is: made by approving a call "for this
+#: task" (routers/approvals.py), never written by hand.
+TASK_RULE_EFFECT, TASK_RULE_PATTERN = "allow", "tool"
+
 
 class ApprovalRule(Base, TimestampMixin):
     """One rule that gates an agent action.
@@ -6642,17 +7478,20 @@ class ApprovalRule(Base, TimestampMixin):
     #: rules with it; a site-wide rule has no project to cascade from.
     project_id: Mapped[int | None] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The one task it is for. It applies while that task is open.
+    mission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="CASCADE"), index=True)
     #: A human label, shown in the panel and named in the decision's
     #: provenance ("denied by rule: no outbound curl").
     name: Mapped[str] = mapped_column(String(200))
-    #: One of RULE_PATTERN_TYPES.
+    #: One of RULE_PATTERN_TYPES, or TASK_RULE_PATTERN.
     pattern_type: Mapped[str] = mapped_column(String(16))
     #: The pattern itself. For argv_prefix this is a JSON array string
     #: (e.g. '["nmap"]'); for string/regex it is the literal/expression.
     #: Text, never indexed: a regex or a long literal would blow the
     #: btree key cap, and nothing looks a rule up by its pattern.
     pattern: Mapped[str] = mapped_column(Text)
-    #: One of RULE_EFFECTS.
+    #: One of RULE_EFFECTS, or TASK_RULE_EFFECT.
     effect: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="require", default="require")
     #: A disabled rule is kept but ignored -- turning a guardrail off for
@@ -6708,6 +7547,9 @@ class Approval(Base, TimestampMixin):
     command: Mapped[str | None] = mapped_column(Text)
     #: sha256(session_id | tool_name | subject). The dedupe/lookup key.
     subject_key: Mapped[str] = mapped_column(String(64), index=True)
+    #: The proof a `run_poc_script` approval is for (app/pocapproval.py).
+    poc_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pocs.id", ondelete="CASCADE"), index=True)
     #: The rule that fired, if one did. SET NULL: a deleted rule must not
     #: erase the record of the decision it caused.
     rule_id: Mapped[int | None] = mapped_column(
@@ -6751,8 +7593,73 @@ class ToolPolicy(Base, TimestampMixin):
 
     name: Mapped[str] = mapped_column(String(128), primary_key=True)
     require_approval: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    #: False: no agent and no MCP client may call it.
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true")
     updated_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+
+class ToolCallDay(Base):
+    """How often one agent called one tool on one day. See app/toolstats.py."""
+    __tablename__ = "tool_call_days"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    #: Its name in the catalog, whichever surface called it.
+    tool: Mapped[str] = mapped_column(String(128), primary_key=True)
+    #: assistant | slack | mission | session | mcp
+    agent: Mapped[str] = mapped_column(String(16), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: Of `calls`, those that answered an error. Not measured for `mcp`.
+    failed: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class McpServer(Base, TimestampMixin):
+    """Somebody else's MCP server whose tools our agents may be given.
+
+    See app/mcpclient.py for what is and is not trusted about one.
+    """
+    __tablename__ = "mcp_servers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: Part of every tool's name, so it never changes.
+    slug: Mapped[str] = mapped_column(String(20), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    url: Mapped[str] = mapped_column(String(500))
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false")
+    #: Keys of `mcpclient.AGENTS`.
+    agents: Mapped[list] = mapped_column(JSON, nullable=False)
+    #: The header its key is sent in, and the key: see app/secretcrypto.py.
+    header: Mapped[str] = mapped_column(String(64), nullable=False)
+    secret: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    secret_enc: Mapped[str | None] = mapped_column(Text)
+    enc_alg: Mapped[str | None] = mapped_column(String(64))
+    enc_key_id: Mapped[str | None] = mapped_column(String(64))
+    #: What it offered when a site admin last asked.
+    tools: Mapped[list | None] = mapped_column(JSON)
+    tools_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Null once it has worked again.
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+
+
+class ProjectMcpServer(Base):
+    """An admin of this project allowed its data to be sent to this server."""
+    __tablename__ = "project_mcp_servers"
+
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    server_id: Mapped[int] = mapped_column(
+        ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True, index=True)
+    allowed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    allowed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class ToolConfirmation(Base):
@@ -7134,3 +8041,90 @@ class SkillCall(Base):
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True)
+
+
+#: What `TrashItem.kind` may be, and the table its record came from.
+TRASH_KINDS = {"target": "targets", "finding": "vulns", "report": "reports"}
+
+
+class TrashItem(Base):
+    """One deleted target, finding or report, until it is restored or purged.
+
+    The record itself is not in its own table any more. Its rows are in
+    `trash_rows`, where nothing that reads targets, findings or reports can
+    find them. Only `app/trash.py` touches either table.
+    """
+    __tablename__ = "trash_items"
+    __table_args__ = (
+        UniqueConstraint("kind", "root_id", name="uq_trash_items_kind_root"),
+        Index("ix_trash_items_project_deleted", "project_id", "deleted_at"),
+        Index("ix_trash_items_state_deleted", "state", "deleted_at"),
+        Index("ix_trash_items_parent", "parent_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"))
+    #: A key of TRASH_KINDS.
+    kind: Mapped[str] = mapped_column(String(16))
+    #: The id the record had, and gets back.
+    root_id: Mapped[int] = mapped_column(Integer)
+    #: Host name or title.
+    name: Mapped[str] = mapped_column(Text)
+    #: A finding's target, followed when that target is merged into another.
+    parent_id: Mapped[int | None] = mapped_column(Integer)
+    parent_name: Mapped[str | None] = mapped_column(Text)
+    #: trashed, or being worked on: moving | discarding | restoring | purging.
+    state: Mapped[str] = mapped_column(
+        String(12), default="trashed", server_default="trashed")
+    deleted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now())
+    deleted_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    deleted_by: Mapped[str | None] = mapped_column(String(128))
+    #: person | chat | session | mcp | api_key, and which one.
+    via: Mapped[str] = mapped_column(String(16))
+    via_detail: Mapped[str | None] = mapped_column(String(200))
+    reason: Mapped[str | None] = mapped_column(Text)
+    #: The project was closed out: it goes at the next purge.
+    closed_out: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false())
+    #: For the worker: why it is purged, or who is restoring it.
+    note: Mapped[str | None] = mapped_column(String(300))
+    #: {table: rows} held, and what a restore could not put back.
+    counts: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    lost: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    #: Why the last background attempt at it failed.
+    error: Mapped[str | None] = mapped_column(Text)
+
+    @property
+    def target_id(self) -> int | None:
+        """The host it is about, for a conversation held to one host."""
+        return self.root_id if self.kind == "target" else self.parent_id
+
+
+class TrashRow(Base):
+    """One row of a trashed record, as the database wrote it.
+
+    Sealed columns are still sealed, and a secret stored in the clear is in
+    the clear here too. Never returned by any route.
+    """
+    __tablename__ = "trash_rows"
+    __table_args__ = (Index("ix_trash_rows_item", "item_id", "tbl", "pk"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    item_id: Mapped[int] = mapped_column(
+        ForeignKey("trash_items.id", ondelete="CASCADE"))
+    #: Its table, or `~table.column` for a reference from a row that stayed.
+    tbl: Mapped[str] = mapped_column(String(80))
+    pk: Mapped[int] = mapped_column(BigInteger)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
+
+# Findings are held until validated. Installed with the models, so there
+# is no way to query or insert one without the rule in place.
+from . import holding  # noqa: E402
+
+holding.install()

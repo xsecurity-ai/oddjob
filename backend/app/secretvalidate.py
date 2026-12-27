@@ -58,7 +58,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import audit, roe
+from . import audit, holding, roe
 from .models import AgentTask, FindingSecret, Project, Target, User, Vuln
 from .secretdetector import canonical_detector
 from .taskqueue import PRIORITY_HIGH
@@ -336,7 +336,8 @@ def release_refusal(project: Project | None, t: AgentTask) -> str | None:
 async def _finding(session: AsyncSession, t: AgentTask
                    ) -> tuple[Vuln, Target, FindingSecret] | None:
     vid = task_vuln_id(t)
-    v = await session.get(Vuln, vid) if vid else None
+    v = (await session.get(Vuln, vid, execution_options=holding.SEE)
+         if vid else None)
     if v is None:
         return None
     tg = await session.get(Target, v.target_id)
@@ -423,7 +424,9 @@ def _triaged_by_person(v: Vuln) -> bool:
     (#533) -- by a person, since no tool set triage then.
     """
     by = v.triage_by or ""
-    if by.startswith(VALIDATOR_TRIAGE_PREFIX):
+    # A validator's own, or the AI triage pass's (app/agent/triage.py): a
+    # verdict from the issuer outranks a model's reading.
+    if by.startswith((VALIDATOR_TRIAGE_PREFIX, "ai:")):
         return False
     if by:
         return True

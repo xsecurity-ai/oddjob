@@ -181,6 +181,16 @@ attribution is owed for this content; it is noted here for completeness.
 Decepticon's own sandbox runtime and has no equivalent surface in
 Oddjob's task model.
 
+Ghost web and file share checks
+-------------------------------
+The Ghost's `params`, `xss`, `jwt`, `jwt_active`, `graphql` and `smb_shares`
+checks (`ghost/internal/tasks/`) are Oddjob's own code and add no dependency.
+The idea of offering them came from HexStrike AI (MIT,
+https://github.com/0x4m4/hexstrike-ai), and confirming script injection in a
+browser is what Dalfox (MIT, https://github.com/hahwul/dalfox) does. No code or
+word list was copied from either. Arjun (AGPL-3.0), x8 (GPL-3.0) and jwt_tool
+(GPL-3.0) do similar work; they are not used, bundled or derived from.
+
 ## backend/skills/stx-*
 
 The `stx-*` built-in skills are adapted from **Strix**
@@ -194,8 +204,106 @@ destructive steps and references to Strix's own tools were left out. No
 NOTICE file accompanied the upstream commit. The full license text is this
 repository's own `LICENSE` file.
 
+## backend/app/repos/checks/catalog
+
+The built-in AI source checks and the semgrep rules under `semgrep/` are
+from **agentgg-agents** (https://github.com/agentgg-dev/agentgg-agents),
+commit `fe259ff1ba2470ace2cec87feeca52a511d57f17`. They are **modified**:
+`scripts/import-source-checks.py` leaves out the checks for secrets and a few
+others (`SOURCE.json` lists each with the reason), drops fields that Oddjob
+does not use, and rewrites the patterns that need lookarounds. MIT License:
+
+MIT License
+
+Copyright (c) 2026 agentgg and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The order of work in `backend/app/repos/review.py` (preconditions first, a
+session for each batch, then a second reading that tries to disprove) follows
+**agentgg** (https://github.com/agentgg-dev/agentgg), Apache License 2.0,
+Copyright 2026 The agentgg Authors. None of its code is included, and it is
+neither run nor downloaded.
+
 Natural Earth
 -------------
 `frontend/src/assets/geo/states.json` and `cities.json` are simplified from the
 Natural Earth 1:10m state/province lines and populated places (v5.1.2,
 https://www.naturalearthdata.com), which are in the public domain.
+
+---
+
+## backend/skills: secskills
+
+These skills draw on **secskills** (https://github.com/trilwu/secskills),
+commit `ca53957`. They are rewritten for Oddjob: its tools, its approval
+rules and its limits. `browser-extension-review`, `dcp-cloud-k8s-rbac-abuse`, `kerberos-delegation`, `mcp-server-review`, `network-protocol-reversing`, `obfuscated-javascript`, `patch-diff`, `serverless-functions`, `thick-client-testing`, `third-party-code-review`, `web-backdoor-review`.
+
+```
+MIT License
+
+Copyright (c) 2025 Tri Luu
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## backend/skills: getsentry/skills
+
+The review section of `dcp-cicd-github-actions-injection`, and the rule in
+`code-audit` and `finding-evidence` that a finding needs both a weakness and
+input an attacker controls, draw on **getsentry/skills**
+(https://github.com/getsentry/skills), commit `6bc9c0e`, Copyright 2025
+Functional Software, Inc. dba Sentry. Apache License 2.0, the same terms as
+this repository's LICENSE. The text is **modified**: rewritten and shortened.
+
+---
+
+## ghidra/ (the optional worker image)
+
+The image built from `ghidra/Dockerfile` contains an unmodified copy, with parts
+removed, of **Ghidra** 12.2 (https://github.com/NationalSecurityAgency/ghidra),
+by the National Security Agency, Apache License 2.0. For arm64 its decompiler is
+compiled from the source in the same release. Ghidra's `LICENSE` and
+`licenses/`, which cover the third-party libraries and icons inside it, are kept
+in the image under `/opt/ghidra`. Its `GPL/` directory (the GNU demangler and the
+DMG reader) is **removed** and is not distributed. Some icons inside Ghidra's own
+jars are under the LGPL; they are not used by a headless run.
+
+The base image is Eclipse Temurin, OpenJDK under the GNU General Public License
+version 2 with the Classpath Exception, on Ubuntu. Both are separate programs
+that this repository does not link into. No part of the image is in the Oddjob
+or Ghost images.
