@@ -289,3 +289,21 @@ input an attacker controls, draw on **getsentry/skills**
 (https://github.com/getsentry/skills), commit `6bc9c0e`, Copyright 2025
 Functional Software, Inc. dba Sentry. Apache License 2.0, the same terms as
 this repository's LICENSE. The text is **modified**: rewritten and shortened.
+
+---
+
+## ghidra/ (the optional worker image)
+
+The image built from `ghidra/Dockerfile` contains an unmodified copy, with parts
+removed, of **Ghidra** 12.2 (https://github.com/NationalSecurityAgency/ghidra),
+by the National Security Agency, Apache License 2.0. For arm64 its decompiler is
+compiled from the source in the same release. Ghidra's `LICENSE` and
+`licenses/`, which cover the third-party libraries and icons inside it, are kept
+in the image under `/opt/ghidra`. Its `GPL/` directory (the GNU demangler and the
+DMG reader) is **removed** and is not distributed. Some icons inside Ghidra's own
+jars are under the LGPL; they are not used by a headless run.
+
+The base image is Eclipse Temurin, OpenJDK under the GNU General Public License
+version 2 with the Classpath Exception, on Ubuntu. Both are separate programs
+that this repository does not link into. No part of the image is in the Oddjob
+or Ghost images.

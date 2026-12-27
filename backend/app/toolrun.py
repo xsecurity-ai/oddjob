@@ -36,6 +36,7 @@ from .models import (
     Agent,
     ApiKey,
     Base,
+    Binary,
     BrowserSession,
     Category,
     CloudAccount,
@@ -194,6 +195,7 @@ ENTITIES: dict[str, Entity] = {
     "shell session": Entity(ShellSession, _own(ShellSession), lambda r: f"shell {r.id}"),
     "WAF observation": Entity(TargetWafObservation, _own(TargetWafObservation),
                               lambda o: _s(o.endpoint)),
+    "program": Entity(Binary, _own(Binary), lambda b: _s(b.name)),
     # A ghost's row changes with every heartbeat.
     "ghost": Entity(Agent, _own(Agent), lambda a: f"{a.name} ({a.status})",
                     stamp=("name", "platform", "created_at")),

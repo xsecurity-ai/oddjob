@@ -53,6 +53,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       ghost: ${{ steps.f.outputs.ghost }}
+      ghidra: ${{ steps.f.outputs.ghidra }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,6 +79,7 @@ jobs:
              || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "no usable base ref; treating everything as changed"
             echo "ghost=true" >> "$GITHUB_OUTPUT"
+            echo "ghidra=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(git diff --name-only "$BASE" "${{ github.sha }}")
@@ -90,6 +92,14 @@ jobs:
             echo "ghost=true" >> "$GITHUB_OUTPUT"
           else
             echo "ghost=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The worker, the server's half of what they say to each other, and
+          # the container it runs in.
+          if echo "$files" | grep -qE \
+              '^(ghidra/|backend/app/binaries\.py$|docker-compose\.yml$|\.github/workflows/ci\.yml$)'; then
+            echo "ghidra=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ghidra=false" >> "$GITHUB_OUTPUT"
           fi
 
   # The ~60 backend suites, sharded five ways so they run on five runners in
@@ -823,6 +833,32 @@ jobs:
           fi
           echo "all ghost build jobs passed"
 
+  # The optional Ghidra worker: built, then run as the compose file runs it on
+  # two programs compiled here. Not a required check, so it may be skipped.
+  ghidra-image:
+    name: ghidra worker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: changes
+    if: needs.changes.outputs.ghidra == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      # No layer cache: this runs only when the worker changes, and the layers
+      # would push everything else out of the repository's 10 GB.
+      - name: Build the worker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v6
+        with:
+          context: ./ghidra
+          load: true
+          tags: oddjob-ghidra:local
+      - name: It reads a program, and reaches nothing
+        run: uv run --project backend --locked python ghidra/test/check.py
+
   docker:
     name: image builds and the stack comes up
     runs-on: ubuntu-latest
@@ -1170,4 +1206,11 @@ jobs:
         uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
         with:
           dockerfile: ghost/Dockerfile
+          config: .hadolint.yaml
+
+      - name: Ghidra worker image
+        if: '!cancelled()'
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: ghidra/Dockerfile
           config: .hadolint.yaml

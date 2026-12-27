@@ -102,6 +102,20 @@ updates:
     commit-message:
       prefix: "deps(ci)"
 
+  # The Ghidra worker's base images. Ghidra itself is pinned by hand in
+  # ghidra/Dockerfile, with the SHA-256 its release publishes.
+  - package-ecosystem: docker
+    directory: /ghidra
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    labels: [dependencies]
+    commit-message:
+      prefix: "deps(ghidra)"
+
   # The agent's Go module. It was missing entirely — the one component
   # that runs on someone else's network had no dependency updates at
   # all, which is the opposite of the order you would choose.

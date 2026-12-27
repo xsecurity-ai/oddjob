@@ -199,7 +199,7 @@ WRITES: dict[str, object] = {
     # Fetches nothing: it is there for a person to confirm.
     "add_repository": "record",
     **dict.fromkeys(("scan_repository", "estimate_source_checks",
-                     "link_exploration_steps"), "record"),
+                     "link_exploration_steps", "analyze_binary"), "record"),
     # sends traffic, inside the scope only
     "enumerate_domains": "scan",
     "get_test_session": "scan",
@@ -1970,6 +1970,9 @@ UNATTENDED = {
     "record_fact", "add_note", "add_finding", "add_logbook_entry",
     "add_exploration_step", "add_waf_observation", "mark_login_page",
     "tag_items", "run_fingerprints",
+    # has the Ghidra container read a program a person uploaded, once per file:
+    # nothing is run, nothing is sent, and the answer is kept
+    "analyze_binary",
 }
 
 

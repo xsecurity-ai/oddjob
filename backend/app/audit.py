@@ -541,6 +541,9 @@ class AuditTrail(BaseHTTPMiddleware):
         started = time.perf_counter()
         response = await call_next(request)
         elapsed = int((time.perf_counter() - started) * 1000)
+        # The Ghidra worker asking every few seconds, and nothing waiting.
+        if path == "/api/ghidra/next" and response.status_code == 204:
+            return response
 
         try:
             user = getattr(request.state, "audit_actor", None)

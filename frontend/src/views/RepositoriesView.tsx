@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Box, Button, Typography } from '@mui/material'
+import { lazy, Suspense, useState } from 'react'
+import { Box, Button, Tab, Tabs, Typography } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
 import { AddRepositoryDialog } from '../components/RepositoryDialogs'
@@ -9,7 +9,9 @@ import type { ColumnDef } from '../lib/columns'
 import {
   ACCESS_LABEL, PROVIDER_LABEL, STATUS_LABEL, openRepository, repositoriesApi, shortCommit, type RepositoryRow,
 } from '../lib/repositories'
-import { useRouteParam } from '../lib/route'
+import { push, useRouteParam } from '../lib/route'
+
+const Binaries = lazy(() => import('../components/Binaries').then((m) => ({ default: m.Binaries })))
 
 const columns: ColumnDef<RepositoryRow>[] = [
   { field: 'name', headerName: 'Repository', flex: 1, minWidth: 220, valueGetter: (v, r) => [r.owner, v].filter(Boolean).join('/') },
@@ -27,12 +29,19 @@ const columns: ColumnDef<RepositoryRow>[] = [
 export function RepositoriesView({ project }: { project: string | null }) {
   const { canWrite } = useAuth()
   const id = Number(useRouteParam('expand')) || null
+  const binaries = useRouteParam('tab') === 'binaries'
   const [adding, setAdding] = useState(false)
-  const q = useQuery({ queryKey: ['repositories', project], queryFn: () => repositoriesApi.list(project!), enabled: !!project })
+  const q = useQuery({ queryKey: ['repositories', project], queryFn: () => repositoriesApi.list(project!), enabled: !!project && !binaries })
   if (!project) return <Typography sx={{ p: 2 }} color="text.secondary">Choose a project to see its repositories.</Typography>
   return (
   <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-    {id ? <RepositoryDetails key={id} id={id} onClose={closeRepository} />
+    {!id && <Tabs value={binaries ? 'binaries' : 'repositories'} aria-label="Source and programs" sx={{ minHeight: 36, borderBottom: 1, borderColor: 'divider' }}
+      onChange={(_, t) => push({ view: 'repositories', project, tab: t === 'binaries' ? t : undefined })}>
+      <Tab value="repositories" label="Repositories" sx={{ minHeight: 36 }} />
+      <Tab value="binaries" label="Binaries" sx={{ minHeight: 36 }} />
+    </Tabs>}
+    {binaries ? <Suspense fallback={null}><Binaries project={project} id={id} /></Suspense>
+      : id ? <RepositoryDetails key={id} id={id} onClose={closeRepository} />
       : <DataTable rows={q.data ?? []} columns={columns as ColumnDef[]} loading={q.isLoading} error={q.error} tableId="repositories" project={project}
         initialSort={{ field: 'name', sort: 'asc' }} onRowClick={(r: RepositoryRow) => openRepository(project, r.id)}
         extraActions={canWrite(project) && <Button size="small" variant="outlined" onClick={() => setAdding(true)}>Add repository</Button>} />}

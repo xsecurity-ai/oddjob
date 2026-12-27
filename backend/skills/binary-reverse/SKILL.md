@@ -7,7 +7,7 @@ triggers:
   - fingerprint:.apk
   - fingerprint:.asar
 roe_tier: recon
-version: "2.0.0"
+version: "2.1.0"
 ---
 
 # Reverse engineering a program
@@ -16,10 +16,11 @@ version: "2.0.0"
 A behavior matters to a finding and only the shipped file can answer it. Examples: how a client builds a token, which hosts it calls, whether an update is signature-checked.
 
 ## Say what can be done here
-Oddjob does not open, unpack or run binaries, and Ghosts have no task for it. There are two ways to do the work:
+Oddjob never runs a program, and Ghosts have no task for one. There are three ways to do the work:
 
-1. **A reverse engineering MCP server is connected.** The assistant drives it.
-2. **None is connected.** A person runs the tools and you guide the reading and record the results.
+1. **Native programs: Oddjob's own Ghidra.** `list_binaries` shows the uploaded programs and whether it is connected. If so, follow `ghidra`.
+2. **A reverse engineering MCP server is connected.** The assistant drives it. Use it for the formats Ghidra is not the tool for, below.
+3. **Neither.** A person runs the tools and you guide the reading and record the results.
 
 ## Is a server connected?
 Tools from connected servers have names starting with `ext_`, then the server's short name. Look for one that decompiles, lists strings or opens a file. If you see none, either no server exists or this project may not use it. Say so once and go on without it. A site administrator adds a server under MCP servers, by HTTPS address, and a project administrator then allows it.
@@ -54,7 +55,7 @@ readelf -d client.bin | grep NEEDED           # Linux libraries
 
 | File | Open with |
 |---|---|
-| Native program | Ghidra: see `ghidra` |
+| Native program | `analyze_binary`: see `ghidra` |
 | .NET | ILSpy |
 | Java, Android | jadx: see `dcp-mobile-android` |
 | Electron | Unpack `app.asar`: see `electron-fuses` |

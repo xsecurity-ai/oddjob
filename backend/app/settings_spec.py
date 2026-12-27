@@ -568,8 +568,9 @@ SPEC = [
      "label": "Repository source code and models", "type": "select",
      "options": ["configured", "local", "never"], "default": "configured",
      "help": "Which models may read files of the repositories pulled into a "
-             "project. Configured: the model set above, wherever it runs, and "
-             "MCP clients. Local: only the local provider. Never: no model; "
+             "project, and programs decompiled in it. Configured: the model set "
+             "above, wherever it runs, and MCP clients. Local: only the local "
+             "provider. Never: no model; "
              "people can still browse. Findings quote file names and may quote "
              "a line, and are not covered by this."},
 
@@ -699,6 +700,18 @@ SPEC = [
      "help": "Sends the names and versions of a repository's dependencies to "
              "osv.dev, and nothing else: no code, project or client name. "
              "Off lists dependencies without checking them."},
+    # ------------------------------------------------------------ binaries
+    {"key": "binaries.max_mb", "group": "Binaries",
+     "label": "Largest program file (MB)", "type": "number", "default": 100,
+     "help": "For programs uploaded for Ghidra to read. At most 500."},
+    {"key": "binaries.quota_gb", "group": "Binaries",
+     "label": "Space for all program files (GB)", "type": "number", "default": 5,
+     "help": "They are kept in the database. Over this total, new ones are "
+             "refused until something is deleted."},
+    {"key": "binaries.minutes", "group": "Binaries",
+     "label": "Longest analysis (minutes)", "type": "number", "default": 30,
+     "help": "5 to 240. Functions Ghidra did not reach in time are counted, and "
+             "the rest is kept."},
 ]
 
 # Per-source amass API keys, one write-only secret each. Generated from

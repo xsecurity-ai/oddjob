@@ -189,6 +189,7 @@ async def seed(s, entity, pid):
             "contact": lambda: m.ProjectContact(name=f"Contact {n}", **own),
             "shell session": lambda: m.ShellSession(**own),
             "browser session": lambda: m.BrowserSession(**own),
+            "program": lambda: m.Binary(name=f"p{n}", status="done", **own),
             "WAF observation": lambda: m.TargetWafObservation(endpoint=f"https://{host}/", **on, **own),
             "ghost": lambda: m.Agent(name=f"g{n}", callback_key_hash="x", **own),
             "category": lambda: m.Category(name=f"Cat {n}", slug=f"cat-{n}"),

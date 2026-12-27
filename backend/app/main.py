@@ -29,6 +29,7 @@ from .routers import (
     approvals,
     audit,
     auth,
+    binaries,
     browser_sessions,
     bulk,
     bulkread,
@@ -954,7 +955,7 @@ setup_tracing(app, metrics_enabled=_metrics_on)
 
 for r in (auth.router, google.router, magic.router, projects.router, targets.router,
           services.router, findings.router, credentials.router, software.router,
-          repositories.router,
+          repositories.router, binaries.router, binaries.worker,
           sourcechecks.router,
           explore.router, exploration.router, planner.router, actions.router,
           settings.router, trash.router, skills.router, facts.router, overview.router,

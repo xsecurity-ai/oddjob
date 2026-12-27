@@ -75,7 +75,7 @@ log = logging.getLogger("oddjob.missions")
 WRITE_TOOLS = frozenset({
     "task_ghost", "run_skill", "record_fact", "add_note", "add_finding",
     "add_logbook_entry", "add_exploration_step", "add_waf_observation",
-    "mark_login_page", "tag_items", "run_fingerprints",
+    "mark_login_page", "tag_items", "run_fingerprints", "analyze_binary",
 })
 #: The read tools, also by name. Not here: anything handing back captured
 #: traffic, raw task arguments (they carry stored logins), credential or
@@ -93,6 +93,8 @@ READ_TOOLS = frozenset({
     "project_timeline", "list_logbook", "logbook_check", "list_fingerprint_rules",
     "software_exposure", "software_guide", "list_known_software",
     "get_software_intel", "web_research", "target_dossier",
+    "list_binaries", "binary_overview", "binary_functions", "read_function",
+    "binary_strings",
 })
 
 #: What still runs on a mission's last turn: writing down what it learned.
