@@ -176,7 +176,7 @@ async def plant():
 PID, BY = asyncio.run(plant())
 # A person triages the Gemini finding a false positive BEFORE any check.
 st, _ = call(f"/api/vulns/{BY['Gemini']}/triage", "PATCH",
-             {"triage": "false_positive", "note": "test fixture, not a key"},
+             {"triage": "verified_benign", "note": "test fixture, not a key"},
              token=admin)
 check("a person triages one finding", st == 200, st)
 
@@ -268,9 +268,9 @@ check("the Gemini key is handed over under the rule its validator keys on",
       # Never echo `rel`: it is the release response, value included.
       rel.get("detector") == "np.google.5")
 st, d = call(f"/api/vulns/{BY['Gemini']}", token=admin)
-check("live, but a person's false positive STANDS",
+check("live, but a person's verified benign STANDS",
       ((d or {}).get("secret_validation_detail") or {}).get("live") == "yes"
-      and d.get("triage") == "false_positive" and d.get("triage_by") == "root",
+      and d.get("triage") == "verified_benign" and d.get("triage_by") == "root",
       (d.get("triage"), d.get("triage_by")))
 
 T3 = tick(40000.0)["queued"]

@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import assetscan, audit, cvss, redact
+from .. import assetscan, audit, cvss, holding, redact
 from ..agent.accounting import llm_call_from_reply, usage_breakdown, usage_totals
 from ..agent.llmcontent import add_call
 from ..agent.providers import anthropic_chat, explain, openai_chat
@@ -644,7 +644,8 @@ async def _by_line(s: AsyncSession, repo_id: int, target_id: int, path: str,
     return (await s.execute(select(Vuln).where(
         Vuln.target_id == target_id, Vuln.repository_id == repo_id,
         Vuln.external_id == f"{SCANNER}:{fingerprint(repo_id, path, quote)}"[:128])
-        )).scalar_one_or_none()
+        # One remembered as a false positive is hidden, and is the answer here.
+        .execution_options(**holding.SEE))).scalar_one_or_none()
 
 
 async def _second_stage(s: AsyncSession, r: RepositoryReview, repo: Repository) -> None:

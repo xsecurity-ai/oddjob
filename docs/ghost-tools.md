@@ -236,12 +236,11 @@ happen.
 
 ### Run them as things are found
 
-Five standing orders queue these checks. All are off by default. The kitchen sink
+Four standing orders queue these checks. All are off by default. The kitchen sink
 does not turn them on.
 
 | Order | Field | Runs when |
 |---|---|---|
-| **Find hidden parameters** | `auto_params` | a crawl finds a page |
 | **Check GraphQL endpoints** | `auto_graphql` | a GraphQL address is seen |
 | **List Windows file shares** | `auto_shares` | port 445 is open |
 | **Confirm script injection** | `auto_xss` | a page has parameters |

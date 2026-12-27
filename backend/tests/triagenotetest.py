@@ -109,12 +109,12 @@ check("an untriaged finding carries no note, by or at",
       == (None, None, None), str(x)[:300])
 NOTE = "untested by policy: DoS checks barred by RoE"
 st, r = call(f"/api/vulns/{vid}/triage", "PATCH",
-             {"triage": "false_positive", "note": NOTE}, token=admin)
+             {"triage": "verified_benign", "note": NOTE}, token=admin)
 check("PATCH with a note succeeds",
       st == 200 and r.get("changed") == 1 and r.get("noted") == 0, f"{st} {r}")
 x = one(vid)
 check("GET returns the verdict AND the note",
-      x.get("triage") == "false_positive" and x.get("triage_note") == NOTE,
+      x.get("triage") == "verified_benign" and x.get("triage_note") == NOTE,
       str(x)[:300])
 check("...with who and when", x.get("triage_by") == "root" and x.get("triage_at"),
       f"{x.get('triage_by')} {x.get('triage_at')}")
@@ -126,7 +126,7 @@ print("\n== a note-only update ==")
 first_at = x["triage_at"]
 time.sleep(1.1)
 st, r = call(f"/api/vulns/{vid}/triage", "PATCH",
-             {"triage": "false_positive", "note": "re-checked: catch-all 200s"},
+             {"triage": "verified_benign", "note": "re-checked: catch-all 200s"},
              token=admin)
 check("the same verdict with a new note is noted, not changed",
       st == 200 and r.get("changed") == 0 and r.get("noted") == 1, f"{st} {r}")
@@ -136,12 +136,12 @@ check("...the new note is stored and the time moved",
       and x.get("triage_at") != first_at, f"{x.get('triage_note')} {x.get('triage_at')}")
 at2 = x["triage_at"]
 st, r = call(f"/api/vulns/{vid}/triage", "PATCH",
-             {"triage": "false_positive", "note": "re-checked: catch-all 200s"},
+             {"triage": "verified_benign", "note": "re-checked: catch-all 200s"},
              token=admin)
 check("re-sending the same note is a no-op",
       st == 200 and r.get("changed") == 0 and r.get("noted") == 0, f"{st} {r}")
 st, r = call(f"/api/vulns/{vid}/triage", "PATCH",
-             {"triage": "false_positive", "note": "   "}, token=admin)
+             {"triage": "verified_benign", "note": "   "}, token=admin)
 check("a whitespace-only note counts as none",
       st == 200 and r.get("noted") == 0, f"{st} {r}")
 x = one(vid)
@@ -156,7 +156,7 @@ details = {e["detail"] for e in mine}
 check("both the first note and the note-only update are on it",
       {NOTE, "re-checked: catch-all 200s"} <= details, mine[:3])
 check("...the note-only one says so",
-      any(e["summary"].endswith("triage note (false_positive)") for e in mine),
+      any(e["summary"].endswith("triage note (verified_benign)") for e in mine),
       [e["summary"] for e in mine])
 
 print("\n== a new verdict replaces the reason ==")

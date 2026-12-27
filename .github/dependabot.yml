@@ -25,7 +25,6 @@ updates:
     groups:
       backend-minor-and-patch:
         update-types: [minor, patch]
-    labels: [dependencies, backend]
     commit-message:
       prefix: "deps(backend)"
 
@@ -78,7 +77,6 @@ updates:
       # Majors only: 9.x minors and patches still arrive once we go.
       - dependency-name: "@tanstack/react-table"
         update-types: [version-update:semver-major]
-    labels: [dependencies, frontend]
     commit-message:
       prefix: "deps(frontend)"
 
@@ -98,7 +96,6 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-    labels: [dependencies, ci]
     commit-message:
       prefix: "deps(ci)"
 
@@ -112,7 +109,6 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 2
-    labels: [dependencies]
     commit-message:
       prefix: "deps(ghidra)"
 
@@ -129,7 +125,6 @@ updates:
     groups:
       base-images:
         patterns: ["*"]
-    labels: [dependencies]
     commit-message:
       prefix: "deps(images)"
 
@@ -185,6 +180,5 @@ updates:
       # to the same one.
       - dependency-name: "github.com/praetorian-inc/titus"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
-    labels: [dependencies, ghost]
     commit-message:
       prefix: "deps(ghost)"

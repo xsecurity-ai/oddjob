@@ -180,6 +180,8 @@ def _before_flush(session: Session, _ctx, _instances) -> None:
     if not fresh:
         _queue_triage(session, [o for o in session.new if isinstance(o, Vuln)])
         return
+    _remember_dismissed(session, fresh)
+    fresh = [v for v in fresh if v.validation_state is None]
     if ORIGIN.get() == "person" or not enabled():
         _queue_triage(session, fresh)
         return
@@ -204,6 +206,27 @@ def _before_flush(session: Session, _ctx, _instances) -> None:
                     "published without validation: no model was configured, "
                     "or no Ghost able to run a sandboxed script was online")
     _queue_triage(session, fresh)
+
+
+def _remember_dismissed(session: Session, fresh: list) -> None:
+    """A tool found again what is in the trash as a false positive: hide it.
+
+    Only a tool, which a scan somebody imported is too: `scanner_severity` is
+    the severity a tool read. A person or a model that files a finding has
+    something to say, and one that vanished as they did would look like a fault.
+    """
+    from .models import utcnow
+    from .trash import REMEMBERED, dismissed_again
+    if ORIGIN.get() is not None:
+        fresh = [v for v in fresh if v.scanner_severity is not None]
+    with session.no_autoflush:
+        again = dismissed_again(session, fresh)
+    for v in again:
+        v.validation_state = v.triage = FALSE_POSITIVE
+        v.validation_reason = v.triage_note = (
+            "found again by a scan. The same finding is in the trash as a "
+            "false positive; restore that one if it is real")
+        v.triage_by, v.triage_at = REMEMBERED, utcnow()
 
 
 def _queue_triage(session: Session, new: list) -> None:

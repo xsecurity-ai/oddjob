@@ -81,6 +81,7 @@ from app.models import (
 from app.redact import args as shown_args
 from app.routers.agents import TASK_KINDS
 
+#: What the Ghost runs. `params` is only ever asked for by a person.
 NEW = {"params", "xss", "jwt", "jwt_active", "graphql", "smb_shares"}
 
 print("--- what an address is worth checking for ---")
@@ -91,10 +92,9 @@ def kinds(url, method="GET", status=200, ctype="text/html", crawled=True, req=No
 
 
 U = "https://web.acme.example"
-check("a page is searched for parameters", kinds(U + "/a") == {"params"})
-check("a page with parameters is tried for script injection as well",
-      kinds(U + "/a?q=1") == {"params", "xss"})
-check("a JSON answer cannot run script", kinds(U + "/a?q=1", ctype="application/json") == {"params"})
+check("a page without parameters is not worth a check of its own", not kinds(U + "/a"))
+check("a page with parameters is tried for script injection", kinds(U + "/a?q=1") == {"xss"})
+check("a JSON answer cannot run script", not kinds(U + "/a?q=1", ctype="application/json"))
 check("an address nobody fetched is not a page yet", not kinds(U + "/a?q=1", crawled=False))
 check("nor is one that failed", not kinds(U + "/a?q=1", status=404))
 check("nor a POST", not kinds(U + "/a?q=1", method="POST"))
@@ -105,13 +105,13 @@ check("...unless it is not there", not kinds(U + "/graphql", status=404))
 check("a URL that is not http is left alone", not kinds("ftp://web.acme.example/a?q=1"))
 
 
-def key(url, kind="params", **kw):
+def key(url, kind="xss", **kw):
     return next(f.key for f in webscans.classify(url, "GET", 200, "text/html", True, **kw)
                 if f.kind == kind)
 
 
-check("two records of one page are one page", key(U + "/item/12") == key(U + "/item/9999"))
-check("...and two pages are two", key(U + "/item/a") != key(U + "/item/b"))
+check("two records of one page are one page", key(U + "/item/12?q=1") == key(U + "/item/9999?q=1"))
+check("...and two pages are two", key(U + "/item/a?q=1") != key(U + "/item/b?q=1"))
 check("a new parameter is a new thing to try",
       key(U + "/a?q=1", "xss") != key(U + "/a?q=1&p=2", "xss"))
 check("a new value is not", key(U + "/a?q=1", "xss") == key(U + "/a?q=2", "xss"))
@@ -140,7 +140,7 @@ check("a second login with the same sort of token is not a new thing to check",
 check("a token with other claims is", key(U + "/me", "jwt", request=req)
       != key(U + "/me", "jwt", request=req.replace(T1, jwt("1", admin=True))))
 check("a token only seen in an answer is read and not replayed",
-      kinds(U + "/me", resp=f'"{T1}"') == {"params", "jwt"})
+      kinds(U + "/me", resp=f'"{T1}"') == {"jwt"})
 check("one a request carried is both", {"jwt", "jwt_active"} <= kinds(U + "/me", req=req))
 check("...but not when that request was refused",
       "jwt_active" not in kinds(U + "/me", status=401, req=req))
@@ -154,22 +154,22 @@ check("reading a token is the only one the strictest ceiling allows",
       {k for k in NEW if roe.impact_refusal(k, "read_only") is None} == {"jwt"})
 check("the kitchen sink turns none of them on",
       not {k for k in KITCHEN_SINK if k in (
-          "auto_params", "auto_xss", "auto_jwt", "auto_graphql", "auto_shares")})
+          "auto_xss", "auto_jwt", "auto_graphql", "auto_shares")})
 masked = json.dumps(shown_args({"targets": [U + "/me"], "token": T1, "web_id": 4}))
 check("a token is never shown, even if one got into a task", T1 not in masked, masked)
 
 print("--- what the policy proposes ---")
 snap = Snapshot(auto_shares=True, share_hosts={"a.acme.example", "b.acme.example"},
                 tasked={("smb_shares", "a.acme.example")},
-                scans=[(1, "params", U + "/a", {}), (2, "params", U + "/b", {}),
+                scans=[(1, "xss", U + "/a", {}), (2, "xss", U + "/b", {}),
                        (3, "jwt", U + "/me", {"web_id": 9, "token_id": "x"})],
-                scan_room={"params": 1, "jwt": 5, "smb_shares": 5})
+                scan_room={"xss": 1, "jwt": 5, "smb_shares": 5})
 got = [(c.kind, c.subject, c.policy, c.row) for c in plan(snap)]
 check("shares not listed yet, and candidates up to the room there is", got == [
     ("smb_shares", "b.acme.example", "auto_shares", None),
-    ("params", U + "/a", "auto_params", 1), ("jwt", U + "/me", "auto_jwt", 3)], got)
+    ("xss", U + "/a", "auto_xss", 1), ("jwt", U + "/me", "auto_jwt", 3)], got)
 check("the gap report counts what is still owed", {(g.policy, g.outstanding) for g in gaps(snap)}
-      == {("auto_shares", 1), ("auto_params", 2), ("auto_jwt", 1)}, gaps(snap))
+      == {("auto_shares", 1), ("auto_xss", 2), ("auto_jwt", 1)}, gaps(snap))
 check("a share on its own port keeps it", (share_subject("a.acme.example", 445),
       share_subject("a.acme.example", 1445), share_subject("2001:db8::1", 1445))
       == ("a.acme.example", "a.acme.example:1445", "[2001:db8::1]:1445"))
@@ -225,7 +225,7 @@ call("/api/projects/CHECKS/scope", "POST", {"lines": ["web.acme.example", "fs.ac
 for h in ("web.acme.example", "fs.acme.example"):
     call("/api/targets?project=CHECKS", "POST", {"host": h}, token=admin)
 st, pr = call("/api/projects/CHECKS", token=admin)
-ORDERS = ("auto_params", "auto_xss", "auto_graphql", "auto_shares")
+ORDERS = ("auto_xss", "auto_graphql", "auto_shares")
 check("all are off on a new project",
       all(pr.get(f) is False for f in ORDERS) and pr.get("auto_jwt") == "off", pr)
 st, _ = call("/api/projects/CHECKS", "PATCH", {"auto_jwt": "crack"}, token=admin)
@@ -270,11 +270,11 @@ async def seed():
                              content_type="text/html", crawled=True, **kw)
             s.add(row)
             return row
-        page(web, U + "/item/1", 0)
-        page(web, U + "/item/2", 0)
+        page(web, U + "/item/1?id=1", 0)
+        page(web, U + "/item/2?id=1", 0)
         page(web, U + "/find?q=1", 0)
         page(web, U + "/api/graphql", 0)
-        page(out, "https://out.acme.example/a", 0)
+        page(out, "https://out.acme.example/a?q=1", 0)
         me = page(web, U + "/me", 0, request=req)
         s.add(Service(target_id=fs.id, port=445, protocol="tcp", state="open"))
         await s.flush()
@@ -307,18 +307,17 @@ async def rows():
 async def everything():
     check("with every order off nothing is read and nothing is queued",
           not await cycle() and not await rows())
-    call("/api/projects/CHECKS", "PATCH", {"auto_params": True}, token=admin)
+    call("/api/projects/CHECKS", "PATCH", {"auto_xss": True}, token=admin)
     await cycle()
     got = [(k, u) for k, u, _ in await tasks()]
     check("switching one on covers what was found before it, one task a page",
-          sorted(got) == [("params", U + "/find?q=1"), ("params", U + "/item/1"),
-                          ("params", U + "/me")], got)
+          sorted(got) == [("xss", U + "/find?q=1"), ("xss", U + "/item/1?id=1")], got)
     check("a page out of scope is not queued, and stays waiting",
           [r.queued_at for r in await rows() if "out." in r.url] == [None])
     check("a second cycle queues nothing", not await cycle())
 
     call("/api/projects/CHECKS", "PATCH", {
-        "auto_xss": True, "auto_graphql": True, "auto_shares": True, "auto_jwt": "active",
+        "auto_graphql": True, "auto_shares": True, "auto_jwt": "active",
         "max_impact": "read_only"}, token=admin)
     got = await cycle()
     check("a read-only engagement gets the passive token check alone", got == {"auto_jwt": 1}, got)
@@ -326,7 +325,7 @@ async def everything():
     got = await cycle()
     # The active check of the same URL is its own kind, so it is not held up.
     check("the rest follow when the ceiling allows them",
-          got == {"auto_xss": 1, "auto_graphql": 1, "auto_shares": 1, "auto_jwt": 1}, got)
+          got == {"auto_graphql": 1, "auto_shares": 1, "auto_jwt": 1}, got)
     check("nothing is left to queue", not await cycle())
     async with SessionLocal() as s:
         stored = " ".join((await s.execute(select(AgentTask.args))).scalars()) + " ".join(
@@ -334,26 +333,27 @@ async def everything():
     check("no token is stored on a task or a candidate", "eyJ" not in stored)
 
     # A task nobody collected was never sent.
-    first = next(i for k, u, i in await tasks() if k == "params" and u == U + "/item/1")
+    first = next(i for k, u, i in await tasks() if k == "xss" and u == U + "/item/1?id=1")
     async with SessionLocal() as s:
         await s.execute(update(AgentTask).where(AgentTask.id == first).values(status="cancelled"))
         await s.commit()
-    check("a cancelled task's page is offered again", await cycle() == {"auto_params": 1})
+    check("a cancelled task's page is offered again", await cycle() == {"auto_xss": 1})
 
     # The caps, by kind. Every candidate is new, none has a task.
     async with SessionLocal() as s:
         for i in range(webscans.MAX_WAITING + 20):
-            s.add(ScanCandidate(project_id=PID, kind="params", subject_key=f"k{i}",
+            s.add(ScanCandidate(project_id=PID, kind="xss", subject_key=f"k{i}",
                                 url=f"{U}/many/{i}a"))
         await s.commit()
     await cycle()
-    n = sum(1 for k, _, i in await tasks() if k == "params" and i != first)
+    n = sum(1 for k, _, i in await tasks() if k == "xss" and i != first)
     check("no more than the cap wait at once", n == webscans.MAX_WAITING, n)
     async with SessionLocal() as s:
-        room = await webscans.room(s, PID, {"params", "xss"})
-        check("room is what is left of it", room == {"params": 0, "xss": webscans.MAX_WAITING - 1},
+        room = await webscans.room(s, PID, {"xss", "graphql"})
+        check("room is what is left of it", room == {"xss": 0, "graphql": webscans.MAX_WAITING - 1},
               room)
-        await s.execute(update(AgentTask).where(AgentTask.kind == "params").values(status="done"))
+        await s.execute(update(AgentTask).where(
+            AgentTask.args.contains("/many/")).values(status="done"))
         await s.commit()
     held, webscans.MAX_PER_DAY = webscans.MAX_PER_DAY, 51
     check("nor more than a day's worth", not await cycle())

@@ -23,6 +23,7 @@ const KIND: Record<TrashKind, { label: string; color: string }> = themed(() => (
 }))
 const VIA: Record<TrashItem['via'], string> = {
   person: '', chat: 'chat', session: 'AI task', mcp: 'MCP', api_key: 'API key',
+  rule: 'the false-positive rule',
 }
 const NAMES: Record<string, string> = {
   vulns: 'findings', web_addresses: 'web pages', web_response_headers: 'headers',

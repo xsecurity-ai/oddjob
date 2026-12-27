@@ -37,14 +37,15 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
-from sqlalchemy import and_, event, func, insert, or_, select, text, update
+from sqlalchemy import and_, bindparam, event, func, insert, or_, select, text, update
+from sqlalchemy import delete as sql_delete
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
-from . import audit, workers
+from . import audit, holding, workers
 from .db import SessionLocal
 from .events import broker
 from .models import (
@@ -65,6 +66,7 @@ from .models import (
 )
 from .targetshare import in_project
 from .timeline import record
+from .triagecounts import FALSE_POSITIVE
 
 log = logging.getLogger("oddjob.trash")
 _PG = postgresql.dialect()
@@ -82,6 +84,12 @@ BATCH = 100
 #: How often what is due is looked for.
 EVERY = timedelta(hours=1)
 WARMUP = 60
+
+#: Findings one pass over the false positives takes in a transaction.
+DISMISS = 500
+#: `Vuln.triage_by` on the row that keeps a trashed false positive from being
+#: filed again. See `dismissed_again`.
+REMEMBERED = "trash"
 
 MODELS = {"target": Target, "finding": Vuln, "report": Report}
 #: Rows that repeat another row's text without a key to it: (table, column, of).
@@ -492,13 +500,14 @@ async def busy(session: AsyncSession, target_ids: list[int]) -> bool:
 
 def _source(via: tuple[str, str | None]) -> str:
     return {"chat": "agent", "session": "agent", "mcp": "mcp",
-            "api_key": "api"}.get(via[0], "ui")
+            "api_key": "api", "rule": "backend"}.get(via[0], "ui")
 
 
 def _said(via: tuple[str, str | None]) -> str:
     return {"person": "a person", "chat": "the assistant in chat",
             "session": "an agentic session", "mcp": "MCP key",
-            "api_key": "API key"}[via[0]] + (f" {via[1]}" if via[1] else "")
+            "api_key": "API key",
+            "rule": "the false-positive rule"}[via[0]] + (f" {via[1]}" if via[1] else "")
 
 
 def _host_of(value: str) -> str:
@@ -582,6 +591,11 @@ async def _check(session: AsyncSession, it: TrashItem, merge: bool) -> Target | 
         same = (Vuln.external_id == ext if ext else and_(
             Vuln.title == title, Vuln.port.is_not_distinct_from(port),
             Vuln.protocol.is_not_distinct_from(proto)))
+        # What a later scan left so as not to file it again has done its job.
+        await session.execute(sql_delete(Vuln).where(
+            Vuln.target_id == t.id, same, Vuln.triage_by == REMEMBERED,
+            Vuln.validation_state == holding.FALSE_POSITIVE)
+            .execution_options(synchronize_session=False))
         again = (await session.execute(select(Vuln.id).where(
             Vuln.target_id == t.id, same).limit(1))).scalar_one_or_none()
         if again is not None:
@@ -688,6 +702,16 @@ async def _finish(session: AsyncSession, it: TrashItem, actor: str,
                   user: User | None, via: tuple[str, str | None]) -> dict:
     """The last step of a restore. The caller commits, then `announce`s."""
     await _relink(session, it)
+    cleared = None
+    if it.kind == "finding":
+        # Bringing it back says it was not a false positive after all. With the
+        # verdict left on it, the next pass would take it away again.
+        cleared = await session.execute(update(Vuln).where(
+            Vuln.id == it.root_id, Vuln.triage == FALSE_POSITIVE)
+            .values(triage="needs_investigating", triage_note=None,
+                    triage_by=user.username if user else actor,
+                    triage_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False))
     code = (await session.execute(select(Project.code).where(
         Project.id == it.project_id))).scalar_one()
     lost = {k: v for k, v in it.lost.items() if v}
@@ -695,7 +719,9 @@ async def _finish(session: AsyncSession, it: TrashItem, actor: str,
     if on is not None:
         await record(session, on, "status" if it.kind == "target" else "vuln",
                      ("restored" if it.kind == "target" else f"finding restored: {it.name}")
-                     + " from the trash",
+                     + " from the trash"
+                     + (", and its false-positive verdict cleared"
+                        if cleared is not None and cleared.rowcount else ""),
                      detail=_lost_line(lost), actor=user or actor)
     await audit.record(session, _source(via), "trash.restore", user=user,
                        username=None if user else actor, project_code=code,
@@ -1044,11 +1070,51 @@ async def _restore_one(item_id: int) -> None:
     await announce(pid, out["project"], kind, tid, restored=True)
 
 
+async def false_positives() -> int:
+    """Move findings marked false positive to the trash. -> how many.
+
+    The triage routes do it as the verdict is given. This is for every other
+    way to one (a proof, a bulk edit) and for those from before the rule.
+
+    Left where they are: a project that keeps no trash, because that would
+    destroy them; a closed project, whose trash is emptied; and code that has
+    changed since the verdict, which is waiting to be read again.
+    """
+    n = 0
+    while True:
+        async with SessionLocal() as s:
+            days = func.coalesce(Project.trash_retention_days, await site_days(s))
+            rows = (await s.execute(
+                select(Vuln.id, Project.id, Project.code)
+                .join(Target, Target.id == Vuln.target_id)
+                .join(Project, Project.id == Target.project_id)
+                .where(Vuln.triage == FALSE_POSITIVE, Vuln.recheck_commit.is_(None),
+                       days > 0, Project.status.in_(("active", "paused")),
+                       # Its host is on its way to the trash and takes it along.
+                       Target.id.not_in(select(TrashItem.root_id).where(
+                           TrashItem.kind == "target", TrashItem.state != "trashed")))
+                .order_by(Vuln.id).limit(DISMISS)
+                .with_for_update(of=Vuln, skip_locked=True))).all()
+            if not rows:
+                return n
+            await delete(s, "finding", {vid: pid for vid, pid, _ in rows}, user=None,
+                         via=("rule", None), reason="marked false positive")
+            await s.commit()
+        for pid, code in {(pid, code) for _, pid, code in rows}:
+            await announce(pid, code, "finding")
+        n += len(rows)
+
+
 async def work(due: bool = True) -> dict[str, int]:
     """Everything that is waiting: moves, restores, then (`due`) what is due.
 
     One item's failure is written on it and the rest go on."""
-    done = {"moved": 0, "restored": 0, "purged": 0, "failed": 0}
+    done = {"moved": 0, "restored": 0, "purged": 0, "failed": 0, "dismissed": 0}
+    try:
+        done["dismissed"] = await false_positives()
+    except Exception:                                # noqa: BLE001
+        log.exception("moving false positives to the trash failed")
+        done["failed"] += 1
     steps = {"moving": (_move_one, "moved"), "discarding": (_move_one, "moved"),
              "restoring": (_restore_one, "restored"), "purging": (_purge_one, "purged")}
     failed: set[int] = set()
@@ -1137,6 +1203,34 @@ worker = Worker()
 
 
 # -------------------------------------------------------------- found again
+def dismissed_again(session: Session, fresh: list[Vuln]) -> list[Vuln]:
+    """Which of these new findings are in the trash as false positives.
+
+    For `holding`, which keeps such a finding hidden instead of publishing it:
+    a scan that sees the same thing again is no reason to ask a person twice.
+    """
+    on = {v.target_id for v in fresh if v.target_id}
+    if not on:
+        return []
+    gone = session.connection().execute(text(
+        "SELECT i.parent_id, r.data->>'external_id', r.data->>'title', "
+        "(r.data->>'port')::int, r.data->>'protocol' "
+        "FROM trash_items i JOIN trash_rows r ON r.item_id = i.id AND r.tbl = 'vulns' "
+        "WHERE i.kind = 'finding' AND i.state = 'trashed' AND i.parent_id IN :on "
+        "AND r.data->>'triage' = :fp AND (i.name IN :titles "
+        "OR r.data->>'external_id' IN :exts)")
+        .bindparams(*(bindparam(k, expanding=True) for k in ("on", "titles", "exts"))),
+        {"on": sorted(on), "fp": FALSE_POSITIVE,
+         "titles": sorted({v.title for v in fresh if v.title}) or [""],
+         "exts": sorted({v.external_id for v in fresh if v.external_id}) or [""]}).all()
+    # The same question `_check` asks: by its key, or failing that by what it says.
+    keyed = {(tid, ext) for tid, ext, *_ in gone if ext}
+    said = {(tid, *rest) for tid, ext, *rest in gone if not ext}
+    return [v for v in fresh if (
+        (v.target_id, v.external_id) in keyed if v.external_id
+        else (v.target_id, v.title, v.port, v.protocol) in said)]
+
+
 @event.listens_for(Session, "after_flush")
 def _found_again(session: Session, _ctx: Any) -> None:
     """A new target with the name of a deleted one says so on its timeline.

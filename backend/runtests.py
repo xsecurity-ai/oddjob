@@ -408,6 +408,8 @@ SUITE_ENV = {
     "tests/importworktest.py": {"ODDJOB_IMPORT_WORKER": "0"},
     # The suite runs the passes itself.
     "tests/trashtest.py": {"ODDJOB_TRASH_WORKER": "0"},
+    # It reads what a bulk false positive wrote, before the trash takes it.
+    "tests/recordbulktest.py": {"ODDJOB_TRASH_WORKER": "0"},
     "tests/missionstest.py": {"ODDJOB_MISSION_WORKER": "0"},
     "tests/queuetest.py": {"ODDJOB_MISSION_WORKER": "0"},
     "tests/agenticsessiontest.py": {"ODDJOB_MISSION_WORKER": "0",

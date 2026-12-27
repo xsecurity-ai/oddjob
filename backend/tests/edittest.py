@@ -74,24 +74,24 @@ print("\n== triage and severity say who, and why ==")
 # Both routes used to change the row and record nothing anywhere: no
 # audit entry, no timeline line, and no place for the reason.
 st, r = call(f"/api/vulns/{VID}/triage", "PATCH",
-             {"triage": "false_positive", "note": "catch-all 200s from the ADC"},
+             {"triage": "verified_benign", "note": "catch-all 200s from the ADC"},
              token=admin)
 check("a verdict takes a note", st == 200 and r.get("changed") == 1, f"{st} {r}")
 st, r = call(f"/api/vulns/{VID}/severity", "PATCH",
              {"severity": "info", "reason": "internal only"}, token=admin)
 check("a severity change takes a reason", st == 200 and r.get("changed") == 1,
       f"{st} {r}")
-st, r = call("/api/vulns/triage", "POST", {"ids": [VID], "triage": "verified_benign"},
+st, r = call("/api/vulns/triage", "POST", {"ids": [VID], "triage": "needs_investigating"},
              token=admin)
 check("the note stays optional", st == 200 and r.get("changed") == 1, f"{st} {r}")
 st, tl = call("/api/targets/EDIT/web.acme.example/timeline?kind=vuln", token=admin)
 tl = (tl or {}).get("items", [])
 by = {e["summary"].split(": ", 1)[-1]: e for e in tl}
 check("each change is on the host's timeline",
-      {"triage needs_investigating → false_positive", "severity high → info",
-       "triage false_positive → verified_benign"} <= set(by), sorted(by))
+      {"triage needs_investigating → verified_benign", "severity high → info",
+       "triage verified_benign → needs_investigating"} <= set(by), sorted(by))
 check("...with the reason as its detail",
-      by.get("triage needs_investigating → false_positive", {}).get("detail")
+      by.get("triage needs_investigating → verified_benign", {}).get("detail")
       == "catch-all 200s from the ADC"
       and by.get("severity high → info", {}).get("detail") == "internal only",
       tl[:3])

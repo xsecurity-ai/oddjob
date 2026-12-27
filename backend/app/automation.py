@@ -13,7 +13,6 @@ now do the next thing" that an operator otherwise has to remember:
     auto_nuclei       template scanning, and CVE confirmation
     auto_vhost        ask each origin what other names it answers to
     auto_httpx        probe every URL and record what answered
-    auto_params       look for parameters nothing links to
     auto_graphql      check each GraphQL endpoint that is seen
     auto_shares       list file shares where port 445 is open
     auto_xss          try each page's parameters for script injection
@@ -27,7 +26,7 @@ now do the next thing" that an operator otherwise has to remember:
                       `agentic_auto_approve` approves what it would hold.
                       Not part of `kitchen_sink`.
 
-The five from `auto_params` to `auto_jwt` are not part of it either. They
+The four from `auto_graphql` to `auto_jwt` are not part of it either. They
 run from what other scans find, a few at a time: see app/webscans.py.
 
 All of them are off by default and each one puts packets on a
@@ -130,6 +129,7 @@ from .tasking import (
     tasked_subjects,
 )
 from .timeline import record
+from .triagecounts import counts_toward_totals
 from .webtargets import WEB_KINDS, crawl_seeds, discoverable
 
 log = logging.getLogger(__name__)
@@ -594,10 +594,9 @@ async def scope_hosts(session: AsyncSession, project_id: int) -> set[str]:
 
 #: Which policy queues each kind `webscans` finds candidates for, and what
 #: one still waiting is called.
-SCAN_POLICY = {"params": "auto_params", "xss": "auto_xss", "graphql": "auto_graphql",
+SCAN_POLICY = {"xss": "auto_xss", "graphql": "auto_graphql",
                "jwt": "auto_jwt", "jwt_active": "auto_jwt"}
-SCAN_LABELS = {"params": "page(s) not searched for hidden parameters",
-               "xss": "page(s) whose parameters were not tried for script injection",
+SCAN_LABELS = {"xss": "page(s) whose parameters were not tried for script injection",
                "graphql": "GraphQL endpoint(s) not checked",
                "jwt": "captured token(s) not read",
                "jwt_active": "captured token(s) whose signature check was not tried"}
@@ -1104,6 +1103,7 @@ async def poc_backlog(session: AsyncSession, project_id: int,
         .join(Target, Target.id == Vuln.target_id)
         .where(in_project(project_id),
                Vuln.severity.in_(wanted),
+               counts_toward_totals(),
                ~has_poc))).scalar_one())
 
 
@@ -1630,7 +1630,6 @@ class Worker:
                     # did nothing and said nothing for a month.
                     | (Project.auto_vhost.is_(True))
                     | (Project.auto_httpx.is_(True))
-                    | (Project.auto_params.is_(True))
                     | (Project.auto_graphql.is_(True))
                     | (Project.auto_shares.is_(True))
                     | (Project.auto_xss.is_(True))

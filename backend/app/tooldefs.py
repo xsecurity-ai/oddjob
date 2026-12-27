@@ -871,7 +871,7 @@ OPS += (
         P("auto_nuclei", desc="off, vuln, tech or both"),
         P("auto_vhost", "boolean"), P("auto_httpx", "boolean"), P("auto_poc"),
         P("kitchen_sink", "boolean"), P("auto_version_confirm", "boolean"),
-        P("auto_params", "boolean"), P("auto_graphql", "boolean"),
+        P("auto_graphql", "boolean"),
         P("auto_shares", "boolean"), P("auto_xss", "boolean"),
         P("auto_jwt", enum=("off", "passive", "active")),
         P("url_wordlist", desc="Extra paths, one per line"), P("user_agent"),
@@ -1048,7 +1048,8 @@ OPS += (
                                    "credential values withheld")),
        role="readonly", fixed={"max_bytes": 200_000}),
     _update("update_findings", "Update many findings",
-            "Set severity, status, triage or text on many findings at once.",
+            "Set severity, status, triage or text on many findings at once. One "
+            "marked false_positive goes to the trash.",
             "vulns", "finding",
             _where("host", "host_contains", "title_contains", "severity", "status",
                    "triage", "scanner", "external_id", "port"),

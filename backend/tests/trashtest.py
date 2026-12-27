@@ -40,7 +40,7 @@ from sqlalchemy import (
     update,
 )
 
-from app import events, toolrun, trash
+from app import events, holding, toolrun, trash
 from app.db import SessionLocal
 from app.main import app
 from app.models import (
@@ -499,6 +499,94 @@ async def findings(http, admin, ids):
     check("a finding whose host is gone for good says so",
           "no longer in this project" in r["failed"][0]["error"], r)
     await http("PUT", "/api/projects/INV/trash/retention", admin, {"days": None})
+
+
+async def false_positives(http, admin):
+    print("\n== false positives ==")
+    await http("POST", "/api/projects", admin, {"code": "FALSE", "name": "False positives"})
+    nmap = ('<?xml version="1.0"?><nmaprun scanner="nmap" args="nmap -sC" start="1760000000" '
+            'version="7.94"><host><status state="up"/><address addr="203.0.113.20" '
+            'addrtype="ipv4"/><hostnames><hostname name="ftp.acme.example" type="user"/>'
+            '</hostnames><ports><port protocol="tcp" portid="21"><state state="open"/>'
+            '<service name="ftp"/><script id="ftp-anon" output="Anonymous FTP login allowed '
+            '(FTP code 230)"/></port></ports></host></nmaprun>')
+
+    async def scan():
+        st, r = await http("POST", "/api/scans/nmap", admin, {"xml": nmap}, project="FALSE")
+        assert st == 200, r
+        return r["vulns_created"]
+
+    async def listed():
+        _, r = await http("GET", "/api/vulns", admin, project="FALSE")
+        return {x["id"]: x["triage"] for x in r["items"]}
+
+    async def mark(i, verdict="false_positive"):
+        return (await http("PATCH", f"/api/vulns/{i}/triage", admin, {"triage": verdict}))[1]
+
+    async def restore(ids):
+        return (await http("POST", "/api/projects/FALSE/trash/restore", admin, {"ids": ids}))[1]
+
+    async def in_db(*where):
+        async with SessionLocal() as s:
+            return (await s.execute(select(Vuln.id, Vuln.triage, Vuln.validation_state).where(
+                *where).execution_options(**holding.SEE))).all()
+
+    new = await scan()
+    [vid] = await listed()
+    r = await mark(vid)
+    check("a false positive goes to the trash", new == 1 and r["changed"] == 1
+          and len(r["trash_ids"]) == 1 and r["trash_project"] == "FALSE"
+          and not await listed(), r)
+    first = r["trash_ids"]
+    n = await scan()
+    check("a scan that finds it again does not bring it back",
+          n == 0 and not await listed(), n)
+    kept = await in_db(Vuln.id != vid)
+    check("it is remembered, hidden", [k[1:] for k in kept] == [
+        ("false_positive", "false_positive")], kept)
+    await scan()
+    check("once, however often it is found", len(await in_db(Vuln.id != vid)) == 1)
+    r = await restore(first)
+    check("restoring it clears the verdict", len(r["restored"]) == 1
+          and await listed() == {vid: "needs_investigating"}, (r, await listed()))
+    check("and what was remembered is gone", len(await in_db()) >= 1
+          and not await in_db(Vuln.triage_by == trash.REMEMBERED))
+    check("the timeline says so", await count(Event, Event.summary.like("%verdict cleared")) == 1)
+    await trash.work()
+    check("and it stays", vid in await listed())
+
+    # Verdicts that no route gave.
+    st, two = await http("POST", "/api/vulns", admin, {
+        "host": "ftp.acme.example", "title": "Second", "severity": "low"}, project="FALSE")
+    async with SessionLocal() as s:
+        await s.execute(update(Vuln).where(Vuln.id == two["id"]).values(triage="false_positive"))
+        await s.commit()
+    done = await trash.work(due=False)
+    st, page = await http("GET", "/api/projects/FALSE/trash", admin)
+    check("the worker takes the others", done["dismissed"] == 1 and two["id"] not in await listed()
+          and [i["via"] for i in page["items"]] == ["rule"], (done, page))
+    st, three = await http("POST", "/api/vulns", admin, {
+        "host": "ftp.acme.example", "title": "Second", "severity": "low"}, project="FALSE")
+    check("a person who files it again has filed it", three["id"] in await listed(), three)
+    await mark(three["id"], "verified_benign")
+    await trash.work()
+    check("verified benign stays in the list", three["id"] in await listed())
+
+    # After the purge nothing in the trash remembers it, but the hidden row does.
+    r = await mark(vid)
+    await scan()
+    await age(31, TrashItem.id.in_(r["trash_ids"]))
+    await trash.work()
+    n = await scan()
+    check("it is not filed again after the purge either", n == 0 and vid not in await listed()
+          and await count(TrashItem, TrashItem.id.in_(r["trash_ids"])) == 0, n)
+
+    # No trash: a verdict must not destroy the evidence.
+    await http("PUT", "/api/projects/FALSE/trash/retention", admin, {"days": 0, "confirm": True})
+    r = await mark(three["id"])
+    await trash.work()
+    check("a project without a trash keeps it in the list", not r["trash_ids"]
+          and (await listed()).get(three["id"]) == "false_positive", r)
 
 
 async def rediscovery(http, admin):
@@ -1051,6 +1139,7 @@ async def main():
                            {"username": name, "role": role})
         assert st < 300, r
     await part(findings(http, admin, ids))
+    await part(false_positives(http, admin))
     await part(rediscovery(http, admin))
     await part(held(http, admin))
     await part(keeping(http, admin, people["member"]))

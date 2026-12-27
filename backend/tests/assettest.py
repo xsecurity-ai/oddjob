@@ -1423,11 +1423,11 @@ check("a finding starts as needs_investigating",
       _first.get("triage") == "needs_investigating", _first.get("triage"))
 
 st, r = call(f"/api/vulns/{_vid}/triage", "PATCH",
-             {"triage": "false_positive"}, token=admin)
+             {"triage": "verified_benign"}, token=admin)
 check("one finding can be marked", st == 200 and (r or {}).get("changed") == 1,
       f"{st} {r}")
 st, one = call(f"/api/vulns/{_vid}", token=admin)
-check("...and it sticks", (one or {}).get("triage") == "false_positive",
+check("...and it sticks", (one or {}).get("triage") == "verified_benign",
       (one or {}).get("triage"))
 
 st, _ = call(f"/api/vulns/{_vid}/triage", "PATCH",

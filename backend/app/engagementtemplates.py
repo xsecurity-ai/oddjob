@@ -53,7 +53,7 @@ GHOST_MODES = ("mesh", "primary", "geo")
 _BOOL_SETTINGS = (
     "auto_amass", "auto_resolve_ips", "auto_reverse_dns", "nmap_aggressive",
     "auto_vhost", "auto_httpx", "kitchen_sink", "validate_secrets",
-    "auto_params", "auto_graphql", "auto_shares", "auto_xss",
+    "auto_graphql", "auto_shares", "auto_xss",
 )
 
 #: Enum project columns, each with the choices it validates against.

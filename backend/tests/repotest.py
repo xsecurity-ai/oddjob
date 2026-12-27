@@ -849,9 +849,9 @@ st, v = call("/api/projects/RP/scope/violations", token=admin)
 check("the repository's own row is not a scope violation", "private/team/app" not in json.dumps(v))
 
 print("\n--- the code changes under a verdict ---")
-st, _ = call(f"/api/vulns/{F1['id']}/triage", "PATCH", {"triage": "false_positive"}, token=admin)
+st, _ = call(f"/api/vulns/{F1['id']}/triage", "PATCH", {"triage": "verified_benign"}, token=admin)
 v = row(Vuln, id=F1["id"])
-check("a verdict remembers its commit", v.triage == "false_positive" and v.triage_commit == ids[1], (st, v.triage, v.triage_commit))
+check("a verdict remembers its commit", v.triage == "verified_benign" and v.triage_commit == ids[1], (st, v.triage, v.triage_commit))
 
 
 def again(spec):
@@ -881,8 +881,8 @@ check("...and it is the same finding at its new line", s["new_findings"] == 0 an
 c4 = again({**V2, "src": {**V2["src"], "app.py": b"def u():\n    return eval(y + x)\n"}})
 v = row(Vuln, id=F1["id"])
 check("changed code keeps the verdict and asks for another look",
-      v.triage == "false_positive" and v.recheck_commit == c4, (v.triage, v.recheck_commit))
-call(f"/api/vulns/{F1['id']}/triage", "PATCH", {"triage": "false_positive"}, token=admin)
+      v.triage == "verified_benign" and v.recheck_commit == c4, (v.triage, v.recheck_commit))
+call(f"/api/vulns/{F1['id']}/triage", "PATCH", {"triage": "verified_benign"}, token=admin)
 v = row(Vuln, id=F1["id"])
 check("saying the same again settles it", v.recheck_commit is None, v.recheck_commit)
 s = scan(RID, tools=["semgrep"], changed_only=True)

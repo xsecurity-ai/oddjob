@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import audit, collateral, logbook, proxypolicy
+from . import audit, collateral, logbook, proxypolicy, trash
 from .bulkrecords import KINDS, Access, RecordFilter, access, usable
 from .cooperate import Slicer
 from .events import broker
@@ -365,6 +365,8 @@ async def _finish(session: AsyncSession, user: User, kind: str, fields: dict,
     back = (await collateral.readmit(session, pr, user=user)
             if kind == "scope" and by_project else [])
     await session.commit()
+    # A bulk edit can mark findings false positive, and those go to the trash.
+    trash.worker.wake()
     if back:
         await broker.publish("targets", action="collateral", project=pr.code)
     topic = "projects" if kind == "scope" else kind
