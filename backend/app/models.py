@@ -422,6 +422,9 @@ class Project(Base, TimestampMixin):
         Boolean, nullable=False, default=False, server_default="false")
     #: Let those sessions also edit and delete what is recorded about targets,
     #: approved the same way. Its own decision, and off once the one above is.
+    #: AI tasks may work as a team: a planner and minions under the task.
+    agentic_lead: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="0", default=False)
     agentic_auto_edit: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
     #: The one model connection this project's AI work runs on; null: in turn.

@@ -749,13 +749,14 @@ async def start_by_hand(session: AsyncSession, pr: Project, target: Target,
 
 async def end(session: AsyncSession, m: AgentMission, status: str, reason: str) -> None:
     """Close a session and everything waiting on it. Caller commits."""
-    from . import missions, writeback
+    from . import missions, team, writeback
 
     missions.finish(m, status, reason)
     m.blocked_since = None
     await missions.cancel_queued(session, m.id)
     await close_approvals(session, m)
     await writeback.mission_ended(session, m)
+    await team.on_end(session, m)
 
 
 async def close_approvals(session: AsyncSession, m: AgentMission) -> None:

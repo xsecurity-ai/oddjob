@@ -888,7 +888,7 @@ async def list_sessions(project: str = Query(...),
         q = q.where(AgentSession.closed.is_(False))
     # Agentic sessions are not chats: they have their own page.
     q = q.where(~exists().where(AgentMission.session_id == AgentSession.id,
-                                AgentMission.kind == "session"))
+                                AgentMission.kind.in_(("session", "helper"))))
     if not targets:
         # A host's session lives on the host's window. Listing every
         # one of them in the engagement's tab strip would bury the
@@ -958,7 +958,8 @@ async def transcript(thread: int | None = Query(None, description="one thread"),
         if items and size > PAGE_CHARS:
             break
         items.append({"thread": turn.session_id, "title": title,
-                      "run": {"mission": "AI Task", "session": "agentic session"}.get(
+                      "run": {"mission": "AI Task", "session": "agentic session",
+                        "helper": "AI Task agent"}.get(
                           kind, "chat"),
                       "seq": turn.seq, "role": turn.role, "at": turn.created_at,
                       "text": text, "tool_calls": steps, "cut": short or shorter})
@@ -1309,7 +1310,7 @@ async def chat(body: ChatRequest, project: str = Query(...),
                 409, f"thread {sess.id} is closed. Start a new one.")
         if (await session.execute(select(AgentMission.id).where(
                 AgentMission.session_id == sess.id,
-                AgentMission.kind == "session").limit(1))).first():
+                AgentMission.kind.in_(("session", "helper"))).limit(1))).first():
             raise HTTPException(
                 409, f"thread {sess.id} is an agentic testing session, not a "
                      "chat.")

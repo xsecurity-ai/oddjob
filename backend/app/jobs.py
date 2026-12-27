@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, event, func, select, text, update
+from sqlalchemy import delete, event, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import ipv6
@@ -247,6 +247,10 @@ async def take_leases(session: AsyncSession, job_id: int,
         return None
     await _lock(session)
     at = now()
+    # A task and its helpers are one tester: the lease is the task's.
+    job_id = await session.scalar(select(
+        func.coalesce(AgentJob.parent_id, AgentJob.id))
+        .where(AgentJob.id == job_id)) or job_id
     held = {x.target_id: x for x in (await session.execute(
         select(TargetLease).where(TargetLease.target_id.in_(target_ids))
         .execution_options(populate_existing=True))).scalars()}
@@ -273,7 +277,10 @@ async def take_leases(session: AsyncSession, job_id: int,
 
 async def renew_leases(session: AsyncSession, job_id: int) -> None:
     await session.execute(
-        update(TargetLease).where(TargetLease.job_id == job_id)
+        update(TargetLease).where(or_(
+            TargetLease.job_id == job_id,
+            TargetLease.job_id == select(AgentJob.parent_id)
+            .where(AgentJob.id == job_id).scalar_subquery()))
         .values(expires_at=now() + TARGET_LEASE)
         .execution_options(synchronize_session=False))
 

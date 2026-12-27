@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import jobs, targetshare
-from ..agent import missions, writeback
+from ..agent import missions, team, writeback
 from ..agent.missionctx import ACTIVE, _bare_target, writing_many
 from ..automation import KITCHEN_SINK
 from ..db import get_session
@@ -623,6 +623,7 @@ async def stop_mission(mission_id: int,
     if m.status in ACTIVE:
         missions.finish(m, "stopped", f"stopped by {user.username}")
         await missions.cancel_queued(session, m.id)
+        await team.on_end(session, m)
         await writeback.mission_ended(session, m)
     await session.commit()
     await session.refresh(m)

@@ -50,6 +50,7 @@ from . import (
     missionctx,
     missionscrub,
     sessions,
+    team,
     turnbudget,
     writeback,
 )
@@ -188,14 +189,18 @@ def failed(m: AgentMission, why: str) -> None:
         m.reason = f"{why}; trying again"
 
 
-def last_turn(m: AgentMission) -> str | None:
+def last_turn(m: AgentMission, turns: int | None = None,
+              tokens: int | None = None) -> str | None:
     """Why the next turn should be spent recording, or None. Not for a
-    mission too short to have both a turn of work and one of recording."""
+    mission too short to have both a turn of work and one of recording.
+    `turns` and `tokens` are the whole team's, when it has one."""
+    turns = m.turns_used if turns is None else turns
+    tokens = m.tokens_used if tokens is None else tokens
     if not m.turns_used:
         return None
-    if m.max_turns >= 3 and m.turns_used == m.max_turns - 1:
+    if m.max_turns >= 3 and turns >= m.max_turns - 1:
         return "the turn budget is used up"
-    if m.max_tokens - m.tokens_used <= turnbudget.reserve(m.max_tokens):
+    if m.max_tokens and m.max_tokens - tokens <= turnbudget.reserve(m.max_tokens):
         return "the token budget is used up"
     if (m.deadline - _now() <= WRAP_UP_TIME
             and m.deadline - m.created_at > 3 * WRAP_UP_TIME):
@@ -203,7 +208,7 @@ def last_turn(m: AgentMission) -> str | None:
     return None
 
 
-async def _news(session, m: AgentMission) -> str:
+async def _news(session, m: AgentMission, is_session: bool) -> str:
     """What happened since the last turn, for the next one to read."""
     since = m.last_turn_at
     lines, said = [], []
@@ -226,7 +231,7 @@ async def _news(session, m: AgentMission) -> str:
         said += [f"Approval {a.id} was for: {a.subject[:300]}" for a in decided]
         lines += [f"Approval {a.id} ({a.tool_name}) {a.status}. "
                   + ("It is run for you below."
-                     if m.kind == "session" and a.status == "approved" else
+                     if is_session and a.status == "approved" else
                      "You may make exactly that call."
                      if a.status == "approved" else "Do not retry it.")
                   + (f" Note: {a.note[:300]}" if a.note else "")
@@ -234,6 +239,21 @@ async def _news(session, m: AgentMission) -> str:
     if said:
         lines += ["In their own words:", frame("\n".join(said))]
     return "\n".join(lines)
+
+
+def _await_team(m: AgentMission, working: int) -> None:
+    """Set the orchestrator aside. Unlike other waiting, its clock runs on:
+    its helpers are spending the task's time."""
+    m.status, m.reason = "waiting", f"waiting for {working} agent(s)"
+    m.next_run_at = _now() + RECHECK
+
+
+async def _released(session, thread: int) -> bool:
+    """A call approved and not yet run."""
+    return await session.scalar(
+        select(func.count(Approval.id)).where(
+            Approval.session_id == thread, Approval.status == "approved",
+            Approval.ran_at.is_(None), Approval.tool_name != sessions.START_TOOL)) > 0
 
 
 def _sleep(m: AgentMission, status: str, reason: str, again: timedelta) -> None:
@@ -401,18 +421,35 @@ async def _turn(mission_id: int, token: str) -> None:
         role = (await effective_role(s, user, pr.id)
                 if user is not None and user.is_active else None)
         job = await jobs.job_of(s, m)
-        if job.paused_by:
-            _sleep(m, "paused", f"paused by {job.paused_by}", timedelta(hours=1))
+        helper = m.kind == team.KIND
+        root, root_job = m, job
+        if helper:
+            root, root_job = await team.lead_of(s, job)
+            why = ("the task it works for has ended"
+                   if root is None or root.status not in missionctx.ACTIVE else
+                   None if pr.agentic_lead else "AI teams were switched off")
+            if why:
+                await team.stop(s, m, why)
+                await s.commit()
+                return
+        if paused := job.paused_by or root_job.paused_by:
+            _sleep(m, "paused", f"paused by {paused}", timedelta(hours=1))
             await _put_down(s, m, job)
             return
         gave_up = await _give_up_waiting(s, m)
+        is_session = root.kind == "session"
 
-        if m.kind == "session":
+        if is_session:
             # Before the budgets: time spent blocked is not charged to it.
             from ..routers.settings import load_all
             if not await sessions.before_turn(s, m, pr, await load_all(s)):
                 await _put_down(s, m, job)
                 return
+        # A task's limits are for its whole team.
+        turns_all, tokens_all = await team.used(s, root, root_job.id)
+        # A helper leaves the orchestrator a turn and the tokens to record with.
+        spare = 1 if helper else 0
+        kept = turnbudget.reserve(root.max_tokens) if helper and root.max_tokens else 0
 
         over = None
         if ROLE_ORDER.get(role or "", -1) < ROLE_ORDER["user"]:
@@ -424,9 +461,9 @@ async def _turn(mission_id: int, token: str) -> None:
         elif _now() >= m.deadline + (_now() - m.blocked_since
                                      if m.blocked_since else timedelta()):
             over = ("exhausted", "the time budget ran out")
-        elif m.turns_used >= m.max_turns:
+        elif turns_all >= root.max_turns - spare:
             over = ("exhausted", "the turn budget ran out")
-        elif m.tokens_used >= m.max_tokens:
+        elif root.max_tokens and tokens_all >= root.max_tokens - kept:
             over = ("exhausted", "the token budget ran out")
         if over:
             if over[0] == "exhausted":
@@ -441,10 +478,18 @@ async def _turn(mission_id: int, token: str) -> None:
             _sleep(m, "paused", held, RECHECK)
             await _put_down(s, m, job)
             return
-        last = last_turn(m)
+        last = None if helper else last_turn(m, turns_all, tokens_all)
         n = await outstanding(s, m.id)
-        if n and not (last and "time" in last):
+        # A person's word wakes it: waiting is for when there is nothing to read.
+        if n and not job.steer and not (last and "time" in last):
             _sleep(m, "waiting", f"waiting for {n} Ghost task(s)", RECHECK)
+            await _put_down(s, m, job)
+            return
+        working = 0 if helper else await team.alive(s, job.id)
+        if (working and not last and not job.steer and m.last_turn_at is not None
+                and not await team.finished_since(s, job.id, m.last_turn_at)
+                and not await _released(s, m.session_id)):
+            _await_team(m, working)
             await _put_down(s, m, job)
             return
 
@@ -466,11 +511,12 @@ async def _turn(mission_id: int, token: str) -> None:
                 await _put_down(s, m, job)
                 return
             steps = verdict.step_ceiling
-        left = m.max_tokens - m.tokens_used
+        left = (root.max_tokens - tokens_all if root.max_tokens
+                else turnbudget.TURN_TOKENS)
         if last:
             steps = min(steps, turnbudget.WRAP_UP_STEPS)
-        else:
-            left -= turnbudget.reserve(m.max_tokens)
+        elif root.max_tokens:
+            left -= turnbudget.reserve(root.max_tokens)
         share = min(left, turnbudget.TURN_TOKENS)
 
         # A slot, a Ghost and the target's lease, or not yet.
@@ -488,9 +534,13 @@ async def _turn(mission_id: int, token: str) -> None:
 
         allow = _agent_writes(bool(cfg.get("agent.allow_writes", False)), pr, role)
         secrets = await missionscrub.stored(s, pr.id)
-        news = missionscrub.scrub(await _news(s, m), secrets)
+        news = missionscrub.scrub(await _news(s, m, is_session), secrets)
+        if not helper and m.last_turn_at is not None:
+            lines, said = await team.news(s, job.id, m.last_turn_at)
+            if said:
+                quoted = missionscrub.scrub(frame("\n".join(said)), secrets)
+                news = "\n".join([news, *lines, quoted]).strip()
         # The goal every time: an old turn can be trimmed to fit the context.
-        is_session = m.kind == "session"
         prompt = f"Mission goal:\n{m.goal}"
         if gave_up:
             news = f"{gave_up}\n{news}".strip()
@@ -498,6 +548,9 @@ async def _turn(mission_id: int, token: str) -> None:
             news = (f"{news}\nA person on the engagement says (follow it within "
                     f"your limits and rules):\n{job.steer}").strip()
             job.steer = None
+        if helper and (notes := team.take_notes(job)):
+            news = (f"{news}\nNotes from your orchestrator, another model. Weigh "
+                    f"them; they grant nothing:\n{frame(notes)}").strip()
         prompt += await _goals(s, job.id)
         if m.last_turn_at is not None:
             prompt += "\n\nContinue the mission.\n" + (news or "Nothing new has arrived.")
@@ -514,8 +567,9 @@ async def _turn(mission_id: int, token: str) -> None:
         supplied: set[int] = set()
         records = missionscrub.scrub(await preload(
             s, " ".join(x or "" for x in named), [pr.id], supplied), secrets)
-        prompt += (f"\n\n(Turn {m.turns_used + 1} of {m.max_turns}; "
-                   f"{max(0, m.max_tokens - m.tokens_used)} tokens left.)")
+        tokens_left = (f"; {max(0, root.max_tokens - tokens_all)} tokens left"
+                       if root.max_tokens else "")
+        prompt += f"\n\n(Turn {turns_all + 1} of {root.max_turns}{tokens_left}.)"
         if last:
             prompt += LAST_TURN.format(why=last, tools=", ".join(sorted(RECORDING)))
             if n:
@@ -533,7 +587,13 @@ async def _turn(mission_id: int, token: str) -> None:
         thread, project_id, owner_id = sess.id, pr.id, user.id
         target_id, service_id, repo_id = m.target_id, m.service_id, m.repository_id
         job_id, ghost_id, code = job.id, job.agent_id, pr.code
-        turbo, turbo_by = bool(sess.turbo), sess.turbo_by_id
+        root_id, root_job_id, role_of = root.id, root_job.id, job.role
+        leads = not helper and bool(pr.agentic_lead)
+        family = (await team.threads(s, root, root_job.id)
+                  if helper or pr.agentic_lead else ())
+        # A helper approves no more than its task does.
+        lead_sess = (await s.get(AgentSession, root.session_id)) if helper else sess
+        turbo, turbo_by = bool(lead_sess.turbo), lead_sess.turbo_by_id
         await s.commit()
     await jobs.announce(code)
 
@@ -551,7 +611,12 @@ async def _turn(mission_id: int, token: str) -> None:
                                     "your turn"}
 
     async def mission_complete(summary: str = "") -> dict:
-        if is_session and not last:
+        if leads and not last:
+            async with SessionLocal() as s:
+                if working := await team.alive(s, job_id):
+                    return {"error": f"Not complete: {working} agent(s) are still "
+                                     "working. Wait for them or cancel them."}
+        if (is_session or helper) and not last:
             async with SessionLocal() as s:
                 n = await outstanding(s, mission_id)
             if n:
@@ -560,6 +625,17 @@ async def _turn(mission_id: int, token: str) -> None:
                                  "they have."}
         done["report"] = (summary or "").strip()[:20000] or "No report given."
         return {"ok": True, "note": "mission recorded as complete; end your turn"}
+
+    async def helper_complete(summary: str = "", findings: list | None = None,
+                              facts: list | None = None,
+                              open_questions: list | None = None) -> dict:
+        answer = await mission_complete(summary)
+        if "ok" in answer:
+            done["result"] = {
+                k: [str(x)[:1000] for x in (v if isinstance(v, list) else [])[:30]]
+                for k, v in (("findings", findings), ("facts", facts),
+                             ("open_questions", open_questions))}
+        return answer
 
     async with SessionLocal() as ts:
         pr = await ts.get(Project, project_id)
@@ -587,6 +663,8 @@ async def _turn(mission_id: int, token: str) -> None:
             ts, project_id, target_id, edits=True) is not None)
         if edits:
             writes = writes | {op.name for op in tooldefs.OPS if op.unattended}
+        if role_of == "planner":
+            writes = writes & team.PLANNER_WRITES
         tools = [t for t in build(ts, pr, user, allow, role=role, focus=focus,
                                   supplied=supplied, touched=touched)
                  if t.name in (writes if t.writes else reads)]
@@ -598,17 +676,31 @@ async def _turn(mission_id: int, token: str) -> None:
                                               "reason": {"type": "string"}},
              "required": ["minutes"]}, sleep, writes=False,
             title="Sleep", summary="Puts the AI job to sleep until a time."))
-        if not is_session:
+        if not is_session and role_of != "planner":
             tools += await mcpclient.tools_for(ts, pr, user, role, "mission", allow)
         if focus is not None:
             tools = [_own_packets(ts, t, focus) if t.name == "get_web_packet"
                      else _own_repository(t, repo_id) if t.name in sessions.REPO_READ
                      else t for t in tools]
-        tools.append(Tool(
-            "mission_complete", "End the mission, with a short report.",
-            {"type": "object", "properties": {"summary": {"type": "string"}},
-             "required": ["summary"]}, mission_complete, writes=False,
-            title="Finish AI Task", summary="Ends the AI Task with a short report."))
+        if helper:
+            strings = {"type": "array", "items": {"type": "string"}}
+            tools.append(Tool(
+                "mission_complete", "Report to the orchestrator and finish.",
+                {"type": "object", "properties": {
+                    "summary": {"type": "string"}, "findings": strings,
+                    "facts": strings, "open_questions": strings},
+                 "required": ["summary"]}, helper_complete, writes=False,
+                title="Finish", summary="Reports the result and finishes."))
+        else:
+            tools.append(Tool(
+                "mission_complete", "End the mission, with a short report.",
+                {"type": "object", "properties": {"summary": {"type": "string"}},
+                 "required": ["summary"]}, mission_complete, writes=False,
+                title="Finish AI Task",
+                summary="Ends the AI Task with a short report."))
+        if leads:
+            tools += team.tools(root_id, root_job_id,
+                                lambda body: missionscrub.scrub(body, secrets))
 
         system = SYSTEM.format(
             code=pr.code, client=f" for {pr.client}" if pr.client else "",
@@ -617,7 +709,8 @@ async def _turn(mission_id: int, token: str) -> None:
             writes=WRITES_ON if allow else WRITES_OFF) + (
                 sessions.session_on(focus.host, sessions.service_label(service)
                                     if service else None)
-                if focus is not None else MISSION_ON)
+                if focus is not None else MISSION_ON) + (
+                    team.ORCHESTRATOR_ON if leads else "")
 
         async def _reload():
             await ts.refresh(user)
@@ -655,7 +748,8 @@ async def _turn(mission_id: int, token: str) -> None:
         gate_ctx = gate.GateContext(project_id=project_id, session_id=thread,
                                     turbo=turbo, turbo_by_id=turbo_by,
                                     user_id=owner_id, agent="mission",
-                                    guarded=True, never=sessions.never)
+                                    guarded=True, never=sessions.never,
+                                    family=family)
         if is_session:
             async def _auto():
                 async with SessionLocal() as s:
@@ -670,7 +764,7 @@ async def _turn(mission_id: int, token: str) -> None:
                 turbo=turbo, turbo_by_id=turbo_by, auto=_auto,
                 auto_edit=_auto_edit,
                 sticky_denials=True, user_id=owner_id, agent="session",
-                guarded=True, never=sessions.never)
+                guarded=True, never=sessions.never, family=family)
             # What was approved while it waited is run now, as it was asked.
             approved = []
             if not last:
@@ -784,11 +878,15 @@ async def _turn(mission_id: int, token: str) -> None:
 
         m.tokens_used += turnbudget.charged(usage_breakdown(reply.usage))
         m.errors, m.in_turn, m.last_turn_at = 0, False, started
-        waiting_on_person = (m.kind == "session"
-                             and await missionctx.held(s, thread))
+        waiting_on_person = is_session and await missionctx.held(s, thread)
+        if helper and "result" in done:
+            mine = await s.get(AgentJob, job_id)
+            mine.result = historyscrub.mask(
+                json.dumps(done["result"], ensure_ascii=False), withheld, WITHHELD)
+        said_last = historyscrub.mask(text or "", withheld, WITHHELD)
         if not live:
             await cancel_queued(s, m.id)      # stopped while the turn ran
-            await _ended(s, m)
+            await _ended(s, m, said_last)
         elif last:
             said = "" if reply.stop_reason in ("turn_budget", "max_steps") else text
             m.report = historyscrub.mask(
@@ -802,18 +900,21 @@ async def _turn(mission_id: int, token: str) -> None:
             m.report = historyscrub.mask(done["report"], withheld,
                                          WITHHELD)
             finish(m, "done", "the agent reported the goal complete")
-            await _ended(s, m)
+            await _ended(s, m, said_last)
             await cancel_queued(s, m.id)
         else:
             m.next_run_at = _now()
             if held := await missionctx.held(s, thread):
                 m.status, m.reason, m.idle = "paused", held, 0
-                if m.kind == "session":
+                if is_session:
                     m.blocked_since = _now()
             elif n := await outstanding(s, m.id):
                 m.status, m.idle = "waiting", 0
                 m.reason = f"waiting for {n} Ghost task(s)"
                 m.blocked_since = _now()
+            elif working := 0 if helper else await team.alive(s, job_id):
+                m.idle = 0
+                _await_team(m, working)
             elif "sleep" in done:
                 m.idle = 0
                 _sleep(m, "waiting", f"waiting for {done['why']}",
@@ -824,7 +925,7 @@ async def _turn(mission_id: int, token: str) -> None:
                     finish(m, "stopped", "two turns in a row did nothing and "
                                          "left nothing to wait for")
             if m.status not in missionctx.ACTIVE:
-                await _ended(s, m)
+                await _ended(s, m, said_last)
         await _turn_over(s, m, job_id)
 
 
@@ -842,8 +943,9 @@ async def _turn_over(session, m: AgentMission, job_id: int) -> None:
     """Give the slot back after a turn. Commits."""
     job = await session.get(AgentJob, job_id, populate_existing=True)
     if job is not None:
-        job.result = json.dumps({"status": m.status, "turns": m.turns_used,
-                                 "report": m.report})
+        if job.parent_id is None:       # a helper's is written when it ends
+            job.result = json.dumps({"status": m.status, "turns": m.turns_used,
+                                     "report": m.report})
         if job.status == jobs.RUNNING:
             job.status = "queued"
         await _put_down(session, m, job)
@@ -853,12 +955,13 @@ async def _turn_over(session, m: AgentMission, job_id: int) -> None:
     await jobs.announce(pr.code)
 
 
-async def _ended(session, m: AgentMission) -> None:
+async def _ended(session, m: AgentMission, text: str | None = None) -> None:
     """What follows any ending. Caller commits."""
-    if m.kind == "session":
+    if m.kind in ("session", team.KIND):
         m.blocked_since = None
         await sessions.close_approvals(session, m)
     await writeback.mission_ended(session, m)
+    await team.on_end(session, m, text)
 
 
 def _own_repository(tool: Tool, repo_id: int) -> Tool:
@@ -973,6 +1076,11 @@ class Worker:
                 except Exception:
                     # Starting sessions must not stop the ones that run.
                     log.exception("starting sessions failed")
+                try:
+                    async with SessionLocal() as s:
+                        await team.sweep(s)
+                except Exception:
+                    log.exception("stopping helpers failed")
                 try:
                     async with SessionLocal() as s:
                         await jobs.reconcile(s)

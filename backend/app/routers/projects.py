@@ -1341,7 +1341,7 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
     # Which model sees the engagement, and what its AI work may spend.
     if any(k in data and data[k] != getattr(pr, k) for k in
            ("llm_connection_id", "agent_max_jobs", "agent_token_limit",
-            "agent_cost_limit")):
+            "agent_cost_limit", "agentic_lead")):
         await require_person(request, user)
         if (data.get("llm_connection_id") is not None
                 and await session.get(LlmConnection, data["llm_connection_id"]) is None):
@@ -1402,7 +1402,8 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
                  "autonomy_fire_probes", "auto_version_confirm", "auto_triage",
                  "agentic_testing", "agentic_auto_approve", "agentic_auto_edit", "auto_params",
                  "auto_graphql", "auto_shares", "auto_xss",
-                 "auto_jwt", "auto_repo_scan", "auto_source_checks") and v is None:
+                 "auto_jwt", "auto_repo_scan", "auto_source_checks",
+                 "agentic_lead") and v is None:
             continue
         setattr(pr, k, v)
     if data.get("auto_triage") is False:
