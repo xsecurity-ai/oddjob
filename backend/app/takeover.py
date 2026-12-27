@@ -613,8 +613,6 @@ def chain(value) -> list[str]:
     return out
 
 
-
-
 # ---------------------------------------------------------------- detect
 # Everything below touches the database. The matching above does not,
 # so the decision that matters stays a pure function and is tested as
