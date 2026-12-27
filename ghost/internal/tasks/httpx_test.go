@@ -144,7 +144,8 @@ func TestHTTPXExtraFlags(t *testing.T) {
 	if o.RequestURIs != "/admin,/login" {
 		t.Errorf("paths = %q", o.RequestURIs)
 	}
-	if o.OutputMatchStatusCode != "200,302" || o.Threads != 10 || o.RateLimit != 5 ||
+	// Not left to httpx, which drops what they remove without a word.
+	if o.OutputMatchStatusCode != "" || len(set.filter.matchCode) != 2 || o.Threads != 10 || o.RateLimit != 5 ||
 		o.Timeout != 7 || !o.FollowRedirects || o.FollowHostRedirects ||
 		o.Methods != "GET,HEAD" || len(o.OutputExtractRegexs) != 1 {
 		t.Errorf("extra flags not applied: %+v", o)

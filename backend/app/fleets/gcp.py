@@ -159,6 +159,62 @@ class GcpFleet(Fleet):
                     raise
         return f"projects/{self.project}/global/networks/{self.network}"
 
+    def prepare_ipv6(self, *, subnet_id: str | None, security_group_id: str | None,
+                     instance_type: str, reserved: int = 0) -> dict:
+        """A subnet with external IPv6. An auto-mode network cannot have one,
+        so this is a second, custom-mode network next to the usual one."""
+        if subnet_id:
+            sub = self.http.call("GET", f"{API}/{subnet_id.lstrip('/')}")
+            if (sub.get("stackType") != "IPV4_IPV6"
+                    or sub.get("ipv6AccessType") != "EXTERNAL"):
+                raise CloudApiError("the account's subnet has no external IPv6 range")
+            return {"subnet_id": subnet_id}
+        net = f"{self.network}-v6"
+        url = f"/global/networks/{net}"
+        have = self.http.get_or_none(url)
+        if have is None:
+            try:
+                self._wait(self.http.call("POST", "/global/networks", json={
+                    "name": net, "autoCreateSubnetworks": False,
+                    "description": "Oddjob Ghosts with IPv6"}))
+            except CloudApiError as e:
+                if e.status != 409:
+                    raise
+            have = self.http.call("GET", url)
+        path = f"/regions/{self.region}/subnetworks/{net}"
+        sub = self.http.get_or_none(path)
+        # Ranges must not overlap between regions. Counting is enough unless
+        # one was deleted or another launch is making one now: then try on.
+        first = len(have.get("subnetworks") or [])
+        for i in range(first, first + 8):
+            if sub is not None:
+                break
+            try:
+                self._wait(self.http.call(
+                    "POST", f"/regions/{self.region}/subnetworks", json={
+                        "name": net, "ipCidrRange": f"10.{64 + i // 16}.{i % 16 * 16}.0/20",
+                        "network": f"projects/{self.project}/global/networks/{net}",
+                        "stackType": "IPV4_IPV6", "ipv6AccessType": "EXTERNAL"}))
+            except CloudApiError as e:
+                overlap = "overlap" in str(e).lower() or "conflict" in str(e).lower()
+                if e.status != 409 and not overlap:
+                    raise
+            sub = self.http.get_or_none(path)
+        if sub is None:
+            raise CloudApiError(f"no free range for a subnet in {self.region}")
+        return {"subnet_id": f"projects/{self.project}{path}"}
+
+    def open_ipv6(self, ports, *, subnet_id: str | None = None,
+                  group: str | None = None) -> None:
+        """The same ports as `ensure_ghost_sg`, in a rule of its own: one rule
+        cannot name both families."""
+        sub = self.http.call("GET", f"{API}/{str(subnet_id).lstrip('/')}")
+        network = sub["network"].split("/compute/v1/")[-1]
+        self._allow(self._rule(network) + "6", network, "::/0", ports)
+
+    def _rule(self, network: str) -> str:
+        return name_slug(f"{self.network}-{network.rsplit('/', 1)[-1]}", 56) + "-in"
+
     def ensure_ghost_sg(self, ports, *, subnet_id: str | None = None) -> str:
         """One ingress rule, for this install's instances only, on the
         network they will be in. Returns "" -- the network tag is always
@@ -166,10 +222,14 @@ class GcpFleet(Fleet):
         if subnet_id:
             sub = self.http.call("GET", f"{API}/{subnet_id.lstrip('/')}")
             network = sub["network"].split("/compute/v1/")[-1]
-            rule = name_slug(f"{self.network}-{network.rsplit('/', 1)[-1]}", 56) + "-in"
+            rule = self._rule(network)
         else:
             network = self._ensure_network()
             rule = f"{self.network}-inbound"
+        self._allow(rule, network, "0.0.0.0/0", ports)
+        return ""
+
+    def _allow(self, rule: str, network: str, source: str, ports) -> None:
         want = sorted({int(p) for p in ports})
         url = f"/global/firewalls/{rule}"
         have = self.http.get_or_none(url)
@@ -177,14 +237,14 @@ class GcpFleet(Fleet):
             try:
                 self._wait(self.http.call("POST", "/global/firewalls", json={
                     "name": rule, "network": network, "direction": "INGRESS",
-                    "sourceRanges": ["0.0.0.0/0"], "targetTags": [self.tag],
+                    "sourceRanges": [source], "targetTags": [self.tag],
                     "allowed": [{"IPProtocol": "tcp",
                                  "ports": [str(p) for p in want]}],
                     "description": "Oddjob Ghost inbound: decoy page and OOB callbacks"}))
             except CloudApiError as e:
                 if e.status != 409:
                     raise
-            return ""
+            return
         open_now = {int(p) for a in have.get("allowed") or []
                     if a.get("IPProtocol") == "tcp"
                     for p in a.get("ports") or [] if p.isdigit()}
@@ -192,11 +252,10 @@ class GcpFleet(Fleet):
             self._wait(self.http.call("PATCH", url, json={"allowed": [
                 {"IPProtocol": "tcp",
                  "ports": [str(p) for p in sorted(open_now | set(want))]}]}))
-        return ""
 
     def launch(self, *, ami: str, instance_type: str, user_data: str,
                name: str, subnet_id: str | None, security_group_id: str | None,
-               key_name: str | None) -> str:
+               key_name: str | None, ipv6: dict | None = None) -> str:
         """-> "zone/name". Tries each zone of the region in turn when one is
         out of the machine type."""
         inst = name_slug(name)
@@ -205,6 +264,11 @@ class GcpFleet(Fleet):
             nic["subnetwork"] = subnet_id
         else:
             nic["network"] = self._ensure_network()
+        if ipv6:
+            nic["stackType"] = "IPV4_IPV6"
+            nic["ipv6AccessConfigs"] = [{
+                "name": "external-ipv6", "type": "DIRECT_IPV6",
+                "networkTier": "PREMIUM"}]
         tags = [self.tag] + ([security_group_id] if security_group_id else [])
         last: CloudApiError | None = None
         for zone in self._zones():

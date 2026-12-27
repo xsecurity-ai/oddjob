@@ -20,6 +20,8 @@ that cannot be unit-tested, and it is kept thin for exactly that reason.
 from __future__ import annotations
 
 import asyncio
+import functools
+import ipaddress
 import logging
 import ssl
 import time
@@ -381,10 +383,24 @@ def _err_code(e: BaseException) -> str:
     return type(e).__name__
 
 
+def _refused(e: BaseException) -> bool:
+    """The provider answered no to a launch, so nothing was made. False when
+    the answer was lost, or an instance may exist all the same."""
+    return bool(getattr(e, "response", None) and not getattr(e, "instance_id", None)
+                and not getattr(e, "lost", False) and getattr(e, "status", 0) < 500)
+
+
 def _gone(e: BaseException) -> bool:
     """The address (or association) no longer exists -- someone, possibly
     an earlier attempt of ours, already did what we were about to."""
     return _err_code(e).endswith(".NotFound")
+
+
+def _open_tcp_ports_v6(group: dict) -> set[int]:
+    return {int(p["FromPort"]) for p in group.get("IpPermissions") or []
+            if p.get("IpProtocol") == "tcp" and p.get("FromPort") is not None
+            and p.get("FromPort") == p.get("ToPort")
+            and any(r.get("CidrIpv6") == "::/0" for r in p.get("Ipv6Ranges") or [])}
 
 
 def _open_tcp_ports(group: dict) -> set[int]:
@@ -403,6 +419,19 @@ def _open_tcp_ports(group: dict) -> set[int]:
                for r in perm.get("IpRanges") or []):
             out.add(int(fp))
     return out
+
+
+#: The name on the network made for Ghosts with IPv6, with OWNER_TAG beside it.
+IPV6_NAME = "oddjob-ghost-ipv6"
+#: Two seconds apart. AWS usually assigns the range in a few.
+IPV6_WAIT_TRIES = 30
+
+
+def _ipv6_blocks(res: dict) -> list[str]:
+    """The IPv6 ranges in use on a VPC or subnet."""
+    return [a["Ipv6CidrBlock"] for a in res.get("Ipv6CidrBlockAssociationSet") or []
+            if a.get("Ipv6CidrBlock")
+            and (a.get("Ipv6CidrBlockState") or {}).get("State") == "associated"]
 
 
 class AwsFleet:
@@ -460,8 +489,9 @@ class AwsFleet:
 
     def launch(self, *, ami: str, instance_type: str, user_data: str,
                name: str, subnet_id: str | None, security_group_id: str | None,
-               key_name: str | None) -> str:
+               key_name: str | None, ipv6: dict | None = None) -> str:
         """Run one instance, return its instance id. IMDSv2 required.
+        `ipv6` is what `prepare_ipv6` returned, for an IPv6 address too.
 
         The network config is explicit: one primary interface with
         `DeleteOnTermination` set, so terminating the instance removes its
@@ -478,6 +508,8 @@ class AwsFleet:
         nic: dict = {"DeviceIndex": 0, "AssociatePublicIpAddress": True,
                      "DeleteOnTermination": True,
                      "Description": f"{ENI_DESCRIPTION} {name}"}
+        if ipv6:
+            nic["Ipv6AddressCount"] = 1
         if subnet_id:
             nic["SubnetId"] = subnet_id
         if security_group_id:
@@ -521,6 +553,119 @@ class AwsFleet:
         if missing:
             self._open_ghost_ports(gid, missing)
         return gid
+
+    # ---------------------------------------------------------------- IPv6
+    def prepare_ipv6(self, *, subnet_id: str | None, security_group_id: str | None,
+                     instance_type: str, reserved: int = 0) -> dict:
+        """Where to launch an instance with IPv6: launch arguments that
+        replace the usual ones. Raises when it cannot be had.
+
+        The operator's own subnet is used when it has IPv6, and never
+        changed. Otherwise a VPC of Oddjob's own: the default VPC may hold
+        other people's machines, and adding a route to it would touch them.
+
+        `reserved` is how many public addresses launches in progress still
+        need, for a provider where IPv6 counts against the same quota."""
+        if subnet_id:
+            subs = self._ec2.describe_subnets(SubnetIds=[subnet_id]).get("Subnets") or []
+            if not subs or not _ipv6_blocks(subs[0]):
+                raise CloudError(f"subnet {subnet_id} has no IPv6 range")
+            return {"subnet_id": subnet_id}
+        if security_group_id:
+            raise CloudError(
+                "the account names a security group but no subnet; choose a subnet "
+                "with IPv6 in that group's VPC")
+        return {"subnet_id": self._ipv6_subnet(self._ipv6_vpc(), instance_type)}
+
+    def open_ipv6(self, ports, *, subnet_id: str | None = None,
+                  group: str | None = None) -> None:
+        """Open to ::/0 the ports `ensure_ghost_sg` opened to 0.0.0.0/0."""
+        gs = self._ec2.describe_security_groups(Filters=[
+            {"Name": "group-id", "Values": [group]}]).get("SecurityGroups") or [{}]
+        for p in sorted({int(p) for p in ports} - _open_tcp_ports_v6(gs[0])):
+            try:
+                self._ec2.authorize_security_group_ingress(
+                    GroupId=group, IpPermissions=[{
+                        "IpProtocol": "tcp", "FromPort": p, "ToPort": p,
+                        "Ipv6Ranges": [{"CidrIpv6": "::/0",
+                                        "Description": GHOST_SG_DESCRIPTION}]}])
+            except Exception as e:  # noqa: BLE001 — provider errors are opaque
+                if _err_code(e) != "InvalidPermission.Duplicate":
+                    raise
+
+    @staticmethod
+    def _ours(kind: str) -> list[dict]:
+        return [{"ResourceType": kind, "Tags": [
+            {"Key": OWNER_TAG[0], "Value": OWNER_TAG[1]},
+            {"Key": "Name", "Value": IPV6_NAME}]}]
+
+    @staticmethod
+    def _find_ours(**also: str) -> list[dict]:
+        want = {f"tag:{OWNER_TAG[0]}": OWNER_TAG[1], "tag:Name": IPV6_NAME, **also}
+        return [{"Name": k, "Values": [v]} for k, v in want.items()]
+
+    def _ipv6_vpc(self) -> dict:
+        """Find or create the VPC, with its gateway attached. Each step is
+        looked for first, so one that failed half way is finished later."""
+        found = self._ec2.describe_vpcs(Filters=self._find_ours()).get("Vpcs") or []
+        vpc = found[0] if found else self._ec2.create_vpc(
+            CidrBlock="10.77.0.0/16", AmazonProvidedIpv6CidrBlock=True,
+            TagSpecifications=self._ours("vpc"))["Vpc"]
+        for _ in range(IPV6_WAIT_TRIES):
+            if _ipv6_blocks(vpc):
+                break
+            self._sleep(2)
+            vpc = (self._ec2.describe_vpcs(Filters=self._find_ours()).get("Vpcs")
+                   or [vpc])[0]
+        else:
+            raise CloudError("the new VPC did not get an IPv6 range in time")
+        gws = self._ec2.describe_internet_gateways(
+            Filters=self._find_ours()).get("InternetGateways") or []
+        gw = gws[0] if gws else self._ec2.create_internet_gateway(
+            TagSpecifications=self._ours("internet-gateway"))["InternetGateway"]
+        if not any(a.get("VpcId") == vpc["VpcId"] for a in gw.get("Attachments") or []):
+            self._ec2.attach_internet_gateway(
+                InternetGatewayId=gw["InternetGatewayId"], VpcId=vpc["VpcId"])
+        return {**vpc, "gateway": gw["InternetGatewayId"]}
+
+    def _ipv6_subnet(self, vpc: dict, instance_type: str) -> str:
+        """A subnet in a zone that has the instance type, routed out."""
+        zones = sorted(o["Location"] for o in self._ec2.describe_instance_type_offerings(
+            LocationType="availability-zone", Filters=[
+                {"Name": "instance-type", "Values": [instance_type]}],
+        ).get("InstanceTypeOfferings") or [])
+        if not zones:
+            raise CloudError(f"no zone in {self.region} offers {instance_type}")
+        in_vpc = {"vpc-id": vpc["VpcId"]}
+        subs = self._ec2.describe_subnets(
+            Filters=self._find_ours(**in_vpc)).get("Subnets") or []
+        sub = next((s for s in subs if s.get("AvailabilityZone") in zones), None)
+        if sub is None:
+            taken = {s.get("CidrBlock") for s in subs}
+            n = next((i for i in range(16) if f"10.77.{i * 16}.0/20" not in taken), None)
+            if n is None:
+                raise CloudError("no room for another subnet in Oddjob's VPC")
+            six = list(ipaddress.ip_network(_ipv6_blocks(vpc)[0]).subnets(new_prefix=64))
+            sub = self._ec2.create_subnet(
+                VpcId=vpc["VpcId"], AvailabilityZone=zones[0],
+                CidrBlock=f"10.77.{n * 16}.0/20", Ipv6CidrBlock=str(six[n]),
+                TagSpecifications=self._ours("subnet"))["Subnet"]
+        tables = self._ec2.describe_route_tables(
+            Filters=self._find_ours(**in_vpc)).get("RouteTables") or []
+        table = tables[0] if tables else self._ec2.create_route_table(
+            VpcId=vpc["VpcId"], TagSpecifications=self._ours("route-table"))["RouteTable"]
+        have = {r.get("DestinationCidrBlock") or r.get("DestinationIpv6CidrBlock")
+                for r in table.get("Routes") or []}
+        for key, dest in (("DestinationCidrBlock", "0.0.0.0/0"),
+                          ("DestinationIpv6CidrBlock", "::/0")):
+            if dest not in have:
+                self._ec2.create_route(RouteTableId=table["RouteTableId"],
+                                       GatewayId=vpc["gateway"], **{key: dest})
+        if not any(a.get("SubnetId") == sub["SubnetId"]
+                   for a in table.get("Associations") or []):
+            self._ec2.associate_route_table(RouteTableId=table["RouteTableId"],
+                                            SubnetId=sub["SubnetId"])
+        return str(sub["SubnetId"])
 
     def _vpc_for(self, subnet_id: str | None) -> str:
         """The VPC the ensured group must live in: the given subnet's VPC, or
@@ -1762,35 +1907,73 @@ async def _provision_one(session: AsyncSession, pr: Project,
     # scans, so a failure here (a missing ec2:CreateSecurityGroup permission,
     # no default VPC) is noted on the Ghost and the launch goes on.
     notes: list[str] = []
-    subnet_id = account.subnet_id if home else None
-    sg_id = account.security_group_id if home else None
-    if not sg_id or getattr(fleet, "extra_security_group", False):
-        # The decoy port is per-Ghost (`Agent.welcome_port`, default 9443,
-        # already in GHOST_INBOUND_PORTS); open this Ghost's if it was moved.
-        want = set(GHOST_INBOUND_PORTS)
-        if agent.welcome_port:
-            want.add(int(agent.welcome_port))
-        want_ports = tuple(sorted(want))
+    itype = instance_type or account.instance_type
+
+    async def network(plan: dict | None) -> dict:
+        """Launch arguments for the subnet and security group."""
+        subnet_id = account.subnet_id if home else None
+        sg_id = account.security_group_id if home else None
+        extra: dict = {}
+        if plan is not None:
+            subnet_id = plan.get("subnet_id") or subnet_id
+            # Never empty: launch() reads it as a yes.
+            extra = {"ipv6": {"on": True, **plan}}
+        if not sg_id or getattr(fleet, "extra_security_group", False):
+            # The decoy port is per-Ghost (`Agent.welcome_port`, default 9443,
+            # already in GHOST_INBOUND_PORTS); open this Ghost's if it was moved.
+            want = set(GHOST_INBOUND_PORTS)
+            if agent.welcome_port:
+                want.add(int(agent.welcome_port))
+            want_ports = tuple(sorted(want))
+            try:
+                made = await asyncio.to_thread(
+                    fleet.ensure_ghost_sg, want_ports, subnet_id=subnet_id)
+                sg_id = sg_id or made
+                if plan is not None:
+                    try:
+                        await asyncio.to_thread(fleet.open_ipv6, want_ports,
+                                                subnet_id=subnet_id, group=made)
+                    except Exception as e:   # noqa: BLE001
+                        notes.append(f"inbound IPv6 not opened: {e}")
+            except Exception as e:   # noqa: BLE001 — provider errors are opaque
+                notes.append(f"inbound not opened (decoy/callbacks will be dark): {e}")
+        return {"subnet_id": subnet_id, "security_group_id": sg_id, **extra}
+
+    plan: dict | None = None
+    if account.ghost_ipv6:
         try:
-            made = await asyncio.to_thread(
-                fleet.ensure_ghost_sg, want_ports, subnet_id=subnet_id)
-            sg_id = sg_id or made
+            async with region_lock(account.id, region):
+                plan = await asyncio.to_thread(
+                    fleet.prepare_ipv6,
+                    subnet_id=account.subnet_id if home else None,
+                    security_group_id=account.security_group_id if home else None,
+                    instance_type=itype,
+                    reserved=_eip_reserved.get((account.id, region), 0))
         except Exception as e:   # noqa: BLE001 — provider errors are opaque
-            notes.append(f"inbound not opened (decoy/callbacks will be dark): {e}")
+            notes.append(f"launched without IPv6: {e}")
+    net = await network(plan)
     try:
         quota_note = await asyncio.to_thread(fleet.ensure_eip_quota)
     except Exception as e:      # noqa: BLE001 — never worth failing a launch
         quota_note = f"Elastic IP quota not checked: {_err_code(e)}"
     if quota_note:
         notes.append(quota_note)
-    agent.cloud_setup_note = "; ".join(notes)[:500] or None
+    launch = functools.partial(
+        asyncio.to_thread, fleet.launch, ami=ami, instance_type=itype,
+        user_data=user_data, name=name,
+        key_name=account.key_name if home else None)
     try:
-        iid = await asyncio.to_thread(
-            fleet.launch, ami=ami,
-            instance_type=instance_type or account.instance_type,
-            user_data=user_data, name=name,
-            subnet_id=subnet_id, security_group_id=sg_id,
-            key_name=account.key_name if home else None)
+        try:
+            iid = await launch(**net)
+        except Exception as e:   # noqa: BLE001 — provider errors are opaque
+            # Once more without IPv6, but only when the provider said no: after
+            # a lost answer the first instance may exist.
+            if plan is None or not _refused(e):
+                raise
+            notes.append(f"launched without IPv6: {e}")
+            iid = await launch(**await network(None))
+        finally:
+            agent.cloud_setup_note = "; ".join(notes)[:500] or None
     except Exception as e:       # noqa: BLE001 — provider errors are opaque
         agent.cloud_state = "error"
         agent.cloud_note = f"launch failed: {e}"[:500]

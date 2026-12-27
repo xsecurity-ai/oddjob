@@ -26,7 +26,7 @@ const TRISTATE = [
 
 export const SPECS: Record<EntityKind, FieldSpec[]> = {
   targets: [
-    { name: 'kind', label: 'Type', type: 'select', options: [
+    { name: 'kind', label: 'Type', type: 'select', bulk: false, options: [
       { value: 'host', label: 'Host — a machine at an address' },
       { value: 'mobile', label: 'Mobile — an app, no IP of its own' },
       { value: 'cloud', label: 'Cloud — a managed resource' },
@@ -37,13 +37,13 @@ export const SPECS: Record<EntityKind, FieldSpec[]> = {
             + 'however its provider names it: a hostname, an ARN, or a '
             + 'resource path. A repo is named by its clone URL or org/slug; '
             + 'findings on it carry file:line rather than port.' },
-    { name: 'provider', label: 'Cloud provider', type: 'text',
+    { name: 'provider', label: 'Cloud provider', type: 'text', bulk: false,
       help: 'aws, azure, gcp, oracle, cloudflare, … Only kept for a cloud '
             + 'target; ignored for the others.' },
     { name: 'host', label: 'Host (FQDN, IP, bundle id, or cloud resource)', type: 'text',
       required: true, bulk: false,
       help: 'Unique within the project. Not a pattern — no wildcards.' },
-    { name: 'ip_addresses', label: 'IP addresses (comma separated)', type: 'text',
+    { name: 'ip_addresses', label: 'IP addresses (comma separated)', type: 'text', bulk: false,
       help: 'A host legitimately has several — an A record, a AAAA record, '
             + 'more behind a load balancer. Sending this REPLACES the set. '
             + 'Anything that is not an IP literal is dropped and named back. '
@@ -78,7 +78,7 @@ export const SPECS: Record<EntityKind, FieldSpec[]> = {
     { name: 'status', label: 'Status', type: 'select', options: [
       { value: 'open', label: 'open' }, { value: 'closed', label: 'closed' },
       { value: 're-test', label: 're-test' }] },
-    { name: 'port', label: 'Port', type: 'number' },
+    { name: 'port', label: 'Port', type: 'number', bulk: false },
     { name: 'external_id', label: 'Source ID', type: 'text', bulk: false },
     { name: 'description', label: 'Description', type: 'multiline' },
   ],
@@ -95,9 +95,9 @@ export const SPECS: Record<EntityKind, FieldSpec[]> = {
     { name: 'notes', label: 'Notes', type: 'multiline' },
   ],
   credentials: [
-    { name: 'host', label: 'Host', type: 'text',
+    { name: 'host', label: 'Host', type: 'text', bulk: false,
       help: 'Free text — a credential often predates the inventory row.' },
-    { name: 'username', label: 'Username', type: 'text' },
+    { name: 'username', label: 'Username', type: 'text', bulk: false },
     { name: 'secret', label: 'Secret', type: 'multiline', bulk: false,
       help: 'Stored in plaintext. Protect the database and its backups accordingly. For a cookie credential, paste the whole Cookie line straight from your browser or Burp — it is sent verbatim.' },
     { name: 'kind', label: 'Kind', type: 'select', options: [

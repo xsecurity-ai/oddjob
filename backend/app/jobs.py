@@ -31,6 +31,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import ipv6
 from .db import SessionLocal
 from .events import broker
 from .models import (
@@ -41,6 +42,7 @@ from .models import (
     LlmCall,
     LlmConnection,
     Project,
+    Target,
     TargetLease,
 )
 
@@ -208,6 +210,11 @@ async def pick_ghost(session: AsyncSession, job: AgentJob) -> int | None:
         if job.kind == "chat":
             return job.agent_id
         raise NotYet("waiting for a Ghost with a free AI slot")
+    target = (await session.get(Target, job.target_id)
+              if job.target_id is not None else None)
+    if target is not None and await ipv6.Needs(session, job.project_id)(
+            "httpx", {"targets": [target.host]}):
+        free = [a for a in free if a.ipv6_ok] or free
     for a in free:
         if a.id == job.agent_id:
             return a.id
@@ -215,12 +222,20 @@ async def pick_ghost(session: AsyncSession, job: AgentJob) -> int | None:
 
 
 async def _move_tasks(session: AsyncSession, job: AgentJob, to: int | None) -> None:
-    """What the job queued and nobody has taken follows it."""
-    await session.execute(
-        update(AgentTask)
-        .where(AgentTask.job_id == job.id, AgentTask.status == "queued",
-               AgentTask.agent_id == job.agent_id)
-        .values(agent_id=to).execution_options(synchronize_session=False))
+    """What the job queued and nobody has taken follows it, but for work only
+    on IPv6 and a Ghost without it: that goes back to the pool."""
+    ghost = await session.get(Agent, to) if to is not None else None
+    needs6 = ipv6.Needs(session, job.project_id)
+    for task in (await session.execute(
+            select(AgentTask).where(
+                AgentTask.job_id == job.id, AgentTask.status == "queued",
+                AgentTask.agent_id == job.agent_id)
+            .with_for_update(skip_locked=True))).scalars().all():
+        if (ghost is not None and not ghost.ipv6_ok
+                and await needs6(task.kind, task.args)):
+            task.agent_id = None
+        else:
+            task.agent_id = to
 
 
 # ------------------------------------------------------------ target leases
@@ -363,8 +378,8 @@ async def announce(code: str) -> None:
 class Running:
     job_id: int
     agent_id: int | None
-    #: Whether the Ghost can run a task of this kind.
-    takes: Callable[[str], bool]
+    #: Whether the Ghost can run a task of this kind with these arguments.
+    takes: Callable[[str, str | None], bool]
 
 
 CURRENT: contextvars.ContextVar[Running | None] = contextvars.ContextVar(
@@ -376,17 +391,21 @@ async def running(job_id: int, agent_id: int | None):
     """Tasks queued inside belong to the job and go to its Ghost."""
     from .routers.agents import _can_take
 
-    def takes(_kind: str) -> bool:
+    def takes(_kind: str, _args: str | None) -> bool:
         return False
 
     if agent_id is not None:
         async with SessionLocal() as s:
             a = await s.get(Agent, agent_id)
             if a is not None:
+                only6 = (set() if a.ipv6_ok
+                         else await ipv6.names_only_on_ipv6(s, a.project_id))
                 s.expunge(a)
 
-                def takes(kind: str, a: Agent = a) -> bool:
-                    return _can_take(a, kind)
+                def takes(kind: str, args: str | None, a: Agent = a) -> bool:
+                    # A Ghost without IPv6 is not given what only it covers.
+                    return _can_take(a, kind) and (
+                        a.ipv6_ok or not ipv6.needs(kind, args, only6))
     token = CURRENT.set(Running(job_id, agent_id, takes))
     try:
         yield
@@ -400,7 +419,7 @@ def _stick(_mapper, _connection, task: AgentTask) -> None:
     if cur is None:
         return
     task.job_id = task.job_id or cur.job_id
-    if task.agent_id is None and cur.agent_id is not None and cur.takes(task.kind):
+    if task.agent_id is None and cur.agent_id is not None and cur.takes(task.kind, task.args):
         task.agent_id = cur.agent_id
 
 

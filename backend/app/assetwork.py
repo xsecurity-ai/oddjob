@@ -847,7 +847,11 @@ async def scan_project(session: AsyncSession, project_id: int, *,
     return out
 
 
-async def scan_batch(items: list[tuple[int, str, str]]
+ALL_TOOLS = frozenset({"opengrep", "trufflehog", "detect-secrets"})
+
+
+async def scan_batch(items: list[tuple[int, str, str]],
+                     tools: frozenset[str] = ALL_TOOLS,
                      ) -> tuple[dict[int, list[assetscan.Finding]], bool]:
     """Scan many files in ONE invocation of each scanner.
 
@@ -911,7 +915,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
                 if r not in rules:
                     rules.append(r)
 
-        if have.get("opengrep") and rules:
+        if "opengrep" in tools and have.get("opengrep") and rules:
             argv = [assetscan.OPENGREP, "scan", "--json",
                     f"--max-memory={assetscan.MAX_MEMORY_MB}",
                     f"--jobs={assetscan.JOBS}"]
@@ -941,7 +945,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
         # and can confirm a live one with the provider. Running both
         # and deduplicating on fingerprint costs one subprocess and
         # catches what either alone would miss.
-        if have.get("trufflehog"):
+        if "trufflehog" in tools and have.get("trufflehog"):
             rc, so, se = await assetscan._run(
                 [assetscan.TRUFFLEHOG, "filesystem", d,
                  "--json", "--no-update"], b"",
@@ -992,7 +996,7 @@ async def scan_batch(items: list[tuple[int, str, str]]
         # A file the worker could not scan (timeout, crash, a raise)
         # comes back None and fails the batch's `ok`: the batch stays
         # queued, exactly as for an opengrep timeout. Never clean.
-        if have.get("detect-secrets"):
+        if "detect-secrets" in tools and have.get("detect-secrets"):
             on_disk = {fid: name for name, fid in by_name.items()}
             for fid, fpath, _ in items:
                 got = await dsworker.worker.scan(
@@ -1157,7 +1161,14 @@ def served_from(asset: WebAsset) -> str:
 async def _file_vuln(session: AsyncSession, target_id: int,
                      f: assetscan.Finding, asset_url: str,
                      asset_id: int | None = None) -> bool:
-    """Record one finding. -> True if it is new.
+    """`file_finding`, for a caller that only counts. -> True if new."""
+    return (await file_finding(session, target_id, f, asset_url, asset_id))[1]
+
+
+async def file_finding(session: AsyncSession, target_id: int,
+                       f: assetscan.Finding, asset_url: str,
+                       asset_id: int | None = None) -> tuple[Vuln, bool]:
+    """Record one finding. -> (the row, whether it is new).
 
     Keyed on the scanner fingerprint via `external_id`, which is the
     project's existing upsert key for vulns. Re-running a sweep over
@@ -1271,7 +1282,7 @@ async def _file_vuln(session: AsyncSession, target_id: int,
     await _keep_secret(v.id)
     if f.secret and f.verified:
         await _record_tool_verified(session, v, f)
-    return created
+    return v, created
 
 
 async def _record_tool_verified(session: AsyncSession, v: Vuln,

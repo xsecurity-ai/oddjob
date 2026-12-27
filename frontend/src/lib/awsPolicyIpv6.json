@@ -1,0 +1,35 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "FindOurIpv6Network", "Effect": "Allow",
+     "Action": [
+       "ec2:DescribeInternetGateways",
+       "ec2:DescribeRouteTables"],
+     "Resource": "*"},
+    {"Sid": "MakeOurIpv6Network", "Effect": "Allow",
+     "Action": [
+       "ec2:CreateVpc",
+       "ec2:CreateSubnet",
+       "ec2:CreateInternetGateway",
+       "ec2:CreateRouteTable"],
+     "Resource": [
+       "arn:aws:ec2:*:*:vpc/*",
+       "arn:aws:ec2:*:*:subnet/*",
+       "arn:aws:ec2:*:*:internet-gateway/*",
+       "arn:aws:ec2:*:*:route-table/*"],
+     "Condition": {"StringEquals": {"aws:RequestTag/oddjob": "ghost"}}},
+    {"Sid": "BuildOnlyInOurIpv6Network", "Effect": "Allow",
+     "Action": [
+       "ec2:CreateSubnet",
+       "ec2:CreateRouteTable",
+       "ec2:AttachInternetGateway",
+       "ec2:CreateRoute",
+       "ec2:AssociateRouteTable"],
+     "Resource": "*",
+     "Condition": {"StringEquals": {"ec2:ResourceTag/oddjob": "ghost"}}},
+    {"Sid": "TagOurIpv6NetworkOnCreate", "Effect": "Allow",
+     "Action": "ec2:CreateTags",
+     "Resource": "*",
+     "Condition": {"StringEquals": {"ec2:CreateAction": ["CreateVpc", "CreateSubnet", "CreateInternetGateway", "CreateRouteTable"]}}}
+  ]
+}

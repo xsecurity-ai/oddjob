@@ -501,6 +501,20 @@ async def main():
     check("a site on a local model sends nothing to a third party unasked",
           "third party" not in await chain("ACME"), await chain("ACME"))
 
+    print("== work follows the IPv6 routing ==")
+    await clear()
+    beat(gkey)
+    jid = await background(ACME)
+    async with jobs.running(jid, gid), SessionLocal() as s:
+        v4, v6 = (AgentTask(project_id=ACME, kind="httpx",
+                            args=json.dumps({"targets": [host]}))
+                  for host in ("198.51.100.7", "2001:db8::7"))
+        s.add_all([v4, v6])
+        await s.commit()
+        check("a job's task goes to its Ghost", v4.agent_id == gid, v4.agent_id)
+        check("but not one only on IPv6, to a Ghost without it",
+              v6.agent_id is None and v6.job_id == jid, (v6.agent_id, v6.job_id))
+
     print(f"\n{ok} passed, {fail} failed")
     sys.exit(1 if fail else 0)
 

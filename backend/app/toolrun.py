@@ -486,11 +486,16 @@ def _check(op: Op, raw: dict) -> dict:
         if p.enum and v not in p.enum:
             raise Refused(f"{name} is one of {', '.join(p.enum)}")
         out[name] = v
-    if op.two_step and isinstance(out.get(op.key), list):
+    if (op.two_step or op.bulk) and isinstance(out.get(op.key), list):
         if not out[op.key]:
             raise Refused(f"{op.key} is empty")
         if len(out[op.key]) > MAX_IDS:
             raise Refused(f"at most {MAX_IDS} at a time; {len(out[op.key])} given")
+    if op.bulk:
+        if not any(p.field.startswith("fields.") and p.name in out for p in op.params):
+            raise Refused(f"{op.name} needs something to change")
+        if op.key not in out and not any(n.startswith("where_") for n in out):
+            raise Refused(f"{op.name} needs ids, or a where_ condition")
     return out
 
 
@@ -577,6 +582,8 @@ async def prepare(op: Op, raw: dict, caller: Caller) -> Ready:
                 raise Refused(f"this conversation is about {caller.focus.host} only")
             if op.entity == "held import":
                 view, stamp = await _held_preview(op, args, caller)
+            elif op.name == "get_records" or (op.bulk and op.key not in args):
+                _keep_to_focus(op, args, caller)
             elif op.key:
                 ready.rows = await _rows(s, op, args, caller)
                 ready.target_ids = tuple({
@@ -607,7 +614,71 @@ async def prepare(op: Op, raw: dict, caller: Caller) -> Ready:
                 ready.token_id, ready.preview = row.id, describe(view)
         except Refused as e:
             ready.reply = {"error": str(e)}
-        return ready
+    if op.bulk and ready.reply is None and not _dry(op, ready.args):
+        await _bulk_preview(ready, caller)
+    return ready
+
+
+def _dry(op: Op, args: dict) -> bool:
+    return op.bulk and args.get("dry_run") is True
+
+
+def _keep_to_focus(op: Op, args: dict, caller: Caller) -> None:
+    """A conversation about one host reads and changes rows of that host only,
+    when it names them by condition or by an id nothing has looked up yet."""
+    if caller.focus is None:
+        return
+    host = caller.focus.host
+    named = args.get("where_host") or args.get("where_host_contains")
+    if args.get("kind") in ("reports", "software", "scope") or not any(
+            p.name.startswith("where_host") for p in op.params):
+        raise Refused(f"this conversation is about {host}; name rows of that host")
+    if named and not caller.focus.allows(named):
+        raise Refused(f"this conversation is about {host}; that belongs to another host")
+    args.pop("where_host_contains", None)
+    if op.name == "update_targets":
+        raise Refused(f"this conversation is about {host}; name it in ids")
+    args["where_host"] = host
+
+
+async def _bulk_preview(ready: Ready, caller: Caller) -> None:
+    """What a bulk change would do, for the person who is asked to allow it. A
+    call that would be refused ends here, before anybody is asked."""
+    op, args = ready.op, ready.args
+    path, query = _path(op, caller, args, None)
+    # Without the count: the answer says it, and what it must be.
+    body = _body(op, {k: v for k, v in args.items() if k != "confirm_count"}, caller)
+    status, view = await request(caller, "POST", path, query, body | {"dry_run": True})
+    if status >= 400:
+        ready.reply = _error(status, view)
+        return
+    matched = view["matched"]
+    # Always, not only above ten: an approval is for these arguments, so the
+    # number has to be one of them.
+    if op.key not in args and args.get("confirm_count") != matched:
+        ready.reply = {"error": f"this matches {matched}; send confirm_count={matched} "
+                                "to change them. Nothing was changed",
+                       "matched": matched, "sample": view["sample"]}
+        return
+    lines = [f"Change {view['changed']} of {matched} {op.entity}(s):"]
+    lines += [f"  {s['id']}: {_s(s['label'], 120)}" for s in view["sample"]]
+    if view["changed"] > len(view["sample"]):
+        lines.append(f"  and {view['changed'] - len(view['sample'])} more")
+    ready.preview = "\n".join(lines)
+
+
+def _body(op: Op, args: dict, caller: Caller) -> dict:
+    """The JSON a route is sent. `fields.status` goes inside `fields`."""
+    body: dict = {}
+    for p in op.params:
+        if p.where == "body" and p.name in args:
+            group, _, name = (p.field or p.name).rpartition(".")
+            (body.setdefault(group, {}) if group else body)[name] = args[p.name]
+    if op.bulk:
+        body["project"] = caller.project.code
+    if op.name == "get_records":
+        body = {"limit": 100, "max_chars": 4000} | body
+    return body | {k: v for k, v in op.fixed.items() if not k.startswith("?")}
 
 
 def describe(view: dict) -> str:
@@ -775,15 +846,13 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
             out = await _delete_all(ready, caller)
         else:
             path, query = _path(op, caller, args, None)
-            body: dict = {}
+            body = _body(op, args, caller)
             for p in op.params:
-                if p.name in args and p.where != "path":
-                    (query if p.where == "query" else body)[p.field or p.name] = args[p.name]
+                if p.name in args and p.where == "query":
+                    query[p.field or p.name] = args[p.name]
             for k, v in op.fixed.items():
                 if k.startswith("?"):
                     query[k[1:]] = v
-                else:
-                    body[k] = v
             if op.merge:
                 status, now = await request(caller, "GET", path, query)
                 if status >= 400:
@@ -824,7 +893,7 @@ async def execute(ready: Ready, caller: Caller, approval: str) -> dict:
                     "items": out, "total": len(out) if isinstance(out, list) else None}
     except Refused as e:
         return {"error": str(e)}
-    if op.writes:
+    if op.writes and not _dry(op, args):
         await _record(ready, caller, approval, out)
     return out
 
@@ -890,7 +959,7 @@ async def call(op: Op, raw: dict, caller: Caller) -> dict:
     if ready.reply is not None:
         return ready.reply
     decision = (await gate.decide(op.name, ready.args, preview=ready.preview)
-                if op.writes else None)
+                if op.writes and not _dry(op, ready.args) else None)
     if decision is not None and not decision.allow:
         if decision.decided_by is None:
             await keep(ready)
@@ -905,11 +974,17 @@ async def call(op: Op, raw: dict, caller: Caller) -> dict:
 
 
 # ------------------------------------------------------------------ policy
-async def requires_approval(session: AsyncSession, name: str) -> bool:
-    """The Require Approval setting of a tool, by its catalog name."""
+async def approval_setting(session: AsyncSession, name: str) -> bool | None:
+    """What a site admin set for a tool, or None for the default."""
     from .models import ToolPolicy
     row = await session.get(ToolPolicy, name)
-    return row.require_approval if row else tooldefs.default_approval(name)
+    return row.require_approval if row else None
+
+
+async def requires_approval(session: AsyncSession, name: str) -> bool:
+    """The Require Approval setting of a tool, by its catalog name."""
+    said = await approval_setting(session, name)
+    return tooldefs.default_approval(name) if said is None else said
 
 
 async def policies(session: AsyncSession) -> dict[str, bool]:

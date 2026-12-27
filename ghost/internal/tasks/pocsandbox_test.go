@@ -75,6 +75,45 @@ func TestAddressesAScriptMayNeverBePointedAt(t *testing.T) {
 	}
 }
 
+func TestIPv6AddressesAScriptMayNeverBePointedAt(t *testing.T) {
+	var ips []net.IP
+	for _, a := range []string{
+		"fe80::1", "::1", "::", "ff02::1",
+		"fd00:ec2::254", "fd20:ce::254", // cloud metadata
+		"::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1",
+		"2001:db8::7", "fd12:3456::7", "64:ff9b::c000:207",
+	} {
+		ips = append(ips, net.ParseIP(a))
+	}
+	v4, v6 := allowedAddresses(ips, false)
+	want := []string{"2001:db8::7", "64:ff9b::c000:207", "fd12:3456::7"}
+	if len(v4) != 0 || !slices.Equal(v6, want) {
+		t.Fatalf("%v %v", v4, v6)
+	}
+}
+
+func TestIPv6CageOpensOnlyTheTarget(t *testing.T) {
+	install, _ := cageRules("ip6tables", 61002, []string{"2001:db8::10"}, "443")
+	open := 0
+	for _, r := range joined(install) {
+		if !strings.HasPrefix(r, "ip6tables ") {
+			t.Errorf("wrong family: %s", r)
+		}
+		if strings.Contains(r, "-A GHOSTPOC61002 -d") {
+			open++
+			if !strings.Contains(r, "-d 2001:db8::10 ") || !strings.Contains(r, "--dport 443") {
+				t.Errorf("opens more than the target: %s", r)
+			}
+		}
+	}
+	if open != 3 {
+		t.Errorf("%d rules for the target", open)
+	}
+	if h, p := hostPort("https://[2001:db8::10]:8443/a", nil); h != "2001:db8::10" || p != "8443" {
+		t.Errorf("%q %q", h, p)
+	}
+}
+
 func TestUnattendedScriptNeverRunsWithoutItsCage(t *testing.T) {
 	if sandboxUnavailable(context.Background()) == "" {
 		t.Skip("this machine can cage; the cage is tested below")

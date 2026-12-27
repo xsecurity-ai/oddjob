@@ -634,7 +634,7 @@ const MODE_HELP: Record<string, string> = {
 const LIMITABLE_KINDS = [
   'nuclei_dast', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'katana',
   'screenshot', 'amass', 'httpx', 'semgrep', 'trufflehog', 'osv', 'nmap',
-  'masscan', 'gobuster',
+  'masscan', 'gobuster', 'params', 'xss', 'graphql', 'smb_shares',
 ]
 
 export function Routing({ project, routing: served }:
@@ -1986,6 +1986,22 @@ export function GhostsView({ project, tab: initialTab = 'fleet' }: {
           </Tooltip>
         );
       },
+    },
+    {
+      field: 'ipv6_ok', headerName: 'IPv6', width: 150,
+      valueGetter: (_v, row) => row.outbound_ipv6
+        ?? (row.ipv6_ok === true ? 'yes' : row.ipv6_ok === false ? 'no' : ''),
+      renderCell: (p) => (
+        <Tooltip title={p.row.ipv6_note ?? (p.row.ipv6_ok == null
+          ? 'This ghost has not said. It gets no work that needs IPv6.' : '')}>
+          <Box component="span" sx={{ fontSize: 12,
+            fontFamily: 'ui-monospace, monospace',
+            color: p.row.ipv6_ok ? neon.text : alpha(neon.muted, 0.6) }}>
+            {p.row.ipv6_ok ? (p.row.outbound_ipv6 ?? 'yes')
+              : p.row.ipv6_ok === false ? 'no' : '—'}
+          </Box>
+        </Tooltip>
+      ),
     },
     {
       // The agent's own answer, not the source address of its

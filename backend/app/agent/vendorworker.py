@@ -104,6 +104,7 @@ async def _claim(asked: set[int], blocked: dict[int, float]) -> _Job | None:
 
 
 async def _ask(job: _Job):
+    from . import untrusted
     from .accounting import llm_call_from_reply
     from .providers import anthropic_chat, openai_chat
 
@@ -111,7 +112,8 @@ async def _ask(job: _Job):
         return "{}"
 
     args = (job.token, job.model, SYSTEM, [{
-        "role": "user", "content": json.dumps(sorted(job.names.values()))}], [], no_tools, 0)
+        "role": "user", "content": untrusted.frame(
+            json.dumps(sorted(job.names.values())))}], [], no_tools, 0)
     async with jobs.slot(job.project_id, "triage",
                          f"Vendors of {len(job.names)} product(s)",
                          sessions=SessionLocal) as slot:

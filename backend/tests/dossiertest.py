@@ -20,11 +20,19 @@ from app.models import (
     AgentMission,
     AgentSession,
     AgentTask,
+    Event,
+    ExplorationAnchor,
+    ExplorationNode,
+    IntelFile,
     LogbookEntry,
+    Poc,
     Project,
+    Service,
     Target,
+    TargetWafObservation,
     User,
     Vuln,
+    WebAddress,
     utcnow,
 )
 
@@ -281,6 +289,55 @@ async def main():
     check("one entry, ending with the report", len(rows) == 1
           and "ended: done" in rows[0].action and "nothing exposed" in rows[0].detail,
           [(r.action, r.detail) for r in rows])
+
+    print("== every section reads what it is for ==")
+    # `build` answers a failed section with a line and a log entry, so each
+    # is called on its own here, on a host that has something for all of them.
+    full = "198.51.100.70"
+    call("/api/targets?project=ACME", "POST", {"host": full}, token=ADMIN)
+    call("/api/vulns?project=ACME", "POST",
+         {"host": full, "title": "Example issue", "severity": "low"}, token=ADMIN)
+    call(f"/api/targets/ACME/{full}/logbook", "POST",
+         {"action": "looked at it", "outcome": "failure"}, token=ADMIN)
+    call("/api/facts?project=ACME", "POST",
+         {"kind": "fact", "subject": full, "body": "example"}, token=ADMIN)
+    async with SessionLocal() as s:
+        t = (await s.execute(select(Target).where(Target.host == full))).scalar_one()
+        finding = (await s.execute(select(Vuln).where(Vuln.target_id == t.id))).scalar_one()
+        finding.triage_note, t.notes = "why", "a note"
+        node = ExplorationNode(project_id=pr.id, node_type="idea", title="try the example")
+        s.add_all([
+            node,
+            Poc(target_id=t.id, vuln_id=finding.id, title="proof", template="true",
+                exit_code=0, validated_at=utcnow()),
+            Service(target_id=t.id, port=443, protocol="tcp", state="open", banner="hello"),
+            AgentTask(project_id=pr.id, kind="nmap", status="done", summary="1 port",
+                      args=json.dumps({"targets": [full]})),
+            Event(target_id=t.id, kind="note", at=utcnow(), summary="a note"),
+            WebAddress(target_id=t.id, url=f"https://{full}/", url_hash="a", exchange_hash="b",
+                       path="/", title="Home", has_login=True),
+            *(TargetWafObservation(target_id=t.id, project_id=pr.id, endpoint="/login",
+                                   product=product, observed_result=result)
+              for product, result in (("Example Edge", "blocked"), (None, None))),
+            IntelFile(target_id=t.id, path="README.md", body="example", revision=1,
+                      updated_by="root", source="person")])
+        await s.flush()
+        s.add(ExplorationAnchor(project_id=pr.id, node_id=node.id, target_id=t.id))
+        await s.commit()
+        clean = await dossier.cleaner(s, t)
+        for name, _, builder, _ in dossier.SECTIONS:
+            try:
+                async with s.begin_nested():
+                    lines, wrong = await builder(s, t, [pr.id], clean), None
+            except Exception as e:
+                lines, wrong = [], f"{type(e).__name__}: {e}"
+            check(name, lines and wrong is None, wrong or "nothing in it")
+            if name == "web":
+                check("with the WAF seen on it",
+                      any("Example Edge on /login (blocked)" in x for x in lines), lines)
+        rec = await dossier.build(s, t, [pr.id], max_chars=dossier.MAX_CHARS)
+        check("the whole record has them all",
+              "could not be read" not in rec and "none recorded" not in rec, rec)
 
     print("== a worker's prompt has it ==")
     call("/api/settings", "PATCH", {"values": {

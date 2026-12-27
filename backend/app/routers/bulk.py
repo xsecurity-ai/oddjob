@@ -29,13 +29,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import addresses, clouds, holding, trash
+from .. import addresses, bulkedit, clouds, holding, trash
+from ..bulkedit import BulkPatchResult
+from ..bulkrecords import access, usable
 from ..db import get_session
 from ..events import broker
 from ..hosts import InvalidHost, canonical_ip, validate_host
 from ..models import (
     ROLE_ORDER,
-    SEVERITIES,
     Credential,
     Poc,
     Project,
@@ -63,7 +64,7 @@ from ..scope import BARRED
 from ..scopegate import index_for
 from ..security import effective_role, get_current_user, is_site_admin_member
 from ..targetshare import in_project, leave
-from ..vulnquery import operator_sets, scanner_says, upsert_vuln
+from ..vulnquery import scanner_says, upsert_vuln
 
 router = APIRouter(prefix="/api/bulk", tags=["bulk"])
 
@@ -492,22 +493,6 @@ async def bulk_import(payload: BulkPayload,
 _MODELS = {"targets": Target, "services": Service, "vulns": Vuln,
            "pocs": Poc, "credentials": Credential}
 
-# Only these may be set in bulk. An allow list, not a deny list: without it a
-# caller could bulk-write project_id and move rows between engagements, or
-# host and break the join key.
-_PATCHABLE = {
-    # `ip_address` is gone from here: it is not a column any more,
-    # and a bulk edit that set one address would have had to mean
-    # "and delete the others", which is not a thing to do to a
-    # multi-selection by accident. Addresses are edited per target.
-    "targets": {"alive", "hacked", "os", "notes", "tags"},
-    "services": {"state", "name", "product", "version", "banner"},
-    "vulns": {"severity", "status", "description", "remediation"},
-    "pocs": {"status", "exit_code", "notes"},
-    "credentials": {"kind", "validated", "source", "notes", "service", "port"},
-}
-
-
 async def _project_of(session: AsyncSession, kind: str, row) -> int:
     if kind == "targets":
         return row.project_id
@@ -520,6 +505,8 @@ async def _project_of(session: AsyncSession, kind: str, row) -> int:
 async def _authorised(session: AsyncSession, user: User, kind: str, rows: list):
     """Split rows into (allowed, refused-with-reason, codes-of-the-allowed).
 
+    A row the caller cannot see is in none of them: to them it does not exist.
+
     The codes come back because one bulk call can span engagements, and the
     change event has to go to each of them separately -- resolved here, while
     the rows are still loaded and, in the delete case, still exist.
@@ -527,13 +514,18 @@ async def _authorised(session: AsyncSession, user: User, kind: str, rows: list):
     ok, bad = [], []
     codes: set[str] = set()
     cache: dict[int, str | None] = {}
+    seen = await access(session, user, rows)
     for r in rows:
+        if r.id not in seen:
+            continue
         pid = await _project_of(session, kind, r)
         if pid not in cache:
             cache[pid] = await effective_role(session, user, pid)
         role = cache[pid]
         if role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]:
-            bad.append((r.id, role or "no access"))
+            # No role there, but they see it: a target shared with them.
+            bad.append((r.id, f"user required; you have {role}" if role else
+                        "another project holds this, and only its members can delete it here"))
         else:
             ok.append(r)
             pr = await session.get(Project, pid)
@@ -550,10 +542,13 @@ async def bulk_delete(body: BulkIds, request: Request,
 
     Targets and findings go to their project's trash, if it keeps one; the
     other kinds are deleted for good. A target another project also has is
-    only taken out of this one.
+    only taken out of this one. A row the caller cannot see is counted with the
+    ids that do not exist.
     """
     Model = _MODELS[body.kind]
-    rows = (await session.execute(select(Model).where(Model.id.in_(body.ids)))).scalars().all()
+    ids = set(body.ids)
+    rows = (await session.execute(
+        select(Model).where(Model.id.in_(usable(ids))))).scalars().all()
     ok, bad, codes = await _authorised(session, user, body.kind, rows)
     deleted: dict[int, trash.Deleted] = {}
     if body.kind in ("targets", "vulns"):
@@ -571,7 +566,7 @@ async def bulk_delete(body: BulkIds, request: Request,
     await session.commit()
     if deleted:
         trash.worker.wake()
-    missing = len(body.ids) - len(rows)
+    missing = len(ids) - len(ok) - len(bad)
     errors = [f"id {i}: {why}" for i, why in bad[:20]]
     if missing:
         errors.append(f"{missing} id(s) did not exist")
@@ -587,52 +582,16 @@ async def bulk_delete(body: BulkIds, request: Request,
                         permanent=not deleted or not all(d.days for d in deleted.values()))
 
 
-@router.post("/patch", response_model=BulkOpResult)
+@router.post("/patch", response_model=BulkPatchResult)
 async def bulk_patch(body: BulkPatch, user: User = Depends(get_current_user),
                      session: AsyncSession = Depends(get_session)):
-    """Set the same fields on many rows."""
-    Model = _MODELS[body.kind]
-    allowed = _PATCHABLE[body.kind]
-    unknown = set(body.fields) - allowed
-    if unknown:
-        raise HTTPException(
-            422, f"cannot bulk-set {sorted(unknown)} on {body.kind}; "
-                 f"allowed: {sorted(allowed)}")
+    """Set the same fields on many rows, by `ids` or by `where`.
 
-    fields = dict(body.fields)
-    # A person choosing a severity for a selection. Validated (it was
-    # stored verbatim before) and marked operator-set, so the next import
-    # of any of these findings does not put the scanner's value back
-    # (#526). Set even where the value already matches: picking it is
-    # the judgement.
-    sev = None
-    if body.kind == "vulns" and "severity" in fields:
-        sev = str(fields.pop("severity") or "").lower()
-        if sev not in SEVERITIES:
-            raise HTTPException(
-                422, f"severity is one of {', '.join(SEVERITIES)}")
-
-    rows = (await session.execute(select(Model).where(Model.id.in_(body.ids)))).scalars().all()
-    ok, bad, codes = await _authorised(session, user, body.kind, rows)
-    changed = 0
-    for r in ok:
-        touched = False
-        for k, v in fields.items():
-            if getattr(r, k) != v:
-                setattr(r, k, v)
-                touched = True
-        if sev is not None:
-            touched = touched or r.severity != sev
-            operator_sets(r, sev, None)
-        changed += 1 if touched else 0
-    await session.commit()
-    missing = len(body.ids) - len(rows)
-    errors = [f"id {i}: {why}" for i, why in bad[:20]]
-    if missing:
-        errors.append(f"{missing} id(s) did not exist")
-    if changed:
-        for code in sorted(codes):
-            await broker.publish(body.kind, action="bulk_patch",
-                                 count=changed, project=code)
-    return BulkOpResult(kind=body.kind, requested=len(body.ids), changed=changed,
-                        skipped=len(body.ids) - changed, errors=errors)
+    Each row is checked and written as its own edit route would, and
+    `results` says what became of each. A row the caller cannot see is
+    `missing`. A `where` needs a `project`, and above 10 rows a
+    `confirm_count` that matches: `dry_run` gives the number and a sample.
+    With `expected`, a row that changed since it was read is a `conflict`.
+    Sending the same change twice changes nothing the second time.
+    """
+    return await bulkedit.patch(session, user, body)

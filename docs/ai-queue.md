@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · **AI work queue** · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -31,7 +31,11 @@ The model is always called by the server. A Ghost talks only to Oddjob and is
 never given a model address or key. What the agent sends to a target goes
 through a Ghost: queued tasks, request replay and proof scripts, under the same
 scope, rules of engagement and approval rules as before. A job stays on one
-Ghost; if that Ghost goes away, its queued tasks go to any other.
+Ghost; if that Ghost goes away, its queued tasks go to any other. Work whose
+targets are only on IPv6 is not pinned to a Ghost without working IPv6.
+
+A chat turn runs under the chat's approval rules, and so does a plain AI task.
+An agentic session runs under its own: see [Agentic testing](agentic.md).
 
 The server still makes these connections itself. None is a tool a model can
 call, or goes to a third party or your own infrastructure:

@@ -1,6 +1,7 @@
 """Projects. Every target belongs to exactly one."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -35,6 +36,7 @@ from ..models import (
     ProjectContact,
     ProjectScope,
     ProjectSlackMember,
+    Repository,
     Service,
     Target,
     TargetShare,
@@ -44,6 +46,7 @@ from ..models import (
     utcnow,
 )
 from ..query import apply_search, apply_sort, paginate
+from ..repos import paths as repo_paths
 from ..schemas import (
     AclOut,
     AgentOverride,
@@ -825,17 +828,8 @@ class ScopeEntryPatch(BaseModel):
     notes: str | None = None
 
 
-@router.patch("/{project}/scope/{entry_id}", response_model=ScopeEntryOut)
-async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
-                      pr: Project = Depends(require_project("admin")),
-                      user: User = Depends(get_current_user),
-                      session: AsyncSession = Depends(get_session)):
-    if await proxypolicy.lock_project(session, pr.id) is None:
-        raise HTTPException(404, "project not found")
-    e = await session.get(ProjectScope, entry_id)
-    if not e or e.project_id != pr.id:
-        raise HTTPException(404, f"no scope entry {entry_id} on {pr.code}")
-    data = body.model_dump(exclude_unset=True)
+def change_scope_entry(e: ProjectScope, data: dict) -> None:
+    """Apply an edit, or raise 422. The caller holds the project's lock."""
     if "included" in data and data["included"] is not None:
         e.included = bool(data["included"])
     if data.get("include_subdomains") is not None:
@@ -857,6 +851,19 @@ async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
                 raise HTTPException(422, str(err)) from err
     if "notes" in data:
         e.notes = data["notes"]
+
+
+@router.patch("/{project}/scope/{entry_id}", response_model=ScopeEntryOut)
+async def patch_scope(project: str, entry_id: int, body: ScopeEntryPatch,
+                      pr: Project = Depends(require_project("admin")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    if await proxypolicy.lock_project(session, pr.id) is None:
+        raise HTTPException(404, "project not found")
+    e = await session.get(ProjectScope, entry_id)
+    if not e or e.project_id != pr.id:
+        raise HTTPException(404, f"no scope entry {entry_id} on {pr.code}")
+    change_scope_entry(e, body.model_dump(exclude_unset=True))
     back = await collateral.readmit(session, pr, user=user)
     await session.commit()
     await broker.publish("projects", action="scope", project=pr.code)
@@ -940,7 +947,12 @@ async def _violations(session: AsyncSession, pr: Project) -> list[ViolationOut]:
         select(Target).where(in_project(pr.id), collateral.listed(pr.id))
         .order_by(Target.host))).scalars().all()
     bad = [(t, idx.check(t.host, t.ip_addresses)) for t in rows]
-    bad = [(t, r) for t, r in bad if not r.allowed]
+    # A repository's own row is not a host. Whether it may be read is on the
+    # repository, where somebody confirmed it (app/repos/service.py).
+    source = set((await session.execute(select(Repository.target_id).where(
+        Repository.project_id == pr.id,
+        Repository.authorized_at.is_not(None)))).scalars())
+    bad = [(t, r) for t, r in bad if not r.allowed and t.id not in source]
     if not bad:
         return []
 
@@ -1280,12 +1292,13 @@ async def delete_contact(project: str, contact_id: int,
 _STANDING_ORDER_FIELDS = (
     "auto_amass", "auto_resolve_ips", "auto_reverse_dns", "auto_vhost",
     "auto_httpx", "kitchen_sink", "auto_nmap", "auto_web", "auto_nuclei",
-    "agentic_testing", "agentic_auto_approve", "agentic_auto_edit")
+    "agentic_testing", "agentic_auto_approve", "agentic_auto_edit",
+    "auto_params", "auto_graphql", "auto_shares", "auto_xss", "auto_jwt")
 
 
 def _order_on(field: str, value: object) -> bool:
     """Whether a standing-order column's value counts as switched on."""
-    if field in ("auto_nmap", "auto_web", "auto_nuclei"):
+    if field in ("auto_nmap", "auto_web", "auto_nuclei", "auto_jwt"):
         return value not in (None, "off")
     return bool(value)
 
@@ -1353,6 +1366,8 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
         await trash.close_out(session, pr.id, data["status"] in ("complete", "archived"))
     orders_before = {f: _order_on(f, getattr(pr, f, None))
                      for f in _STANDING_ORDER_FIELDS}
+    repo_scan_before = pr.auto_repo_scan
+    checks_before = pr.auto_source_checks
     # A moved destination has not been seen yet, so nobody is asked about it.
     moving = ["slack_channel", "slack_token", "slack_delivery"]
     if not data.get("slack_channel", pr.slack_channel):
@@ -1385,7 +1400,9 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
         # and an authorisation is changed by saying which way.
         if k in ("validate_secrets", "nmap_aggressive",
                  "autonomy_fire_probes", "auto_version_confirm", "auto_triage",
-                 "agentic_testing", "agentic_auto_approve", "agentic_auto_edit") and v is None:
+                 "agentic_testing", "agentic_auto_approve", "agentic_auto_edit", "auto_params",
+                 "auto_graphql", "auto_shares", "auto_xss",
+                 "auto_jwt", "auto_repo_scan", "auto_source_checks") and v is None:
             continue
         setattr(pr, k, v)
     if data.get("auto_triage") is False:
@@ -1413,6 +1430,17 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
                     detail=f"{label} switched {'on' if on else 'off'}")
             elif on:
                 setattr(pr, by, user.id)   # re-affirmed by somebody current
+    if data.get("auto_repo_scan") is not None and data["auto_repo_scan"] != repo_scan_before:
+        await audit.record(
+            session, "ui", "project.auto_repo_scan", user=user, project_code=pr.code,
+            detail=f"repository scanning switched {'on' if pr.auto_repo_scan else 'off'}")
+        from ..repos.work import worker as _repo_worker
+        _repo_worker.wake()
+    if data.get("auto_source_checks") is not None and \
+            data["auto_source_checks"] != checks_before:
+        await audit.record(
+            session, "ui", "project.auto_source_checks", user=user, project_code=pr.code,
+            detail=f"AI source checks switched {'on' if pr.auto_source_checks else 'off'}")
     if data.get("agentic_auto_edit"):
         pr.agentic_auto_by_id = user.id      # what it releases is theirs now
     if "agentic_auto_edit" in data and pr.agentic_auto_edit != orders_before["agentic_auto_edit"]:
@@ -1765,8 +1793,10 @@ async def delete_project(project: str, confirm: str = Query(
             handed += 1
     if handed:
         lost += f"; {handed} shared target(s) handed to their other project(s)"
+    source = repo_paths.project_dir(pr.id)
     await session.delete(pr)
     await session.commit()
+    await asyncio.to_thread(repo_paths.remove, source)
     await audit.record(session, "ui", "project.delete", user=user,
                        project_code=code,
                        detail=f"deleted {code} ({pname}) with {lost}",

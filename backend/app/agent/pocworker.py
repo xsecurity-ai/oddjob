@@ -163,8 +163,9 @@ def _auth_brief(sec: FindingSecret) -> list[str]:
         "",
         "This finding is an EXPOSED CREDENTIAL, and the question is "
         "whether it STILL WORKS.",
-        f"Seen in: {where}" + (f" line {sec.line}" if sec.line else ""),
-        f"Detector: {sec.detector}" if sec.detector else None,
+        "Seen in: " + untrusted.frame(
+            where + (f" line {sec.line}" if sec.line else "")),
+        "Detector: " + untrusted.frame(sec.detector) if sec.detector else None,
         "",
         "Read the credential from the POC_SECRET environment variable; you "
         "are not given its value. Present it ONLY to the target, and exit 0 "
@@ -188,8 +189,9 @@ def _secret_brief(sec: FindingSecret) -> list[str]:
     return [
         "",
         "This finding is an EXPOSED CREDENTIAL.",
-        f"Seen in: {where}" + (f" line {sec.line}" if sec.line else ""),
-        f"Detector: {sec.detector}" if sec.detector else None,
+        "Seen in: " + untrusted.frame(
+            where + (f" line {sec.line}" if sec.line else "")),
+        "Detector: " + untrusted.frame(sec.detector) if sec.detector else None,
         "The credential's VALUE is deliberately withheld from you, and a "
         "script that authenticates with it would be using the credential "
         "rather than testing the exposure. Check instead that the asset "
@@ -292,7 +294,7 @@ async def _with_model(session: AsyncSession, project: Project,
 
 
 async def _ask(b: _Brief, *, system: str = SYSTEM, body: str | None = None,
-               kind: str = "poc"):
+               kind: str = "poc", work: str = "proof"):
     """Put one finding to the model. -> (raw reply, usage row to store).
 
     Takes no session, deliberately: nothing here may run inside a
@@ -303,10 +305,10 @@ async def _ask(b: _Brief, *, system: str = SYSTEM, body: str | None = None,
     from .providers import anthropic_chat, openai_chat
 
     body = body or "\n".join(x for x in [
-        f"Title: {b.title}",
+        "Title: " + untrusted.frame(b.title),
         f"Severity: {b.severity}",
         f"Host: {b.host}" + (f":{b.port}" if b.port else ""),
-        f"Reference: {b.external_id}" if b.external_id else None,
+        "Reference: " + untrusted.frame(b.external_id) if b.external_id else None,
         "",
         untrusted.frame((b.description or "(no description was recorded)")[:8000]),
         _tls_hint(b),
@@ -320,7 +322,7 @@ async def _ask(b: _Brief, *, system: str = SYSTEM, body: str | None = None,
 
     args = (b.token, b.model, system, [{"role": "user", "content": body}],
             [], _no_tools, 0)
-    async with jobs.slot(b.project_id, {"poc": "proof"}.get(kind, kind), b.title,
+    async with jobs.slot(b.project_id, work, b.title,
                          vuln_id=b.vuln_id, severity=b.severity, sessions=SessionLocal) as job:
         started = datetime.now(UTC)
         reply = (await anthropic_chat(*args) if b.provider == "anthropic"

@@ -192,16 +192,19 @@ async def _ask(job: _Job):
     transaction (see `_Job`). The usage row is built but not added; the
     caller's post-call session stores it.
     """
+    from . import untrusted
     from .accounting import llm_call_from_reply
     from .providers import anthropic_chat, openai_chat
 
     body = "\n".join(x for x in [
-        f"Title: {job.title}",
+        "Title: " + untrusted.frame(job.title),
         f"Severity: {job.severity}",
         f"Host: {job.host}" + (f":{job.port}" if job.port else ""),
-        f"Reference: {job.external_id}" if job.external_id else None,
+        ("Reference: " + untrusted.frame(job.external_id)
+         if job.external_id else None),
         "",
-        (job.description or "(no description was recorded)")[:8000],
+        untrusted.frame(
+            (job.description or "(no description was recorded)")[:8000]),
         f"\n{job.history}" if job.history else None,
     ] if x is not None)
 

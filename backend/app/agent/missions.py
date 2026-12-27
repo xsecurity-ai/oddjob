@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select, update
 
-from .. import jobs, llmroute, tooldefs
+from .. import jobs, llmroute, mcpclient, tooldefs
 from ..db import SessionLocal, release
 from ..dossier import preload
 from ..models import (
@@ -59,7 +59,7 @@ from .llmcontent import add_call
 from .providers import Reply, anthropic_chat, explain, openai_chat
 from .taskbudget import Budget as TaskBudget
 from .tools import Tool, build, run
-from .untrusted import clip
+from .untrusted import clip, frame
 
 log = logging.getLogger("oddjob.missions")
 
@@ -206,7 +206,7 @@ def last_turn(m: AgentMission) -> str | None:
 async def _news(session, m: AgentMission) -> str:
     """What happened since the last turn, for the next one to read."""
     since = m.last_turn_at
-    lines = []
+    lines, said = [], []
     if m.in_turn:
         lines.append("Your previous turn was cut short and not saved. Check "
                      "what it already did before doing it again.")
@@ -215,20 +215,24 @@ async def _news(session, m: AgentMission) -> str:
             select(AgentTask).where(AgentTask.mission_id == m.id,
                                     AgentTask.finished_at > since)
             .order_by(AgentTask.id).limit(50))).scalars().all()
-        lines += [f"Task {t.id} ({t.kind}) {t.status}"
-                  + (f": {t.error[:200]}" if t.error else "") for t in done]
+        lines += [f"Task {t.id} ({t.kind}) {t.status}" for t in done]
+        # A task's error quotes the target; a held call can quote it too.
+        said += [f"Task {t.id}: {t.error[:200]}" for t in done if t.error]
         decided = (await session.execute(
             select(Approval).where(Approval.session_id == m.session_id,
                                    Approval.decided_at > since,
                                    Approval.decided_by.in_(("human", "system")))
             .order_by(Approval.id))).scalars().all()
-        lines += [f"Approval {a.id} {a.status}: {a.subject[:300]}. "
+        said += [f"Approval {a.id} was for: {a.subject[:300]}" for a in decided]
+        lines += [f"Approval {a.id} ({a.tool_name}) {a.status}. "
                   + ("It is run for you below."
                      if m.kind == "session" and a.status == "approved" else
                      "You may make exactly that call."
                      if a.status == "approved" else "Do not retry it.")
                   + (f" Note: {a.note[:300]}" if a.note else "")
                   for a in decided]
+    if said:
+        lines += ["In their own words:", frame("\n".join(said))]
     return "\n".join(lines)
 
 
@@ -527,7 +531,7 @@ async def _turn(mission_id: int, token: str) -> None:
         m.in_turn = True
         m.turns_used += 1
         thread, project_id, owner_id = sess.id, pr.id, user.id
-        target_id, service_id = m.target_id, m.service_id
+        target_id, service_id, repo_id = m.target_id, m.service_id, m.repository_id
         job_id, ghost_id, code = job.id, job.agent_id, pr.code
         turbo, turbo_by = bool(sess.turbo), sess.turbo_by_id
         await s.commit()
@@ -563,6 +567,12 @@ async def _turn(mission_id: int, token: str) -> None:
             turn = missionctx.Turn(mission_id, token, thread, focus.names,
                                    service.port if service else None)
             reads, writes = sessions.READ, sessions.WRITE
+            if repo_id is not None:
+                reads = reads | sessions.REPO_READ
+                # With the hosts' records, for the same reason.
+                records += missionscrub.scrub(await sessions.source_block(
+                    ts, await ts.get(AgentMission, mission_id), focus.host), secrets)
+                messages[-1] = {"role": "user", "content": prompt + records}
         # Changing or deleting records is for a run somebody let do so: with
         # nobody reading along, each would stop it. A chat switched to
         # auto-approve before that covered deletes has no `turbo_by`.
@@ -581,8 +591,11 @@ async def _turn(mission_id: int, token: str) -> None:
                                               "reason": {"type": "string"}},
              "required": ["minutes"]}, sleep, writes=False,
             title="Sleep", summary="Puts the AI job to sleep until a time."))
+        if not is_session:
+            tools += await mcpclient.tools_for(ts, pr, user, role, "mission", allow)
         if focus is not None:
             tools = [_own_packets(ts, t, focus) if t.name == "get_web_packet"
+                     else _own_repository(t, repo_id) if t.name in sessions.REPO_READ
                      else t for t in tools]
         tools.append(Tool(
             "mission_complete", "End the mission, with a short report.",
@@ -634,7 +647,8 @@ async def _turn(mission_id: int, token: str) -> None:
         started = _now()
         gate_ctx = gate.GateContext(project_id=project_id, session_id=thread,
                                     turbo=turbo, turbo_by_id=turbo_by,
-                                    user_id=owner_id)
+                                    user_id=owner_id, agent="mission",
+                                    guarded=True)
         if is_session:
             async def _auto():
                 async with SessionLocal() as s:
@@ -648,7 +662,7 @@ async def _turn(mission_id: int, token: str) -> None:
                 project_id=project_id, session_id=thread, hold=sessions.holds,
                 turbo=turbo, turbo_by_id=turbo_by, auto=_auto,
                 auto_edit=_auto_edit,
-                sticky_denials=True, user_id=owner_id)
+                sticky_denials=True, user_id=owner_id, agent="session")
             # What was approved while it waited is run now, as it was asked.
             approved = []
             if not last:
@@ -736,7 +750,10 @@ async def _turn(mission_id: int, token: str) -> None:
             return
 
         sess = await s.get(AgentSession, thread)
-        text, history, _live, stored = shareable(reply, messages, threaded=True)
+        copied = gate_ctx.known.get("copied", set())
+        withheld = released_secrets(reply) | copied
+        text, history, _live, stored = shareable(reply, messages, threaded=True,
+                                                 copied=copied)
         call = llm_call_from_reply(
             reply, provider=provider, model=model, project_id=project_id,
             session_id=thread, user_id=owner_id, started_at=started,
@@ -767,14 +784,14 @@ async def _turn(mission_id: int, token: str) -> None:
         elif last:
             said = "" if reply.stop_reason in ("turn_budget", "max_steps") else text
             m.report = historyscrub.mask(
-                done.get("report") or said, released_secrets(reply), WITHHELD) or None
+                done.get("report") or said, withheld, WITHHELD) or None
             finish(m, "exhausted", f"{last}: it took {m.turns_used} of "
                                    f"{m.max_turns} turns, the last to record "
                                    "what it had learned")
             await _ended(s, m)
             await cancel_queued(s, m.id)
         elif "report" in done and not waiting_on_person:
-            m.report = historyscrub.mask(done["report"], released_secrets(reply),
+            m.report = historyscrub.mask(done["report"], withheld,
                                          WITHHELD)
             finish(m, "done", "the agent reported the goal complete")
             await _ended(s, m)
@@ -834,6 +851,17 @@ async def _ended(session, m: AgentMission) -> None:
         m.blocked_since = None
         await sessions.close_approvals(session, m)
     await writeback.mission_ended(session, m)
+
+
+def _own_repository(tool: Tool, repo_id: int) -> Tool:
+    """A repository tool that reads only the one the session was opened from."""
+    inner = tool.fn
+
+    async def call(repository_id: int = 0, **kw):
+        if repository_id not in (0, repo_id):
+            return {"error": f"this session reads repository {repo_id} only"}
+        return await inner(repository_id=repo_id, **kw)
+    return Tool(tool.name, tool.description, tool.schema, call)
 
 
 def _own_packets(session, tool: Tool, focus) -> Tool:

@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,6 +124,17 @@ var Runners = map[string]Runner{
 	// TLS/SSL posture, native crypto/tls, no binary. Weak protocols,
 	// ciphers and certificates become findings. See testssl.go.
 	"testssl": runTestssl,
+	// Five checks written here, with no binary: query parameters nothing
+	// links to, script injection confirmed in a browser, captured JSON Web
+	// Tokens (offline, and against the endpoint they were seen on), GraphQL
+	// endpoints, and Windows file shares open to a null session. See
+	// webcheck.go for what the web ones share.
+	"params":     runParams,
+	"xss":        runXSS,
+	"jwt":        runJWT,
+	"jwt_active": runJWTActive,
+	"graphql":    runGraphQL,
+	"smb_shares": runSMBShares,
 	// Source code analysis: clone a repo, run the tool, ship the
 	// native output home. The backend has an importer for each.
 	"semgrep":    runSemgrep,
@@ -485,7 +497,7 @@ func outFile(workDir, kind, ext string) (string, func(), error) {
 }
 
 func readOut(path string) string {
-	b, err := os.ReadFile(path) // #nosec G304 — path is ours, from CreateTemp
+	b, err := os.ReadFile(path) // #nosec G304 G703 — path is ours, from CreateTemp
 	if err != nil {
 		return ""
 	}
@@ -1182,9 +1194,15 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	// -6 every IPv4 target is. So the targets are split, each family
 	// gets its own run, and the second run's hosts are folded into the
 	// first's XML -- the importer sees one scan, as it would have if
-	// nmap could do both at once. Names stay in the IPv4 run, which is
-	// what nmap did with them before this.
+	// nmap could do both at once. Names stay in the IPv4 run unless they
+	// have only IPv6 addresses.
 	v4, v6 := splitNmapFamilies(tg)
+	// A name with only an IPv6 address fails to resolve in the IPv4 run.
+	only6, both := nameFamilies(ctx, v4)
+	if len(only6) > 0 {
+		v4 = slices.DeleteFunc(v4, func(t string) bool { return slices.Contains(only6, t) })
+		v6 = append(v6, only6...)
+	}
 	type leg struct {
 		targets []string
 		ipv6    bool
@@ -1254,6 +1272,11 @@ func runNmap(ctx context.Context, args map[string]any, workDir string) Result {
 	if len(v6) > 0 {
 		sum += fmt.Sprintf(" (%d over IPv6)", len(v6))
 	}
+	if v := ipv6State.Load(); len(both) > 0 && (v == nil || v.OK) {
+		// Without working IPv6 the guard in ipv6.go has said it already.
+		sum += fmt.Sprintf(" — %s: the IPv6 side of %d name(s), scanned over IPv4 only; "+
+			"scan their IPv6 addresses to cover it: %s", noIPv6Mark, len(both), someOf(both))
+	}
 	if !priv {
 		sum += " — unprivileged, connect scan: " + advice
 	}
@@ -1307,6 +1330,7 @@ func resolveMasscanTargets(ctx context.Context, tg []string) ([]string, []string
 	unresolved := make([]string, 0)
 	seen := map[string]struct{}{}
 	for _, t := range tg {
+		t = strings.Trim(t, "[]")
 		// Already an IP literal or a CIDR: masscan takes it as-is.
 		if net.ParseIP(t) != nil || strings.Contains(t, "/") {
 			if _, ok := seen[t]; !ok {
@@ -1315,9 +1339,8 @@ func resolveMasscanTargets(ctx context.Context, tg []string) ([]string, []string
 			}
 			continue
 		}
-		// A hostname: resolve it. Both A and AAAA, because masscan is
-		// happy to scan IPv6 ranges and a name with only an AAAA record
-		// is still a target.
+		// A hostname: resolve it. Both A and AAAA: a name with only an
+		// AAAA record is still a target.
 		ips, err := net.DefaultResolver.LookupIPAddr(ctx, t)
 		if err != nil || len(ips) == 0 {
 			unresolved = append(unresolved, t)
@@ -1350,12 +1373,6 @@ func runMasscan(ctx context.Context, args map[string]any, workDir string) Result
 		// does nothing. Refusing beats a confusing crash.
 		return failed("masscan needs raw sockets: %s", advice)
 	}
-	path, cleanup, err := outFile(workDir, "masscan", "xml")
-	if err != nil {
-		return failed("staging output: %v", err)
-	}
-	defer cleanup()
-
 	ports := str(args, "ports")
 	if ports == "" {
 		ports = "80,443,8080,8443"
@@ -1377,6 +1394,28 @@ func runMasscan(ctx context.Context, args map[string]any, workDir string) Result
 	if len(unresolved) > 0 {
 		note = fmt.Sprintf(" (unresolved: %s)", strings.Join(unresolved, ", "))
 	}
+	// masscan needs an IPv6 source address and router MAC given by hand,
+	// and without them reports nothing. The built-in connect scan does
+	// the IPv6 addresses instead.
+	ipTargets, v6 := splitNmapFamilies(ipTargets)
+	var six v6Sweep
+	if len(v6) > 0 {
+		six = sweep6(ctx, args, v6, ports, rate)
+		note += six.note
+		if len(ipTargets) == 0 {
+			if six.untested {
+				return failed("masscan:%s", six.note)
+			}
+			return Result{Status: "done", Output: six.xml(""),
+				Summary: fmt.Sprintf("masscan task with IPv6 addresses only%s", six.note)}
+		}
+	}
+
+	path, cleanup, err := outFile(workDir, "masscan", "xml")
+	if err != nil {
+		return failed("staging output: %v", err)
+	}
+	defer cleanup()
 
 	argv := []string{"-oX", path, "-p", ports, "--rate", rate}
 	argv = append(argv, extraArgs(args)...)
@@ -1391,11 +1430,11 @@ func runMasscan(ctx context.Context, args map[string]any, workDir string) Result
 		if r.killed != nil || (detail == "" && r.err != nil) {
 			detail = r.err.Error()
 		}
-		return Result{Status: "failed", Output: xml, Stderr: tail(r.stderr, 4000),
+		return Result{Status: "failed", Output: six.xml(xml), Stderr: tail(r.stderr, 4000),
 			ExitCode: r.code,
 			Error:    fmt.Sprintf("masscan did not complete: %s", detail)}
 	}
-	return Result{Status: "done", Output: xml, Stderr: tail(r.stderr, 4000),
+	return Result{Status: "done", Output: six.xml(xml), Stderr: tail(r.stderr, 4000),
 		Summary: fmt.Sprintf("masscan %s at %s/s over %d address(es)%s",
 			ports, rate, len(ipTargets), note), ExitCode: r.code}
 }
@@ -1896,40 +1935,6 @@ func strOr(args map[string]any, key, def string) string {
 	return def
 }
 
-// cloneRepo clones a git repository into workDir and returns the local path.
-// Shallow by default (depth 1); full history when depth is 0.
-func cloneRepo(ctx context.Context, url, branch, workDir string, depth int) (string, error) {
-	// A URL beginning with "-" would be read by git as an OPTION, and
-	// `--upload-pack=<cmd>` / `-u <cmd>` run a program of the caller's
-	// choosing. The `--` below already ends option parsing; refusing
-	// it here as well says why instead of failing inside git.
-	if strings.HasPrefix(url, "-") || strings.HasPrefix(branch, "-") {
-		return "", fmt.Errorf("refusing repo url/branch that starts with '-'")
-	}
-	dir := filepath.Join(workDir, "repo")
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", fmt.Errorf("mkdir: %w", err)
-	}
-	var argv []string
-	if depth > 0 {
-		argv = append(argv, "--depth", strconv.Itoa(depth))
-	}
-	if branch != "" && branch != "main" && branch != "master" {
-		argv = append(argv, "--branch", branch)
-	}
-	argv = append(argv, "--single-branch", "--", url, ".")
-	// "git" is a literal and there is no shell; the url and branch are
-	// task arguments, kept out of option position by the check above
-	// and the `--`. Same trust model as runCmd -- see the note there.
-	cmd := exec.CommandContext(ctx, "git", argv...) //nolint:gosec // G204: see above
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git clone: %w: %s", err, tail(string(out), 400))
-	}
-	return dir, nil
-}
-
 func runSemgrep(ctx context.Context, args map[string]any, workDir string) Result {
 	repoURL := strOr(args, "repo_url", "")
 	if repoURL == "" {
@@ -1946,9 +1951,8 @@ func runSemgrep(ctx context.Context, args map[string]any, workDir string) Result
 	}
 	branch := strOr(args, "branch", "")
 	config := strOr(args, "config", "auto")
-	depth := intOr(args, "depth", 1)
 
-	dir, err := cloneRepo(ctx, repoURL, branch, workDir, depth)
+	dir, err := cloneRepo(ctx, repoURL, branch, workDir)
 	if err != nil {
 		return failed("clone: %v", err)
 	}
@@ -1982,24 +1986,19 @@ func runTrufflehog(ctx context.Context, args map[string]any, workDir string) Res
 	}
 	branch := strOr(args, "branch", "")
 	fullHistory := boolOr(args, "full_history", false)
-	depth := intOr(args, "depth", 1)
 	if fullHistory {
-		depth = 0
+		// `trufflehog git` runs the git binary, which no agent image has.
+		return failed("reading history needs the repository in Oddjob: pull it " +
+			"with full history and scan it there")
 	}
 
-	dir, err := cloneRepo(ctx, repoURL, branch, workDir, depth)
+	dir, err := cloneRepo(ctx, repoURL, branch, workDir)
 	if err != nil {
 		return failed("clone: %v", err)
 	}
 
 	outPath := filepath.Join(workDir, "trufflehog.json")
-	// Scan the local directory with full git history when requested.
-	var argv []string
-	if fullHistory {
-		argv = append(argv, "git", "--json", "--fail", "--no-update", "--only-verified", dir)
-	} else {
-		argv = append(argv, "filesystem", "--json", "--fail", "--no-update", dir)
-	}
+	argv := []string{"filesystem", "--json", "--fail", "--no-update", dir}
 	r := runCmd(ctx, timeout(args, 2*time.Hour), "trufflehog", argv...)
 	out := readOut(outPath)
 	if out == "" {
@@ -2030,9 +2029,8 @@ func runOSV(ctx context.Context, args map[string]any, workDir string) Result {
 		return failed("osv-scanner is not installed on this agent")
 	}
 	branch := strOr(args, "branch", "")
-	depth := intOr(args, "depth", 1)
 
-	dir, err := cloneRepo(ctx, repoURL, branch, workDir, depth)
+	dir, err := cloneRepo(ctx, repoURL, branch, workDir)
 	if err != nil {
 		return failed("clone: %v", err)
 	}

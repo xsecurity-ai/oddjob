@@ -4,8 +4,12 @@
 and every candidate does get out:
 
     reproduced (exit 0)            published, `validated`, with the proof
-    positively disproved           `false_positive`: not published, kept
-                                   as the suppression record
+    positively disproved, by a     `false_positive`: not published, kept
+    script a person approved       as the suppression record
+    disproved by one nobody read   published, `could_not_validate`, for a
+                                   person to decide: a model wrote the
+                                   script, after reading text the target
+                                   controls
     anything else                  published, `could_not_validate`, with
                                    the reason
 
@@ -247,13 +251,13 @@ async def _judge(pid: int, vid: int) -> str:
         b = await _brief(session, v, project, target.host, None)
         b = await _with_model(session, project, b)
     body = "\n\n".join([
-        f"Finding: {b.title} ({b.severity}) on {b.host}",
-        untrusted.frame((b.description or "")[:4000]),
+        f"The finding, {b.severity} on {b.host}:\n"
+        + untrusted.frame(f"{b.title}\n\n{(b.description or '')[:4000]}"),
         "The script:\n" + untrusted.frame(script[:8000]),
         "Its output:\n" + untrusted.frame(output),
     ])
     try:
-        reply, call = await _ask(b, system=JUDGE, body=body, kind="validation")
+        reply, call = await _ask(b, system=JUDGE, body=body, work="validation")
     except Exception as e:                       # noqa: BLE001
         await _model_failed(pid, vid, e, evidence=output)
         return "error"
@@ -263,7 +267,18 @@ async def _judge(pid: int, vid: int) -> str:
         await add_call(session, call)
         v = await session.get(Vuln, vid, execution_options=holding.SEE)
         if v is not None and v.validation_state == holding.VALIDATING:
-            if false:
+            poc = await session.get(Poc, v.validation_poc_id or 0,
+                                    execution_options=holding.SEE)
+            unread = poc is None or poc.auto_approved
+            if false and unread:
+                # Nobody has read the script. A model wrote it after reading
+                # text the target controls: enough to doubt a finding, not to
+                # take it off the list, whatever its severity.
+                await out.publish(
+                    session, v, holding.COULD_NOT,
+                    "a proof nobody approved says this is not real; a person "
+                    "decides: " + (why or "disproved by the proof"), output)
+            elif false:
                 await suppress(session, v, why or "disproved by the proof", output)
                 out.changed = True
             else:

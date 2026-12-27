@@ -1,7 +1,7 @@
 """agent job queue, model connections, goals and target leases
 
 Revision ID: 240c1df85bc0
-Revises: c70151ec0eb1
+Revises: b63147cfb3ef
 Create Date: 2026-12-26 16:58:07.305295
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = '240c1df85bc0'
-down_revision: str | Sequence[str] | None = 'c70151ec0eb1'
+down_revision: str | Sequence[str] | None = 'b63147cfb3ef'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

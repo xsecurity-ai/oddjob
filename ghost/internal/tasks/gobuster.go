@@ -502,7 +502,7 @@ func rawRequest(method, host string, port int, scheme, path, ua, cookies, user, 
 	}
 	// The Host header carries the port only when it is not the scheme's
 	// default, matching what a browser sends.
-	hostHdr := host
+	hostHdr := bracket6(host)
 	if (scheme == "https" && port != 443) || (scheme == "http" && port != 80) {
 		hostHdr = net.JoinHostPort(host, strconv.Itoa(port))
 	}

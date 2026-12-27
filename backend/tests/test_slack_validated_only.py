@@ -13,7 +13,7 @@ if not os.environ.get("ODDJOB_DATABASE_URL"):
 
 from app import slack
 from app.db import DATABASE_URL, engine
-from app.models import Base, Project, Target, User, Vuln
+from app.models import SITE_ADMIN_GROUP, Base, Group, Project, Target, User, Vuln
 from app.routers import findings
 from app.slack import Posted, _verbosity_allows
 
@@ -48,14 +48,6 @@ async def db(monkeypatch):
     monkeypatch.setattr(slack, "post", fake_post)
     monkeypatch.setattr(slack, "targets_for", fake_targets)
 
-    async def all_visible(session, user):
-        return None
-
-    async def allowed(session, user, target_id, role):
-        return "VO"
-
-    monkeypatch.setattr(findings, "visible_project_ids", all_visible)
-    monkeypatch.setattr(findings, "assert_role_for_target", allowed)
     async with engine.begin() as conn:
         await conn.execute(text(f"CREATE SCHEMA {schema}"))
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
@@ -65,7 +57,7 @@ async def db(monkeypatch):
         async with make_session() as s:
             pr = Project(code="VO", name="Valid", slack_verbosity="validated_only")
             loud = Project(code="LOUD", name="Loud", slack_verbosity="debug")
-            admin = User(username="triager")
+            admin = User(username="triager", groups=[Group(name=SITE_ADMIN_GROUP)])
             s.add_all([pr, loud, admin])
             await s.flush()
             t, t2 = Target(project_id=pr.id, host="h.example"), Target(project_id=loud.id,

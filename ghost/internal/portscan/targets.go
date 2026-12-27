@@ -76,7 +76,8 @@ func ExpandTargets(ctx context.Context, in []string) ([]netip.Addr, error) {
 	}
 
 	for _, raw := range in {
-		s := strings.TrimSpace(raw)
+		// Brackets are how an IPv6 literal is written in a URL.
+		s := strings.Trim(strings.TrimSpace(raw), "[]")
 		if s == "" {
 			continue
 		}
