@@ -4,6 +4,7 @@ import BackIcon from '@mui/icons-material/ArrowBack'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { JobStatus } from '../../components/JobStatus'
 import { JOB_ENDED } from '../../lib/jobStatus'
+import { QuestionBox } from '../../components/QuestionBox'
 import { MarkdownView } from '../../components/reportMarkdown'
 import { VulnModal } from '../../components/VulnModal'
 import { api, type MissionDetail } from '../../lib/api'
@@ -111,6 +112,10 @@ export function TaskPage({ project, id, canWrite, onBack }: {
   const waiting = useQuery({
     queryKey: ['approvals', 'waiting'], queryFn: () => api.waitingApprovals(), refetchInterval: 5000,
   })
+  const questions = useQuery({
+    queryKey: ['approvals', 'questions', project, id], queryFn: () => api.questions(project, id),
+    refetchInterval: 5000,
+  })
   const act = useMutation({
     mutationFn: async (what: Act) => {
       if (what === 'stop') await api.stopMission(project, id)
@@ -130,7 +135,7 @@ export function TaskPage({ project, id, canWrite, onBack }: {
   const held = asks.length
   const start = asks.find((a) => a.tool_name === 'start_agentic_session' && a.can_decide)
   const live = !!main && !JOB_ENDED.has(main.status)
-  const failed = mission.error ?? agents.error ?? act.error
+  const failed = mission.error ?? agents.error ?? questions.error ?? act.error
   const now = Math.max(mission.dataUpdatedAt, agents.dataUpdatedAt)
   const button = (what: Act, label: string) => (
     <Button size="small" variant="outlined" color={what === 'stop' || what === 'deny' ? 'error' : 'primary'}
@@ -177,6 +182,7 @@ export function TaskPage({ project, id, canWrite, onBack }: {
           <Clamp text={m.goal} lines={2} over={260} />
         </Box>
         <Cards m={m} now={now} />
+        {questions.data?.map((q) => <QuestionBox key={q.id} q={q} />)}
         <Tabs value={tab} variant="scrollable" scrollButtons="auto" allowScrollButtonsMobile
           onChange={(_, t: TabKey) => go({ tab: t === 'sessions' ? undefined : t })}
           sx={{ minHeight: 34, flexShrink: 0 }}>

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import {
   Box, Button, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent,
   DialogTitle, IconButton, MenuItem, Stack, TextField, Tooltip, Typography, alpha,
@@ -12,10 +12,11 @@ import {
   api, LOGBOOK_OUTCOMES, LOGBOOK_SOURCES, type LogbookEntry, type LogbookOutcome,
   type LogbookWrite,
 } from '../lib/api'
-import { PacketModal } from './PacketModal'
 import { PocModal } from './PocModal'
 import { TaskDetailModal } from './GhostTasksTable'
 import { neon, glow, themed } from '../theme'
+
+const PacketModal = lazy(() => import('./PacketModal').then((m) => ({ default: m.PacketModal })))
 
 /**
  * The target's log book: what was TRIED against it and how it went.
@@ -388,7 +389,8 @@ export function LogBook({ project, host, canWrite, onVuln }: {
       <EntryDialog open={!!dialog} editing={dialog?.editing ?? null}
         onClose={() => setDialog(null)} onSave={(b) => save.mutate(b)}
         saving={save.isPending} error={save.isError ? (save.error as Error).message : null} />
-      {ref?.kind === 'web' && <PacketModal id={ref.id} onClose={() => setRef(null)} />}
+      {ref?.kind === 'web' && <Suspense fallback={null}>
+        <PacketModal id={ref.id} onClose={() => setRef(null)} /></Suspense>}
       {ref?.kind === 'task' && (
         <TaskDetailModal project={project} taskId={ref.id} onClose={() => setRef(null)} />
       )}

@@ -137,6 +137,10 @@ def _obj(props: dict, required: list[str] | None = None) -> dict:
     return {"type": "object", "properties": props, "required": required or []}
 
 
+_WEB_IDS = {"type": "array", "items": {"type": "integer"}, "maxItems": 20,
+            "description": "web_id of captured exchanges on this host that prove it"}
+
+
 def _more(page: dict, offset: int = 0, returned: int | None = None) -> dict:
     """Whether rows come after these, and what to pass as `offset` for them.
     The same two names the MCP server uses."""
@@ -3070,23 +3074,45 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         }
 
     async def add_finding(host: str, title: str, severity: str = "info",
-                          description: str = "") -> dict:
+                          description: str = "",
+                          evidence_web_ids: list[int] | None = None) -> dict:
+        from .. import findingtraffic
+        from . import missionctx
         t = await _target(host)
         if t is None:
             return {"error": f"no target {host!r}"}
         sev = severity.lower()
         if sev not in ("critical", "high", "medium", "low", "info"):
             return {"error": "severity must be one of critical/high/medium/low/info"}
-        had = (await session.execute(select(Vuln.id, Vuln.severity, Vuln.triage).where(
+        had = (await session.execute(select(
+                Vuln.id, Vuln.severity, Vuln.triage, Vuln.mission_id).where(
             Vuln.target_id == t.id,
             func.lower(Vuln.title) == title[:1000].lower()).limit(1))).first()
+        web_ids = [int(i) for i in evidence_web_ids or []]
         if had is not None:
+            # One's own finding may gain proof; anybody else's is edited.
+            if web_ids and had.mission_id and had.mission_id == missionctx.current():
+                try:
+                    await findingtraffic.link(
+                        session, await session.get(Vuln, had.id), web_ids)
+                except findingtraffic.Refused as e:
+                    return {"error": str(e)}
+                await session.commit()
+                return {"ok": True, "host": t.host, "finding_id": had.id,
+                        "note": "already filed; the exchanges are linked to it"}
             return {"ok": True, "host": t.host, "finding_id": had.id,
                     "note": f"already filed ({had.severity}, triage {had.triage}); "
                             f"nothing added. Use edit_finding to change it."}
         v = Vuln(target_id=t.id, title=title[:1000], severity=sev,
                  description=description or None)
         session.add(v)
+        if web_ids:
+            await session.flush()
+            try:
+                await findingtraffic.link(session, v, web_ids)
+            except findingtraffic.Refused as e:
+                await session.rollback()
+                return {"error": f"not filed: {e}"}
         await record(session, t.id, "vuln", f"{sev.upper()}: {title}"[:400],
                      detail=description or None, actor=f"agent({user.username})")
         # The exploration graph gets a `finding` node for the same reason the
@@ -3747,7 +3773,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
     async def edit_finding(finding_id: int, title: str = "", description: str = "",
                            remediation: str = "", severity: str = "",
                            status: str = "", external_id: str = "",
-                           cvss_vector: str = "") -> dict:
+                           cvss_vector: str = "",
+                           evidence_web_ids: list[int] | None = None) -> dict:
         from ..routers.findings import VulnEdit, edit_vuln
         if (bad := _needs("user")):
             return bad
@@ -3759,7 +3786,10 @@ def _build(session: AsyncSession, project: Project | None, user: User,
         patch = {k: v for k, v in (("title", title), ("description", description),
                                    ("remediation", remediation), ("severity", severity),
                                    ("status", status), ("external_id", external_id),
-                                   ("cvss_vector", cvss_vector)) if v}
+                                   ("cvss_vector", cvss_vector),
+                                   ("evidence_web_ids", evidence_web_ids)) if v}
+        if evidence_web_ids and len(evidence_web_ids) > 20:
+            return {"error": "a finding links at most 20 exchanges"}
         if cvss_vector:
             from ..schemas import norm_cvss
             try:
@@ -4353,7 +4383,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                    "status": {"type": "string"},
                    "external_id": {"type": "string"},
                    "cvss_vector": {"type": "string",
-                                   "description": "CVSS:3.1/AV:_/AC:_/PR:_/UI:_/S:_/C:_/I:_/A:_"}},
+                                   "description": "CVSS:3.1/AV:_/AC:_/PR:_/UI:_/S:_/C:_/I:_/A:_"},
+                   "evidence_web_ids": _WEB_IDS},
                   ["finding_id"]),
              edit_finding, writes=True,
              title="Edit finding",
@@ -4824,7 +4855,8 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              _obj({"host": {"type": "string"}, "title": {"type": "string"},
                    "severity": {"type": "string",
                                 "enum": ["critical", "high", "medium", "low", "info"]},
-                   "description": {"type": "string"}},
+                   "description": {"type": "string"},
+                   "evidence_web_ids": _WEB_IDS},
                   ["host", "title"]), add_finding, writes=True,
               title="Add finding", summary="Files one security issue against a host."),
         Tool("add_secret_finding", "Record a credential and its finding in one "

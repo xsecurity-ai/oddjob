@@ -889,7 +889,18 @@ export interface VulnsByTitleRow {
   triage_untriaged: number
 }
 
+/** A captured exchange that shows a finding. */
+export interface FindingExchange {
+  web_id: number
+  role: 'proof' | 'control' | 'related'
+  method: string
+  url: string
+  status_code: number | null
+}
+
 export interface VulnDetail extends Vuln {
+  /** Proof first. */
+  traffic?: FindingExchange[]
   /** Why a true positive has no CVSS vector yet. */
   cvss_pending?: string | null
   has_secret?: boolean
@@ -1422,6 +1433,26 @@ export interface TaskRef {
   task_open: boolean | null
 }
 
+/** What an AI task asks a person. */
+export interface TaskQuestion {
+  id: number
+  project_code: string
+  task_id: number
+  task_name: string
+  task_scope: string
+  /** The minion or planner that asked; null for the task itself. */
+  asked_by: string | null
+  question: string
+  options: string[]
+  asked_at: string
+  /** When it is told to decide by itself. */
+  decides_at: string | null
+  /** An API key's or an MCP client's answer, which only a person can send. */
+  draft: string | null
+  draft_by: string | null
+  can_answer: boolean
+}
+
 export interface WaitingApproval extends ApprovalRow {
   /** Null for a call made outside any project. */
   project_code: string | null
@@ -1521,7 +1552,7 @@ export interface Job {
   id: number
   project_code: string
   type: string
-  status: 'queued' | 'running' | 'sleeping' | 'waiting_approval' | 'paused'
+  status: 'queued' | 'running' | 'sleeping' | 'waiting_approval' | 'waiting_answer' | 'paused'
     | 'completed' | 'failed' | 'cancelled'
   title: string
   target: string | null
@@ -4019,6 +4050,17 @@ export const api = {
   taskApprovals: (project: string, task: number) =>
     req<ApprovalRow[]>('/api/approvals' + qs({ project, task, status: 'all', limit: 500 })),
   waitingApprovals: () => req<WaitingApproval[]>('/api/approvals/waiting'),
+  /** Open ones: a task's, or without one every one you can see. */
+  questions: (project?: string, task?: number) =>
+    req<TaskQuestion[]>('/api/questions' + qs({ project, task })),
+  answerQuestion: (project: string, id: number, answer: string) =>
+    req<TaskQuestion>(`/api/questions/${id}/answer` + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ answer }) }),
+  dismissQuestion: (project: string, id: number) =>
+    req<TaskQuestion>(`/api/questions/${id}/dismiss` + qs({ project }), { method: 'POST' }),
+  unlinkTraffic: (vuln: number, web: number) =>
+    req<FindingExchange[]>(`/api/vulns/${vuln}/traffic/${web}`, { method: 'DELETE' }),
+  /** Questions of AI tasks included. */
   waitingApprovalCount: () => req<{ count: number }>('/api/approvals/waiting/count'),
   /** Each id is checked against its own project; see `results`. */
   decideApprovals: (ids: number[], decision: 'approve' | 'deny') =>
