@@ -31,7 +31,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { classifyScopeEntry } from '../lib/scopeEntry'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 import {
   AgentChooser, Argv, Caveat, EnumerateDialog, FleetNotice, chipSx,
 } from './EnumerateBits'
@@ -678,13 +678,13 @@ export function ScanRangesDialog({ project, selected = [], onClose,
   );
 }
 
-const headSx = {
+const headSx = themed(() => ({
   fontFamily: `'Orbitron', sans-serif`, fontSize: 9.5, letterSpacing: '0.12em',
   textTransform: 'uppercase', color: alpha(neon.purple, 0.85),
   backgroundColor: alpha(neon.bgDeep, 0.95),
   borderBottom: `1px solid ${alpha(neon.purple, 0.3)}`, py: 0.6,
-} as const
-const cellSx = {
+} as const))
+const cellSx = themed(() => ({
   fontFamily: `'Share Tech Mono', monospace`, fontSize: 12, color: neon.text,
   borderBottom: `1px solid ${alpha(neon.purple, 0.12)}`, py: 0.5,
-} as const
+} as const))

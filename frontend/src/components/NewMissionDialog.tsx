@@ -5,14 +5,14 @@ import {
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type Mission, type MissionWarnings } from '../lib/api'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 import { LIMITS, limitsBody, limitsOk, TaskLimits } from './TaskLimits'
 
-export const MISSION_COLOR: Record<Mission['status'], string> = {
+export const MISSION_COLOR: Record<Mission['status'], string> = themed(() => ({
   running: neon.cyan, waiting: neon.purple, paused: neon.pink, done: neon.cyan,
   stopped: neon.muted, exhausted: neon.muted, failed: neon.pink,
   proposed: neon.yellow, queued: neon.muted, denied: neon.pink,
-}
+}))
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 

@@ -5,7 +5,7 @@ import {
 } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import { api, type LlmCall, type LlmUsagePart } from '../lib/api'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 /**
  * What one model call was sent and answered.
@@ -16,14 +16,14 @@ import { neon } from '../theme'
 
 const MONO = `'Share Tech Mono', monospace`
 
-const ROLE_COLOR: Record<string, string> = {
+const ROLE_COLOR: Record<string, string> = themed(() => ({
   system: neon.purple, user: neon.cyan, assistant: neon.green, tool: neon.orange,
-}
+}))
 
-const body = {
+const body = themed(() => ({
   m: 0, fontFamily: MONO, fontSize: 12, color: neon.text,
   whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
-} as const
+} as const))
 
 function Part({ role, label, text, folded = false }: {
   role: string; label: string; text: string; folded?: boolean

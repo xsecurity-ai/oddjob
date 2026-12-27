@@ -15,7 +15,7 @@ import {
 import { PacketModal } from './PacketModal'
 import { PocModal } from './PocModal'
 import { TaskDetailModal } from './GhostTasksTable'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 /**
  * The target's log book: what was TRIED against it and how it went.
@@ -27,13 +27,13 @@ import { neon, glow } from '../theme'
  * failures are coloured as loudly as successes: they are half the point.
  */
 
-export const OUTCOME_COLOR: Record<LogbookOutcome, string> = {
+export const OUTCOME_COLOR: Record<LogbookOutcome, string> = themed(() => ({
   success: neon.green,
   failure: neon.red,
   partial: neon.yellow,
   inconclusive: neon.muted,
   info: neon.muted,
-}
+}))
 
 function when(iso: string): string {
   const d = new Date(iso)

@@ -12,7 +12,7 @@ import {
   type Node,
 } from '../lib/exploration'
 import { push } from '../lib/route'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 /** AI -> Lineage: the agent's own reasoning trail, made walkable.
  *
@@ -37,12 +37,12 @@ const EDGE_LABEL: Record<string, { out: string; in: string }> = {
   refutes: { out: 'refutes', in: 'refuted by' },
 }
 
-const NODE_COLOR: Record<string, string> = {
+const NODE_COLOR: Record<string, string> = themed(() => ({
   goal: neon.text,
   intent: neon.yellow,
   fact: neon.muted,
   finding: neon.green,
-}
+}))
 
 function NodeTypeChip({ type }: { type: string }) {
   return (

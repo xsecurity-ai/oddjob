@@ -12,17 +12,17 @@ import { api, type Collateral, type CollateralKind } from '../lib/api'
 import { DataTable } from './DataTable'
 import { MoveToCollateral } from './MoveToCollateral'
 import { useServerTable } from '../lib/useServerTable'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 /** The three kinds of thing a scan turns up that is not a target, and
  *  the colour each wears in the Asset cell. Deliberately the same
  *  palette the rest of Targets uses for kind: an FQDN here and an
  *  in-scope FQDN there are the same sort of thing, in or out. */
-const KIND: Record<CollateralKind, { label: string; color: string }> = {
+const KIND: Record<CollateralKind, { label: string; color: string }> = themed(() => ({
   fqdn: { label: 'FQDN', color: neon.cyan },
   ip: { label: 'IP', color: neon.green },
   cloud: { label: 'CLOUD', color: neon.purple },
-}
+}))
 
 const mono = {
   fontFamily: 'ui-monospace, Menlo, monospace',

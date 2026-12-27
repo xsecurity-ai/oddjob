@@ -58,6 +58,8 @@ import type { ExposureRow } from '../src/lib/software'
 import type { SoftwareDeploymentRow } from '../src/lib/software'
 import softwareFixture from '../../scripts/fixtures/known-software.json'
 import { AuthProvider } from '../src/lib/auth'
+import { SEVERITY_COLOR } from '../src/lib/severity'
+import { applyPalette, neon } from '../src/theme'
 import type { AgentSession, AgentSessionBrief } from '../src/lib/api'
 import type { ColumnDef, FilterModel } from '../src/lib/columns'
 import { WafEvidence } from '../src/components/WafEvidence'
@@ -937,6 +939,26 @@ console.log('\n== the recorder and the TLS state it shows ==')
     && many.includes('Show 52 earlier tool calls (1 failed)'))
   check('...and a short one shows them all',
     (calls(8).match(/call_\d+/g) ?? []).length === 8 && !calls(8).includes('earlier'))
+}
+
+console.log('\n== a saved light theme ==')
+{
+  // As on a page load: every module above was loaded under the default theme.
+  const before = { ...neon }
+  Object.assign(globalThis, { document: {
+    documentElement: { dataset: {}, style: { setProperty() {} } }, body: { style: {} } } })
+  applyPalette('githublight')
+  const light = renderToString(
+    <TableGrid rows={rows} columns={columns} columnVisibility={{}} sort={[]} onSort={() => {}}
+      density="compact" selectable rowSelection={{}} onRowSelectionChange={() => {}}
+      empty={<EmptyRows />} />)
+  check('a table is drawn in its header, text and accent colors',
+    light.includes(`background-color:${neon.bgDeep}`) && light.includes(`color:${neon.text}`)
+    && light.includes(`color:${neon.cyan}`))
+  check('...and in none of the default theme\'s',
+    ![before.bgDeep, before.text, before.cyan].some((c) => light.includes(c)))
+  check('status colors follow it too', SEVERITY_COLOR.critical !== before.red
+    && Object.values(SEVERITY_COLOR).includes(neon.red))
 }
 
 console.log(`\n${'='.repeat(56)}\n  ${pass} passed, ${fail} failed\n${'='.repeat(56)}`)

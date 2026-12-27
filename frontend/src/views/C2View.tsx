@@ -31,7 +31,7 @@ import { useOptimistic } from '../lib/useOptimistic'
 import { DataTable } from '../components/DataTable'
 import { PortPicker } from '../components/PortPicker'
 import type { ColumnDef } from '../lib/columns'
-import { neon, glow, blink, TAB_SX } from '../theme'
+import { neon, glow, blink, TAB_SX, themed } from '../theme'
 import { render } from '../lib/terminal'
 // The terminal emulator is 288 KB of the bundle and is needed only
 // once a shell is actually attached. This page's job is mostly the
@@ -50,11 +50,11 @@ const C2_TABS = ['live', 'ended', 'listeners'] as const
  *  correct when a nudge is missed. */
 const POLL_MS = 1500
 
-const STATE_COLOR: Record<string, string> = {
+const STATE_COLOR: Record<string, string> = themed(() => ({
   open: neon.green,
   lost: neon.yellow,
   closed: neon.muted,
-}
+}))
 
 /** "AT&T Enterprises, LLC · San Antonio, US" — who the far end is.
  *

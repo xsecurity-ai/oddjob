@@ -6,7 +6,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { api, type IdentityDiff, type IdentityDiffItem } from '../lib/api'
 import { PacketModal } from './PacketModal'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 /**
  * Identity-diff authz analyzer (feat-05, first slice).
@@ -30,7 +30,7 @@ import { neon } from '../theme'
  */
 
 const BUCKETS: Record<IdentityDiffItem['bucket'],
-  { label: string; color: string; why: string }> = {
+  { label: string; color: string; why: string }> = themed(() => ({
   same: {
     label: 'Same response', color: neon.red,
     why: 'Both identities got the same response. The server ignored who '
@@ -47,7 +47,7 @@ const BUCKETS: Record<IdentityDiffItem['bucket'],
     why: 'The responses differ between identities — each sees its own data. '
        + 'Usually the healthy case.',
   },
-}
+}))
 
 function statusChip(code: number | null) {
   const c = code === null ? neon.muted
