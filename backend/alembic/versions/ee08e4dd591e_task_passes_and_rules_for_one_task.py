@@ -1,7 +1,7 @@
 """task passes and rules for one task
 
 Revision ID: ee08e4dd591e
-Revises: 240c1df85bc0, e81c5a3f7b20
+Revises: 240c1df85bc0
 Create Date: 2026-12-26 19:26:22.230587
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = 'ee08e4dd591e'
-down_revision: str | Sequence[str] | None = ('240c1df85bc0', 'e81c5a3f7b20')
+down_revision: str | Sequence[str] | None = '240c1df85bc0'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
