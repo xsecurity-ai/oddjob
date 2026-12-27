@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { IconButton, Tooltip, alpha } from '@mui/material'
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined'
 import { useQuery } from '@tanstack/react-query'
@@ -6,8 +6,11 @@ import { api, type Mission } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { push, useOrdersDialog } from '../lib/route'
 import { neon } from '../theme'
-import { JOB_ENDED, JOB_STATUS } from './JobStatus'
-import { TargetTaskDialog, type TaskScope } from './TargetTaskDialog'
+import { JOB_ENDED, JOB_STATUS } from '../lib/jobStatus'
+import type { TaskScope } from './TargetTaskDialog'
+
+// The robot is on pages of the first load; its dialog need not be.
+const TargetTaskDialog = lazy(() => import('./TargetTaskDialog').then((m) => ({ default: m.TargetTaskDialog })))
 
 const OPEN = (Object.keys(JOB_STATUS) as Mission['state'][]).filter((s) => !JOB_ENDED.has(s)).join()
 
@@ -79,11 +82,11 @@ export function TargetTaskButton({ scope, label, open }: {
         </IconButton>
       </span>
     </Tooltip>
-    {asking && <TargetTaskDialog scope={scope} label={label} onClose={() => setAsking(false)}
+    {asking && <Suspense fallback={null}><TargetTaskDialog scope={scope} label={label} onClose={() => setAsking(false)}
       onStarted={(id) => { setAsking(false); go(id) }}
       onRefused={() => void open.refetch().then((r) => {
         const now = r.data?.find((t) => t.open && sameScope(t, scope))
         if (now) { setAsking(false); go(now.id) }
-      })} />}
+      })} /></Suspense>}
   </>
 }
