@@ -107,7 +107,7 @@ A file stays with its finding when its content hash, version or `?v=` changes, a
 leaves the list once it is read again without the match. A credential found by a
 secret scanner is one finding per target, however many files it is in.
 
-Before 0.18.1 files with different code shared a finding too. Upgrading changes
+Before 0.18.2 files with different code shared a finding too. Upgrading changes
 nothing by itself, and a finding keeps its triage, notes and PoCs. As files are read
 again, a target gets at most 3 new findings for a rule and line, 25 a day and 100 in
 all. Files beyond that are listed on the finding there is, under **where the rule
