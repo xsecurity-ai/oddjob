@@ -664,8 +664,8 @@ export function StandingOrdersControls({ project }: { project: string }) {
 
       {/* Not part of the kitchen sink, either of them. */}
       <Row label="Agentic testing"
-        help={'When a target’s port scan, web scans and nuclei have finished, '
-          + 'opens a session in which Oddjob’s agent tests that one host '
+        help={'When a target’s port scan, web scans and nuclei have finished '
+          + 'and something on it is open, opens a session in which Oddjob’s agent tests that one host '
           + 'further, only through a Ghost. Each session waits for approval '
           + 'under AI, Waiting Approvals, and so does every hand-written '
           + 'request, template scan or fuzzing run inside it. Turning this '
@@ -681,13 +681,14 @@ export function StandingOrdersControls({ project }: { project: string }) {
           label="" />
       </Row>
       <Row label="Auto-approve agentic testing"
-        help={'Approves, with nobody looking, what agentic testing would wait '
-          + 'for: starting a session on each finished target, and inside it '
-          + 'hand-written requests, nuclei runs and fuzzing against that '
-          + 'target. Recorded as approved automatically, under your name. '
-          + 'It allows nothing more: scope, rules of engagement, deny rules, the '
-          + 'Ghost-only rule and budgets still apply, and a host shared with '
-          + 'another project still asks a person.'}>
+        help={'Nobody is asked: approves everything agentic testing would wait '
+          + 'for, whatever the other approval settings say. That covers '
+          + 'starting sessions, hand-written requests, nuclei runs, fuzzing, '
+          + 'and every script written to prove a finding, also on a host '
+          + 'shared with another project. Recorded as approved automatically, '
+          + 'under your name. Scope, rules of engagement, deny rules, the '
+          + 'Ghost-only rule and budgets still apply, and password guessing '
+          + 'is never run.'}>
         <FormControlLabel
           sx={{ m: 0 }}
           control={

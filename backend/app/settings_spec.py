@@ -386,7 +386,8 @@ SPEC = [
              "TLS handshakes); anything else, and anything it cannot follow, "
              "waits in Waiting Approvals. This check is a safety net, not a "
              "guarantee. Scripts carrying a credential and scripts sent over "
-             "the API or MCP always need approval."},
+             "the API or MCP always need approval. A project with 'Auto-approve "
+             "agentic testing' on does not ask, whatever is chosen here."},
     {"key": "agent.poc_approval_days", "group": "Agent",
      "label": "Proof scripts: days to wait for an approval", "type": "number",
      "default": 7,

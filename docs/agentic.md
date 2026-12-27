@@ -186,15 +186,16 @@ an action needs approval.
 ## Agentic testing sessions
 
 Turn on **Standing orders → Agentic testing** (`agentic_testing`). When a host's
-port scan, and for a web host its web and nuclei scans, are finished, Oddjob opens
+port scan, and for a web host its web and nuclei scans, are finished, and
+something on it is open, Oddjob opens
 a session that tests that host further.
 
 - Starting a session waits for approval. So do hand-written requests, nuclei and
   fuzzing.
 - **Auto-approve agentic testing** (`agentic_auto_approve`) skips that wait. It
-  does not widen scope, rules, deny rules or budgets, and a host shared with
-  another project still asks. With it on, nothing else in a session waits for a
-  person, and refusals still refuse: see
+  covers everything a session would ask about, proof scripts and hosts shared
+  with another project included. It does not widen scope, rules, deny rules or
+  budgets, and refusals still refuse: see
   [what a model may not do](reference-agent.md#the-server-stops-it).
 - With it off, a held call pauses the session until a person decides.
 - **Let sessions edit and delete records** (`agentic_auto_edit`) is separate and

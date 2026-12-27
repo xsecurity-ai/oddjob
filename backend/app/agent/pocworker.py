@@ -376,7 +376,8 @@ async def _store(session: AsyncSession, b: _Brief, language: str,
 
     No task when a person has to approve it first: anything not clearly
     read-only, or all of them if the site says so (app/pocapproval.py). It
-    then waits in Waiting Approvals, and `proof.verdict` says why.
+    then waits in Waiting Approvals, and `proof.verdict` says why. Nor for a
+    login guess on a project that auto-approves: that is not run at all.
     """
     # The credential's own asset, not the bare host: a secret found in a JS
     # bundle is not provable at `https://host/`. An authenticating proof
@@ -386,12 +387,18 @@ async def _store(session: AsyncSession, b: _Brief, language: str,
               title=f"Proof: {b.title}"[:500], status="unconfirmed",
               template=script, language=language, target_url=url,
               needs_secret=b.auth, held=held)
-    why = pocapproval.why_held(language, script, b.auth,
-                               await pocapproval.mode(session))
-    if why is None:
+    why, who = await pocapproval.ruling(session, poc, b.project_id)
+    if why is None and who is None:
         pocscript.auto_approve(poc)
     session.add(poc)
     await session.flush()
+    if why is None and who is not None:
+        await pocapproval.auto_approved(session, poc, b.project_id, b.host,
+                                        b.title, who)
+    if why is not None and who is not None:
+        # Nobody is asked on this project, and this is never run unasked.
+        poc.verdict = f"not run: {why}"
+        return poc, None
     if why is not None:
         poc.verdict = f"waiting for approval: {why}"[:4000]
         await pocapproval.hold(session, poc, b.project_id, b.host, b.title, why)

@@ -712,18 +712,15 @@ async def triage_rules():
 
 
 async def no_way_round():
-    """What lets a model skip Require Approval releases no script, and no tool
+    """A key or chat that skips Require Approval releases no script, and no tool
     of a model's changes the rule, answers for a person, or reads a held
     proof's output."""
-    print("\n--- no switch or tool gets round a held script ---")
+    print("\n--- no key, chat or tool gets round a held script ---")
     await ghost()
     await model()
     ANSWERS["poc"] = WRITES
-    call("/api/projects/VAL", "PATCH", {"agentic_testing": True}, token=admin)
-    s, body = call("/api/projects/VAL", "PATCH",
-                   {"agentic_auto_approve": True, "agentic_auto_edit": True},
-                   token=admin)
-    check("the project auto-approves sessions, edits included", s == 200, (s, body))
+    call("/api/projects/VAL", "PATCH",
+         {"agentic_testing": True, "agentic_auto_approve": False}, token=admin)
     made = call("/api/auth/keys?name=skipper", "POST", token=admin)[1]
     key = made["key"]
     s, body = call(f"/api/auth/keys/{made['id']}", "PATCH",
@@ -742,7 +739,7 @@ async def no_way_round():
           (v.validation_state, v.validation_reason, v.validation_task_id))
     a = await asked(vid)
     pid = v.validation_poc_id
-    check("is held in no chat or session, so no switch covers it",
+    check("is held in no chat or session, so a chat's switch does not cover it",
           a is not None and a.session_id is None, a and a.session_id)
     async with SessionLocal() as s_:
         row = AgentSession(project_id=(await project(s_)).id, title="turbo")
@@ -765,7 +762,7 @@ async def no_way_round():
               and finding.validation_state == holding.AWAITING,
               (row.status, len(ran), finding.validation_state))
 
-    await still_held("none of the three releases it")
+    await still_held("neither of the two releases it")
 
     async def tool(method, path, body=None, query=None):
         async with SessionLocal() as s_:
@@ -899,9 +896,87 @@ async def no_way_round():
          token=admin)
 
 
+CLASSY = SCRIPT.replace("exit 0", "curl -s -d x=1 \"$POC_URL/$(date +%s)\"\nexit 0")
+GUESSES = SCRIPT.replace("exit 0", "curl -s -u admin:admin \"$POC_URL\"\nexit 0")
+
+
+async def auto_approved():
+    """Agentic testing with its auto-approve on: nothing waits for a person."""
+    print("\n--- auto-approve agentic testing asks nobody ---")
+    await ghost()
+    await model()
+    await drain()
+    call("/api/settings", "PATCH", {"values": {"agent.poc_approval": "all"}},
+         token=admin)
+    ANSWERS["poc"] = WRITES
+    before = await tool_finding("Waiting when it was switched on")
+    for _ in range(30):
+        if (await get(before)).validation_state == holding.AWAITING:
+            break
+        await step()
+    check("with the switch off it waits", (await asked(before)).status == "pending")
+    s, body = call("/api/projects/VAL", "PATCH",
+                   {"agentic_testing": True, "agentic_auto_approve": True}, token=admin)
+    check("the switch", s == 200, (s, body))
+    await step()
+
+    async def ran(label, vid):
+        v, a = await get(vid), await asked(vid)
+        async with SessionLocal() as s_:
+            t = await s_.get(AgentTask, v.validation_task_id or 0)
+            poc = await s_.get(Poc, v.validation_poc_id or 0, execution_options=holding.SEE)
+            refused = await _script_refusal(s_, t) if t else "no task"
+        check(label, v.validation_state == holding.VALIDATING and a.status == "approved"
+              and a.decided_by == "auto" and a.decided_by_user_id and refused is None,
+              (v.validation_state, a and a.status, refused))
+        check("  as a script nobody has read", poc.auto_approved
+              and json.loads(t.args)["unattended"] is True)
+        return t
+
+    await ran("what was waiting is approved and queued", before)
+
+    async def settle():
+        """Only so many run at once: end them, so the next one is written."""
+        async with SessionLocal() as s_:
+            busy = (await s_.execute(select(Vuln.id).where(
+                Vuln.validation_state == holding.VALIDATING)
+                .execution_options(**holding.SEE))).scalars().all()
+        for x in busy:
+            await finish(x, 0, "ok")
+        await step()
+
+    for label, script in (("one that writes", WRITES), ("one that cannot be followed", CLASSY)):
+        await settle()
+        ANSWERS["poc"] = script
+        vid = await tool_finding(f"Auto: {label}", severity="critical")
+        for _ in range(30):
+            if (await get(vid)).validation_state != holding.CANDIDATE:
+                break
+            await step()
+        task = await ran(f"{label} runs, whatever the site setting says", vid)
+    ANSWERS["poc"] = GUESSES
+    vid = await tool_finding("Auto: guesses a login", severity="critical")
+    for _ in range(30):
+        if (await get(vid)).validation_state != holding.CANDIDATE:
+            break
+        await step()
+    v = await get(vid)
+    check("a login guess is not run, and nobody is asked",
+          v.validation_state == holding.COULD_NOT and "login" in v.validation_reason
+          and await asked(vid) is None, (v.validation_state, v.validation_reason))
+    waits = [r for r in call("/api/approvals/waiting", token=admin)[1]
+             if r["source"] == "proof"]
+    check("no proof is waiting", waits == [], len(waits))
+    call("/api/projects/VAL", "PATCH", {"agentic_auto_approve": False}, token=admin)
+    async with SessionLocal() as s_:
+        why = await _script_refusal(s_, await s_.get(AgentTask, task.id))
+    check("switched off again, a queued one is not handed out", "approval" in (why or ""), why)
+
+
 async def all_of_it():
     await main()
     await no_way_round()
+    await auto_approved()
 
 
 asyncio.run(all_of_it())
