@@ -208,8 +208,9 @@ def last_turn(m: AgentMission, turns: int | None = None,
     return None
 
 
-async def _news(session, m: AgentMission, is_session: bool) -> str:
+async def _news(session, m: AgentMission, is_session: bool | None = None) -> str:
     """What happened since the last turn, for the next one to read."""
+    is_session = m.kind == "session" if is_session is None else is_session
     since = m.last_turn_at
     lines, said = [], []
     if m.in_turn:
