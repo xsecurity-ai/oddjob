@@ -116,6 +116,10 @@ updates:
   # nobody moves is a base that never gets its CVE fixes.
   - package-ecosystem: docker
     directories: [/, /ghost]
+    ignore:
+      # Its only tags are `latest` and `latest-dev`, now Python 3.15, which
+      # is held back for the reason in the Dockerfile. Remove this with it.
+      - dependency-name: "chainguard/python"
     schedule:
       interval: weekly
       day: monday

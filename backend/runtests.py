@@ -26,11 +26,13 @@ handed was always created empty by this run, moments earlier.
 """
 from __future__ import annotations
 
+import atexit
 import concurrent.futures
 import contextlib
 import os
 import pathlib
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -56,7 +58,11 @@ import _pg  # noqa: E402
 #: a slow runner is not mistaken for a deadlock.
 SUITE_TIMEOUT = int(os.environ.get("ODDJOB_SUITE_TIMEOUT", "420"))
 
-TMP = pathlib.Path("/tmp")
+#: This run's own directory, gone when it ends. The names inside carry a port,
+#: and in a shared /tmp a later run given the same port found the files an
+#: earlier one left there.
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="oddjob-suites-"))
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 
 #: The throwaway server's image when ODDJOB_TEST_PG is not set. The
 #: major production runs; see the `db` service in docker-compose.yml.

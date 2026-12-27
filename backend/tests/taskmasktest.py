@@ -350,7 +350,8 @@ async def place():
     async with SessionLocal() as db:
         target = await db.scalar(select(Target.id).where(Target.host == "app.acme.example"))
         project = await db.scalar(select(Target.project_id).where(Target.id == target))
-        address = TargetAddress(project_id=project, address="203.0.113.9", geo_latitude=10.0, geo_longitude=20.0)
+        address = TargetAddress(project_id=project, address="203.0.113.9", geo_latitude=10.0, geo_longitude=20.0,
+                                geo_accuracy_km=20)
         db.add(address)
         # Start from nothing found: earlier sections filed findings here.
         from app.models import Vuln
@@ -369,6 +370,7 @@ def spot():
 
 
 check("a target with nothing found is not marked", spot()["found"] is False, spot())
+check("a spot says how far off it may be", spot()["accuracy_km"] == 20, spot())
 st, vuln = call("/api/vulns?project=MASK", "POST",
                 {"host": "app.acme.example", "title": "Synthetic finding",
                  "severity": "low"}, token=admin)

@@ -115,6 +115,18 @@ service; `?tab=queue` is all AI work. The former Sessions page redirects:
 The robot icon on Targets, Services and a target's page starts a task there, or
 opens the one already open: see [Tasks on a target](agentic.md#tasks-on-a-target).
 
+## Overview map
+
+Scroll, pinch or use the buttons to zoom, down to a city block. Up close, streets and
+buildings come from [OpenFreeMap](https://openfreemap.org), which needs no key.
+
+- **Only zooming in close asks it for anything.** The world view is part of Oddjob. The
+  browser then fetches the tiles in view from `tiles.openfreemap.org`, which therefore
+  sees that browser's address and which area is being looked at. No host, finding or
+  project is sent. To prevent it, block that name on your network: the built-in map stays.
+- **A place comes from an IP address**, so it is right to about a city. The dashed circle
+  is how far off it may be.
+
 ## Theme
 
 **Profile → Appearance** has 24 themes, light, dark and retro, kept per browser.

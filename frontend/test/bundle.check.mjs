@@ -88,4 +88,10 @@ const rfb = files.find((f) => f.startsWith('rfb-'))
 check('the remote desktop viewer is its own chunk', !!rfb, rfb ?? 'not split')
 check('  …and is not in the first load', !!rfb && !eager.has(rfb))
 
+// The street map: ~1 MB of MapLibre that only somebody who zooms the
+// overview map in close needs.
+const roads = files.find((f) => f.startsWith('streets-'))
+check('the street map is its own chunk', !!roads, roads ?? 'not split')
+check('  …and is not in the first load', !!roads && !eager.has(roads))
+
 process.exit(fail ? 1 : 0)
