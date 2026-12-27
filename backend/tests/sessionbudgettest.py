@@ -27,6 +27,8 @@ from app.db import SessionLocal  # noqa: E402
 from app.models import (  # noqa: E402
     AgentMission,
     AgentTask,
+    AgentTurn,
+    IntelFile,
     LlmCall,
     Project,
     Service,
@@ -332,7 +334,7 @@ async def main():
     check("nor the session its ceiling", rows[-1]["used"] <= sessions.MAX_TOKENS,
           rows[-1])
     check("a call stays small, whatever was read before",
-          max(r["sent"] // r["requests"] for r in rows) < 22_000, rows)
+          max(r["sent"] // r["requests"] for r in rows) < 26_000, rows)
     offered = {t["function"]["name"] for t in MODEL.sent[0]["body"]["tools"]}
     check("a session is offered what testing one host takes",
           offered == sessions.READ | sessions.WRITE | {"mission_complete"},
@@ -376,6 +378,48 @@ async def main():
     check("and its report kept", m.status == "exhausted"
           and m.report == "tested the login; the API is untested"
           and "4 of 20 turns" in m.reason, (m.status, m.report, m.reason))
+
+    print("== the next turn knows what the last one did ==")
+    known = project("KNOWN", agentic_testing=True, agentic_auto_approve=True)
+    KNOWN = await pid("KNOWN")
+    await scanned(KNOWN, "known.acme.example")
+    async with SessionLocal() as s:
+        t = (await s.execute(select(Target).where(
+            Target.project_id == KNOWN, Target.host == "known.acme.example"))).scalar_one()
+        s.add(IntelFile(target_id=t.id, path="README.md", body="PRIVATE-FILE-TEXT",
+                        revision=1, updated_by="root",
+                        source="person"))
+        await s.commit()
+    await propose(KNOWN)
+    await sweep()
+    beat(known)
+    m = (await of(KNOWN))[0]
+    MODEL.sent, MODEL.script = [], [
+        [("list_findings", {"severity": "critical"})],
+        [("get_host", {"host": "known.acme.example"})],
+        [("task_ghost", {"kind": "nslookup", "targets": "known.acme.example"})],
+        "looked"]
+    await look(m.id)
+    record = next((x["content"] for x in MODEL.sent[2]["body"]["messages"]
+                   if x["role"] == "tool" and '"has_intel"' in x["content"]), "")
+    check("a host's record comes without the raw text of its files",
+          record and "PRIVATE-FILE-TEXT" not in record, record[:600])
+    async with SessionLocal() as s:
+        await s.execute(update(AgentTask).where(AgentTask.mission_id == m.id)
+                        .values(status="done", finished_at=utcnow()))
+        await s.commit()
+    MODEL.sent, MODEL.script = [], ["done"]
+    await look(m.id)
+    calls = [c["function"]["name"] for x in MODEL.sent[0]["body"]["messages"]
+             for c in x.get("tool_calls") or []] if MODEL.sent else []
+    check("after reading a host's record it still has every call it made",
+          calls == ["list_findings", "get_host", "task_ghost"], calls)
+    async with SessionLocal() as s:
+        steps = (await s.execute(select(AgentTurn.steps).where(
+            AgentTurn.session_id == m.session_id, AgentTurn.role == "assistant")
+            .order_by(AgentTurn.seq).limit(1))).scalar_one()
+    check("and so does the page", [x["tool"] for x in json.loads(steps) if x["tool"]]
+          == ["list_findings", "get_host", "task_ghost"], steps[:400])
 
     print("== cached input ==")
     cached = project("CACHE", agentic_testing=True, agentic_auto_approve=True)

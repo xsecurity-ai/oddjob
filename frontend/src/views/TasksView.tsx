@@ -175,7 +175,9 @@ function Detail({ project, id, canWrite, onBack }: {
           <Stack direction="row" spacing={2} useFlexGap sx={{ flexWrap: 'wrap' }}>
             <Stat label="Runtime" value={duration(runtime(m, fetched))} />
             <Stat label="Turns" value={`${m.turns_used}/${m.max_turns}`} />
-            <Stat label="Tokens" value={`${m.tokens_used.toLocaleString()} of ${m.max_tokens.toLocaleString()}`} />
+            <Stat label="Tokens" value={m.max_tokens
+              ? `${m.tokens_used.toLocaleString()} of ${m.max_tokens.toLocaleString()}`
+              : m.tokens_used.toLocaleString()} />
             <Stat label="Targets scanned" value={m.scanned} />
             <Stat label="Findings" value={m.findings} />
             <Stat label="Waiting on tasks" value={m.waiting_on} />

@@ -34,9 +34,10 @@ router = APIRouter(prefix="/api/agent/missions", tags=["agent"])
 
 class MissionIn(BaseModel):
     goal: str = Field(min_length=1, max_length=4000)
-    max_turns: int = Field(10, ge=1, le=50)
-    max_minutes: int = Field(120, ge=1, le=1440)
-    max_tokens: int = Field(500_000, ge=1000, le=5_000_000)
+    max_turns: int = Field(500, ge=1, le=1000)
+    max_minutes: int = Field(240, ge=1, le=1440)
+    #: 0: no limit of its own. The site's and the project's still hold.
+    max_tokens: int = Field(0, ge=0, le=2_000_000_000)
 
 
 class MissionOut(BaseModel):

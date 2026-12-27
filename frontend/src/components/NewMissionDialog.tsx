@@ -38,9 +38,9 @@ export function NewMissionDialog({ project, title = 'New mission', onClose, onSt
 }) {
   const qc = useQueryClient()
   const [goal, setGoal] = useState('')
-  const [turns, setTurns] = useState('10')
-  const [minutes, setMinutes] = useState('120')
-  const [tokens, setTokens] = useState('500000')
+  const [turns, setTurns] = useState('500')
+  const [minutes, setMinutes] = useState('240')
+  const [tokens, setTokens] = useState('')
   const [accepted, setAccepted] = useState(false)
 
   // Asked afresh each time: a setting may have changed a minute ago.
@@ -80,12 +80,13 @@ export function NewMissionDialog({ project, title = 'New mission', onClose, onSt
             onChange={(e) => setGoal(e.target.value)}
             slotProps={{ htmlInput: { maxLength: 4000 } }} />
           <Stack direction="row" spacing={1}>
-            <TextField label="Turns (1-50)" type="number" size="small" value={turns}
+            <TextField label="Turns (1-1000)" type="number" size="small" value={turns}
               onChange={(e) => setTurns(e.target.value)} />
             <TextField label="Minutes (1-1440)" type="number" size="small" value={minutes}
               onChange={(e) => setMinutes(e.target.value)} />
             <TextField label="Tokens" type="number" size="small" value={tokens}
-              onChange={(e) => setTokens(e.target.value)} />
+              placeholder="No limit" onChange={(e) => setTokens(e.target.value)}
+              slotProps={{ inputLabel: { shrink: true } }} />
           </Stack>
           {found.length > 0 && (
             <Alert severity="warning">
