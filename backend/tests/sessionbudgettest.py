@@ -327,7 +327,7 @@ async def main():
     beat(key)
     m = (await of(ACME))[0]
     MODEL.cached = False           # what an endpoint that reports nothing costs
-    rows = await measured(m.id, web, 25)
+    rows = await measured(m.id, web, sessions.MAX_TURNS + 5)
     check("with no cache reported, a session still gets every turn",
           len(rows) == sessions.MAX_TURNS, (len(rows), rows[-1]))
     check("and ends by its turns", "turn budget" in (rows[-1]["reason"] or ""), rows[-1])
@@ -337,8 +337,10 @@ async def main():
           + turnbudget.RESULT_CHARS // 4, rows)
     check("nor the session its ceiling", rows[-1]["used"] <= sessions.MAX_TOKENS,
           rows[-1])
+    # Each earlier turn leaves only what was asked and answered.
+    grown = [(n, r["sent"] // r["requests"]) for n, r in enumerate(rows, 1)]
     check("a call stays small, whatever was read before",
-          max(r["sent"] // r["requests"] for r in rows) < 26_000, rows)
+          all(size < 26_000 + 120 * n for n, size in grown), grown)
     offered = {t["function"]["name"] for t in MODEL.sent[0]["body"]["tools"]}
     # Its job's goals, and putting itself to sleep, come with the queue.
     own = {"mission_complete", "list_goals", "set_goal", "goal_met", "sleep",
@@ -384,7 +386,7 @@ async def main():
               MODEL.sent[2]["body"]["messages"][-1]), said[-1500:])
     check("and its report kept", m.status == "exhausted"
           and m.report == "tested the login; the API is untested"
-          and "4 of 20 turns" in m.reason, (m.status, m.report, m.reason))
+          and f"4 of {sessions.MAX_TURNS} turns" in m.reason, (m.status, m.report, m.reason))
 
     print("== the next turn knows what the last one did ==")
     known = project("KNOWN", agentic_testing=True, agentic_auto_approve=True)
@@ -612,7 +614,7 @@ async def main():
         small = (await s.execute(select(AgentMission).where(
             AgentMission.project_id == OFFON, AgentMission.status == "queued")
             .order_by(AgentMission.id).limit(1))).scalars().one()
-        small.max_tokens = 500_000
+        small.max_turns, small.max_tokens = 20, 500_000
         await s.execute(update(AgentMission).where(
             AgentMission.project_id == OFFON, AgentMission.status == "running")
             .values(status="stopped", reason="stopped by root"))
@@ -621,8 +623,13 @@ async def main():
     async with SessionLocal() as s:
         row = await s.get(AgentMission, small.id)
     check("one opened under the old budget starts with the new",
-          row.status == "running" and row.max_tokens == sessions.MAX_TOKENS,
-          (row.status, row.max_tokens))
+          row.status == "running" and (row.max_turns, row.max_tokens)
+          == (sessions.MAX_TURNS, sessions.MAX_TOKENS),
+          (row.status, row.max_turns, row.max_tokens))
+    ended = ("exhausted", "the time budget is used up")
+    check("a host given ten turns of a hundred counts as tested",
+          not sessions.incomplete(*ended, 10, sessions.MAX_TURNS, 0)
+          and sessions.incomplete(*ended, 9, sessions.MAX_TURNS, 0))
 
 
 def shapes():
