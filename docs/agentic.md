@@ -176,8 +176,13 @@ on the same page is the whole queue, chats included.
 
 | Scope | Started by |
 |---|---|
-| Project | **New task**, the Chat page or `POST /api/agent/missions`. One at a time in a project. |
-| A target, or one service on it | The robot icon, or the Agentic testing standing order |
+| Project | **New task**, the Chat page or `POST /api/agent/missions`. As many as you like. |
+| A target, or one service on it | The robot icon, or the Agentic testing standing order. One open at a time on each. |
+
+Tasks take turns in [the AI work queue](ai-queue.md), and a new one shows its place
+in line. Each has its own thread, limits, approvals and Ghost tasks; stopping one
+leaves the others. They share the project's records and working memory, so one can
+use what another found, and two never test one target at once.
 
 | Limit | Default | Most |
 |---|---|---|
@@ -200,6 +205,10 @@ Agentic testing** (`agentic_testing`); the icon takes them there.
 
 - The goal guides the task and widens nothing. The host or service it is held to,
   its tools and its approvals are the same whatever the goal says.
+- A task on a service keeps the port and protocol it was started for. If that
+  service is deleted and not recorded again by the next turn, the task ends; it
+  never moves on to the rest of the host. The scans it can queue go over TCP, so
+  on a UDP service it only works from what is recorded.
 - Its scans must have finished, as for one that the standing order starts.
 - It goes over the target in **passes**, five unless you say otherwise. Each asks
   for something else: what is known and obvious, what was skipped, other techniques

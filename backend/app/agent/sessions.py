@@ -206,10 +206,36 @@ def goal_from_source(host: str, repo_id: int, repo: str) -> str:
             "host and which only in the code.")
 
 
-def service_label(s: Service) -> str:
+def service_label(port: int, protocol: str, name: str | None = None) -> str:
     """How one service reads in a goal, a title or a system prompt."""
-    named = f" ({s.name})" if s.name else ""
-    return f"port {s.port}/{s.protocol}{named}"
+    return f"port {port}/{protocol}" + (f" ({name})" if name else "")
+
+
+#: What a session on one service is confined to; None for a host-wide one.
+Scope = tuple[int, str] | None
+
+
+def scope_of(port: int | None, protocol: str | None) -> Scope:
+    return None if port is None else (port, protocol or "tcp")
+
+
+#: How a session ends when the service it was confined to is gone.
+SERVICE_GONE = "The service this task was limited to is no longer recorded."
+
+
+async def service_of(session: AsyncSession, m: AgentMission) -> Service | None:
+    """The record of the service a session is confined to, found by the port
+    and protocol it was started with: the row may have been deleted, recorded
+    again or edited to another port since."""
+    if m.service_port is None:
+        return None
+    found = (await session.execute(
+        select(Service).where(Service.target_id == m.target_id,
+                              Service.port == m.service_port,
+                              Service.protocol == m.service_protocol)
+        .limit(1))).scalars().first()
+    m.service_id = found.id if found else None
+    return found
 
 
 def goal_for(host: str, service: str | None = None) -> str:
@@ -347,7 +373,7 @@ class _Seen:
 async def ready(session: AsyncSession, pr: Project,
                 snapshot=None, limit: int = MAX_OPEN,
                 only: int | None = None,
-                only_service: int | None = None) -> list[tuple[int, str, int]]:
+                only_service: Scope = None) -> list[tuple[int, str, int]]:
     """Targets whose deterministic testing has finished and that have no
     session for this generation: [(target_id, host, generation)]. With
     `only`, that one target, whether or not it has had one already.
@@ -394,11 +420,12 @@ async def ready(session: AsyncSession, pr: Project,
         select(AgentMission.target_id, AgentMission.scan_gen)
         .where(AgentMission.project_id == pr.id,
                AgentMission.kind == "session",
-               AgentMission.service_id.is_(None)))).all())
+               AgentMission.service_port.is_(None)))).all())
     again = await unfinished(session, pr.id)
-    done -= {(tid, e.scan_gen) for (tid, sid), e in again.items() if sid is None}
-    going = {(tid, sid) for tid, sid in (await session.execute(
-        select(AgentMission.target_id, AgentMission.service_id).where(
+    done -= {(tid, e.scan_gen) for (tid, scope), e in again.items() if scope is None}
+    going = {(tid, scope_of(*scope)) for tid, *scope in (await session.execute(
+        select(AgentMission.target_id, AgentMission.service_port,
+               AgentMission.service_protocol).where(
             AgentMission.project_id == pr.id, AgentMission.kind == "session",
             AgentMission.status.in_(OPEN)))).all()}
     idx = await index_for(session, pr.id)
@@ -499,7 +526,8 @@ class Ask(NamedTuple):
 class Ended(NamedTuple):
     id: int
     target_id: int | None
-    service_id: int | None
+    service_port: int | None
+    service_protocol: str | None
     scan_gen: int | None
     status: str
     reason: str | None
@@ -509,7 +537,7 @@ class Ended(NamedTuple):
 
 
 async def unfinished(session: AsyncSession,
-                     project_id: int) -> dict[tuple[int, int | None], Ended]:
+                     project_id: int) -> dict[tuple[int, Scope], Ended]:
     """The (host, service) scopes whose scan generation still owes them a
     session, keyed as `ready`'s `going` is, and the session that left it so.
     `_open` hands the generation on to the next. Only `propose`'s own
@@ -521,7 +549,7 @@ async def unfinished(session: AsyncSession,
         .join(AgentMission, AgentMission.id == Vuln.mission_id)
         .where(AgentMission.project_id == project_id)
         .group_by(Vuln.mission_id))).all())
-    out: dict[tuple[int, int | None], Ended] = {}
+    out: dict[tuple[int, Scope], Ended] = {}
     for row in (await session.execute(
             select(*(getattr(AgentMission, f) for f in Ended._fields))
             .where(AgentMission.project_id == project_id,
@@ -529,7 +557,7 @@ async def unfinished(session: AsyncSession,
                    AgentMission.target_id.is_not(None))
             .order_by(AgentMission.id))).all():
         e = Ended(*row)
-        scope = (e.target_id, e.service_id)
+        scope = (e.target_id, scope_of(e.service_port, e.service_protocol))
         little = incomplete(e.status, e.reason, e.turns_used, e.max_turns,
                             found.get(e.id, 0))
         called_off = little and withdrawn(e.status, e.reason)
@@ -624,7 +652,7 @@ async def propose(session: AsyncSession, pr: Project, snapshot=None) -> int:
     owner, code = pr.agentic_by_id, pr.code
     made = 0
     for target_id, host, generation in todo:
-        # `propose` only ever opens a host-wide (service_id None) session.
+        # `propose` only ever opens a host-wide session.
         before = again.get((target_id, None))
         made += bool(await _open(
             session, pid, target_id, host, generation, owner,
@@ -637,23 +665,25 @@ async def propose(session: AsyncSession, pr: Project, snapshot=None) -> int:
 async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
                 generation: int | None, owner: int,
                 before: Ended | None = None, *,
-                service_id: int | None = None,
-                service: str | None = None,
+                service: Service | None = None,
                 repo: tuple[int, str] | None = None,
                 note: str | None = None,
                 asked: Ask | None = None) -> int | None:
     """One session and the approval for its start. Commits. None when
     another pass got there first. `before` is the unfinished session it
-    takes the generation over from. `service_id`/`service` narrow it to one
-    service on the host (its id, and how it reads in text)."""
+    takes the generation over from. `service` narrows it to one on the host."""
     now = _now()
-    subject = start_subject(host, generation, service)
+    label = (service_label(service.port, service.protocol, service.name)
+             if service else None)
+    on = ({"service_id": service.id, "service_port": service.port,
+           "service_protocol": service.protocol} if service else {})
+    subject = start_subject(host, generation, label)
     ruling = await _start_ruling(session, pid, subject)
     deny = ruling.deny
     rule = deny or ruling.unsure
     approver = None if rule else await auto_approver(session, pid, target_id)
     shared = await is_shared(session, target_id)
-    title = f"Session: {host}" + (f" ({service})" if service else "")
+    title = f"Session: {host}" + (f" ({label})" if label else "")
     thread = AgentSession(project_id=pid, opened_by_id=owner, last_at=now,
                           title=title[:200])
     session.add(thread)
@@ -671,10 +701,9 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
         status = "denied" if deny else "queued" if approver else "proposed"
         m = AgentMission(
             project_id=pid, session_id=thread.id, owner_id=owner,
-            kind="session", target_id=target_id, service_id=service_id,
-            scan_gen=generation,
+            kind="session", target_id=target_id, scan_gen=generation, **on,
             goal=((asked and asked.goal) or
-                  (goal_from_source(host, *repo) if repo else goal_for(host, service))),
+                  (goal_from_source(host, *repo) if repo else goal_for(host, label))),
             repository_id=repo[0] if repo else None, by_hand=note == BY_HAND,
             passes=asked.passes if asked else 1,
             status=status, max_turns=asked.turns if asked else MAX_TURNS,
@@ -725,7 +754,10 @@ async def start_by_hand(session: AsyncSession, pr: Project, target: Target,
         raise ValueError("the engagement is not active")
     if why := roe.window_refusal(pr.engagement_starts_at, pr.engagement_ends_at):
         raise ValueError(why)
+    label = scope = None
     if service is not None:
+        label = service_label(service.port, service.protocol, service.name)
+        scope = (service.port, service.protocol)
         if service.target_id != target_id:
             raise ValueError("that service is not on this host")
         if service.state != "open":
@@ -737,30 +769,28 @@ async def start_by_hand(session: AsyncSession, pr: Project, target: Target,
             AgentMission.status.in_(OPEN)))).scalar_one()
     if open_now >= MAX_OPEN:
         raise ValueError(f"{MAX_OPEN} sessions are already open on this project")
-    found = await ready(session, pr, only=target_id,
-                        only_service=service.id if service else None)
+    found = await ready(session, pr, only=target_id, only_service=scope)
     if not found:
-        where = f"{host} ({service_label(service)})" if service else host
+        where = f"{host} ({label})" if label else host
         raise ValueError(
             f"{where} is not ready: it has a session open, is out of scope "
             "or held, or its deterministic testing has not finished")
     generation: int | None = found[0][2]
-    svc_match = (AgentMission.service_id == service.id if service
-                else AgentMission.service_id.is_(None))
     used = (await session.execute(
         select(AgentMission.id).where(
             AgentMission.project_id == pid, AgentMission.kind == "session",
             AgentMission.target_id == target_id,
-            AgentMission.scan_gen == generation, svc_match).limit(1))).first()
+            AgentMission.scan_gen == generation,
+            AgentMission.service_port == (scope[0] if scope else None),
+            AgentMission.service_protocol == (scope[1] if scope else None),
+        ).limit(1))).first()
     made = await _open(session, pid, target_id, host,
                        None if used else generation, user.id,
-                       service_id=service.id if service else None,
-                       service=service_label(service) if service else None,
-                       repo=repo, note=BY_HAND, asked=asked)
+                       service=service, repo=repo, note=BY_HAND, asked=asked)
     if made is None:
         raise ValueError(
             f"{host} already has a session open" +
-            (f" for {service_label(service)}" if service else ""))
+            (f" for {label}" if label else ""))
     await broker.publish("approvals", action="create", project=code)
     return made
 
@@ -810,6 +840,8 @@ async def stop_reason(session: AsyncSession, m: AgentMission,
     target = await session.get(Target, m.target_id) if m.target_id else None
     if target is None or not await targetshare.is_member(session, target, pr.id):
         return "stopped", "its target is no longer in this project"
+    if m.service_port is not None and await service_of(session, m) is None:
+        return "stopped", SERVICE_GONE
     idx = await index_for(session, pr.id)
     if idx.defined and not idx.check(target.host).allowed:
         return "stopped", f"{target.host} is no longer in scope"

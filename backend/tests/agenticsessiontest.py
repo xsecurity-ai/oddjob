@@ -82,6 +82,9 @@ async def fake_chat(token, model, system, messages, tools, runner, max_steps,
                 results=[])
     steps = []
     for name, args in (SCRIPT.pop(0) if SCRIPT else []):
+        if callable(name):              # something that happens meanwhile
+            await name(**args)
+            continue
         out = await runner(by[name], args)
         SEEN["results"].append(out)
         steps.append(Step(kind="tool", tool=name, args=args, result=out))
@@ -269,7 +272,7 @@ async def robot_tasks(ACME, OTHER):
         return st, row
 
     async def turn(mid, *calls):
-        SCRIPT.append(list(calls))
+        SCRIPT[:] = [list(calls)]       # a task that ended took no turn
         beat(key)
         return await step(mid)
 
@@ -489,6 +492,131 @@ async def robot_tasks(ACME, OTHER):
     st, out = call(f"/api/agent/missions/{row['id']}/stop?project=ACME", "POST", token=CONTRIB)
     check("a person stops it from the task page", st == 200 and out["status"] == "stopped"
           and not out["open"], (st, out))
+
+    print("== a task on a service never widens ==")
+    gone = "The service this task was limited to is no longer recorded."
+
+    async def drop(ip, port=443):
+        async with SessionLocal() as s:
+            sid = await s.scalar(select(Service.id).where(
+                Service.target_id == ids[ip], Service.port == port))
+        st, _ = call(f"/api/services/{sid}", "DELETE", token=ADMIN)
+        check("the service is deleted", st in (200, 204), st)
+
+    async def record(ip, port=443, protocol="tcp"):
+        async with SessionLocal() as s:
+            s.add(Service(target_id=ids[ip], port=port, protocol=protocol, state="open",
+                          name="https"))
+            await s.commit()
+
+    def listed(mid):
+        return call(f"/api/agent/missions/all?only={mid}", token=READER)[1][0]
+
+    E = "198.51.100.66"
+    await host(E)
+    await record(E, 8443)
+    st, row = await begin(E, port=443, passes=1)
+    mid = row["id"]
+    st, wide = call(path, "POST", {"host": E}, token=CONTRIB)
+    check("one on the whole host is open beside it", st == 201, (st, wide))
+    m = await turn(mid, ("task_ghost", {"kind": "httpx", "targets": f"{E}:8443"}),
+                   ("task_ghost", {"kind": "httpx", "targets": f"http://{E}"}),
+                   (drop, {"ip": E}),
+                   ("task_ghost", {"kind": "httpx", "targets": E, "ports": "8443"}),
+                   ("task_ghost", {"kind": "masscan", "targets": E}),
+                   ("task_ghost", {"kind": "httpx", "targets": E}))
+    check("a port named in the target counts too",
+          all("confined to port 443" in r for r in SEEN["results"][:2]), SEEN["results"])
+    check("deleted during a turn, the rest of the host stays refused",
+          "443" in SEEN["results"][2] and "may not queue" in SEEN["results"][3],
+          SEEN["results"])
+    check("and what it queues still names its port",
+          [json.loads(t.args)["ports"] for t in await queued_by(mid)] == ["443"],
+          SEEN["results"])
+    at = f"{E}:443/tcp"
+    check("the list and its page keep the service", listed(mid)["scope"] == at
+          and call(f"/api/agent/missions/{mid}?project=ACME", token=READER)[1]["scope"] == at
+          and mid in {x["id"] for x in call(
+              "/api/agent/missions/all?project=ACME&scope=service", token=READER)[1]}
+          and listed(wide["id"])["scope"] == E, listed(mid))
+    check("so do its approvals", {x["task_scope"] for x in call(
+        f"/api/approvals?project=ACME&status=all&task={mid}", token=READER)[1]} == {at})
+    await scans_done(mid)
+    await record(E)
+    m = await turn(mid, ("task_ghost", {"kind": "httpx", "targets": E}))
+    async with SessionLocal() as s:
+        back = await s.scalar(select(Service.id).where(
+            Service.target_id == ids[E], Service.port == 443))
+    check("the port recorded again by the next turn, it goes on",
+          m.status == "waiting" and m.service_id == back
+          and "port 443/tcp (https)" in SEEN["system"], (m.status, m.reason))
+    st, _ = call(path, "POST", {"host": E, "port": 443}, token=CONTRIB)
+    check("and is still the one task on that service", st == 409, st)
+    await drop(E)
+    m = await turn(mid, ("task_ghost", {"kind": "httpx", "targets": E}))
+    check("not recorded at a turn, it ends and says why",
+          (m.status, m.reason) == ("stopped", gone), (m.status, m.reason))
+    check("with what it had queued cancelled", not [
+        t for t in await queued_by(mid) if t.status == "queued"])
+    check("its scope still shown", listed(mid)["scope"] == at, listed(mid))
+    check("the one on the whole host is untouched", (await run(ids[E])).id == wide["id"]
+          and (await run(ids[E])).status == "proposed")
+    call(f"/api/agent/missions/{wide['id']}/stop?project=ACME", "POST", token=CONTRIB)
+
+    F = "198.51.100.67"
+    _, row = await begin(F, approve=False, port=443)
+    await drop(F)
+    st, wide = call(path, "POST", {"host": F}, token=CONTRIB)
+    check("one whose service is gone does not stand in for the whole host",
+          st == 201 and wide["service_port"] is None, (st, wide))
+    await sweep()
+    check("waiting for its start, it ends", (listed(row["id"])["reason"],
+          listed(row["id"])["open"]) == (gone, False), listed(row["id"]))
+    check("and leaves nothing to approve",
+          not [x for x in waiting() if x["task_id"] == row["id"]])
+    call(f"/api/agent/missions/{wide['id']}/stop?project=ACME", "POST", token=CONTRIB)
+
+    G = "198.51.100.68"
+    most, sessions.MAX_RUNNING = sessions.MAX_RUNNING, 0
+    _, row = await begin(G, port=443)
+    check("one waits in line", listed(row["id"])["status"] == "queued", listed(row["id"]))
+    await drop(G)
+    sessions.MAX_RUNNING = most
+    await sweep()
+    check("deleted while it is in line, it never starts",
+          (listed(row["id"])["status"], listed(row["id"])["reason"]) == ("stopped", gone),
+          listed(row["id"]))
+
+    for ip, returns in (("198.51.100.69", False), ("198.51.100.70", True)):
+        _, row = await begin(ip, port=443)
+        m = await turn(row["id"], ("task_ghost", {"kind": "nuclei", "targets": ip}))
+        held = next((r for r in waiting() if r["task_id"] == m.id), None)
+        if held is None:
+            check("the call waits", False, (m.status, m.reason, SEEN["results"]))
+            continue
+        await drop(ip)
+        call("/api/approvals/bulk", "POST", {"ids": [held["id"]], "decision": "approve"},
+             token=CONTRIB)
+        if returns:
+            await record(ip)
+        m = await turn(m.id)
+        sent = await queued_by(m.id)
+        if returns:
+            check("approved, and the port is back: it runs, on that port",
+                  [json.loads(t.args)["ports"] for t in sent] == ["443"], (m.reason, sent))
+            call(f"/api/agent/missions/{m.id}/stop?project=ACME", "POST", token=CONTRIB)
+        else:
+            check("deleted while a call waits: approved or not, it does not run",
+                  not sent and (m.status, m.reason) == ("stopped", gone), (m.reason, sent))
+
+    H = "198.51.100.71"
+    await host(H)
+    await record(H, 161, "udp")
+    _, row = await begin(H, port=161, protocol="udp")
+    m = await turn(row["id"], ("task_ghost", {"kind": "httpx", "targets": H}))
+    check("the same port over TCP is another service", not await queued_by(m.id)
+          and "161/udp" in SEEN["results"][0], SEEN["results"])
+    call(f"/api/agent/missions/{m.id}/stop?project=ACME", "POST", token=CONTRIB)
     switch(agentic_testing=False)
 
 

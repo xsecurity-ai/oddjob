@@ -44,7 +44,6 @@ from ..models import (
     ApprovalRule,
     Poc,
     Project,
-    Service,
     Target,
     User,
 )
@@ -75,15 +74,13 @@ class TaskRef(BaseModel):
 async def task_refs(session: AsyncSession, tasks: list[AgentMission]) -> dict[int, TaskRef]:
     hosts = dict((await session.execute(select(Target.id, Target.host).where(
         Target.id.in_({m.target_id for m in tasks if m.target_id})))).all())
-    ports = {i: f"{p}/{proto}" for i, p, proto in (await session.execute(
-        select(Service.id, Service.port, Service.protocol).where(
-            Service.id.in_({m.service_id for m in tasks if m.service_id})))).all()}
 
     def scope(m: AgentMission) -> str:
         if m.kind != "session":
             return "Project"
         host = hosts.get(m.target_id, "(removed)")
-        return f"{host}:{ports[m.service_id]}" if m.service_id in ports else host
+        return host if m.service_port is None else (
+            f"{host}:{m.service_port}/{m.service_protocol}")
 
     return {m.id: TaskRef(
         task_id=m.id, task_name=m.goal.strip().split("\n")[0][:160],

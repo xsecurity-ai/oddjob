@@ -377,6 +377,66 @@ with scratch("withdata") as (url, env):
           kept["web01.acme.example"] == "203.0.113.9", str(kept))
     con.close()
 
+with scratch("servicescope") as (url, env):
+    print("\n== ee08e4dd591e: a session keeps the service it was started for ==")
+
+    def alembic(*to):
+        r = subprocess.run([sys.executable, "-m", "alembic", *to], cwd=BACKEND, env=env,
+                           capture_output=True, text=True, timeout=300)
+        check(" ".join(to), r.returncode == 0,
+              (r.stdout + r.stderr)[-600:] if r.returncode else "")
+
+    alembic("upgrade", "240c1df85bc0")
+    con = connect(url)
+    on = "'2026-01-01','2026-01-01'"
+    con.execute("INSERT INTO projects (code,name,status,slack_delivery,created_at,"
+                f"updated_at) VALUES ('ACME','Acme','active','site',{on})")
+    con.execute("INSERT INTO targets (project_id,host,kind,hacked,created_at,updated_at) "
+                f"SELECT id,'a.acme.example','host',false,{on} FROM projects")
+    con.execute("INSERT INTO services (target_id,port,protocol,state,created_at,updated_at) "
+                f"SELECT id,443,'tcp','open',{on} FROM targets")
+
+    def begun(kind, status, service, subject=None, gen=None):
+        t = con.execute("INSERT INTO agent_sessions (project_id,title,created_at,updated_at) "
+                        f"SELECT id,'t',{on} FROM projects RETURNING id").fetchone()[0]
+        mid = con.execute(
+            "INSERT INTO agent_missions (project_id,session_id,goal,kind,status,target_id,"
+            "service_id,scan_gen,max_turns,max_tokens,deadline,next_run_at,created_at,"
+            f"updated_at) SELECT p.id,%s,'g',%s,%s,t.id,{service},%s,1,1,now(),now(),{on} "
+            "FROM projects p, targets t RETURNING id", (t, kind, status, gen)).fetchone()[0]
+        if subject:
+            con.execute("INSERT INTO approvals (project_id,session_id,tool_name,subject,"
+                        "subject_key,status,created_at,updated_at) SELECT id,%s,"
+                        f"'start_agentic_session',%s,%s,'approved',{on} FROM projects",
+                        (t, subject, str(t)))
+        return mid
+
+    named = ('start_agentic_session {"scan_generation": 1, "service": '
+             '"port 443/tcp (https)", "target": "a.acme.example"}')
+    has = begun("session", "waiting", "(SELECT id FROM services)", named, 1)
+    lost = begun("session", "running", "NULL", named, 1)
+    con.close()
+    alembic("upgrade", "ee08e4dd591e")
+    con = connect(url)
+    read = ("SELECT service_port, service_protocol, status FROM agent_missions WHERE id=%s")
+    check("one with its service keeps its port", con.execute(read, (has,)).fetchone()
+          == (443, "tcp", "waiting"), str(con.execute(read, (has,)).fetchone()))
+    check("one that had lost it is not left open on the whole host",
+          con.execute(read, (lost,)).fetchone() == (443, "tcp", "stopped"),
+          str(con.execute(read, (lost,)).fetchone()))
+    wide = begun("session", "running", "NULL", gen=1)
+    first = begun("mission", "running", "NULL")
+    second = begun("mission", "waiting", "NULL")
+    con.execute("DELETE FROM services")       # `has` stays beside `wide`
+    con.close()
+    alembic("downgrade", "240c1df85bc0")
+    con = connect(url)
+    now = dict(con.execute("SELECT id, status FROM agent_missions"))
+    check("downgrading ends what the older version would widen or not allow",
+          (now[has], now[wide], now[first], now[second])
+          == ("stopped", "running", "running", "stopped"), str(now))
+    con.close()
+
 print("\n== c5a2d83f61e4: the origin parser against the origin writer ==")
 # The migration recovers an asset URL by parsing descriptions that
 # `assetwork.origin_block` wrote. Two places agreeing about a format

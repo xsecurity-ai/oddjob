@@ -6281,24 +6281,21 @@ class AgentMission(Base, TimestampMixin):
     """
     __tablename__ = "agent_missions"
     __table_args__ = (
-        # One live mission per project, enforced where a race cannot get by.
-        # Tasks on one target have their own limits (app/agent/sessions.py).
-        Index("uq_agent_missions_active", "project_id", unique=True,
-              postgresql_where=text("status IN ('running', 'waiting', 'paused') "
-                                    "AND kind = 'mission'")),
         # One open session per (target, service) -- a host-wide session and
         # one scoped to each of its services may all be open at once, but
         # never two of the same scope -- and one per scan generation ever.
-        # `service_id` is NULL for a host-wide session, and NULL = NULL is
-        # never true in a unique index, so both are folded through COALESCE
-        # to a sentinel no real row can have.
+        # The scope is the stored port and protocol, not `service_id`: that
+        # goes NULL with the service and would then read as host-wide. NULL =
+        # NULL is never true in a unique index, hence the COALESCE.
         Index("uq_agent_sessions_open", "project_id", "target_id",
-              text("COALESCE(service_id, -1)"), unique=True,
+              text("COALESCE(service_port, -1)"),
+              text("COALESCE(service_protocol, '')"), unique=True,
               postgresql_where=text(
                   "kind = 'session' AND status IN "
                   "('proposed', 'queued', 'running', 'waiting', 'paused')")),
         Index("uq_agent_sessions_generation", "project_id", "target_id",
-              "scan_gen", text("COALESCE(service_id, -1)"), unique=True,
+              "scan_gen", text("COALESCE(service_port, -1)"),
+              text("COALESCE(service_protocol, '')"), unique=True,
               postgresql_where=text("kind = 'session'")),
         Index("ix_agent_missions_due", "status", "next_run_at"),
     )
@@ -6319,11 +6316,15 @@ class AgentMission(Base, TimestampMixin):
     #: The one host a session is about.
     target_id: Mapped[int | None] = mapped_column(
         ForeignKey("targets.id", ondelete="SET NULL"), index=True)
-    #: Narrows a session to one service on that host; NULL for a host-wide
-    #: one. SET NULL rather than CASCADE: a service dropping out of the
-    #: inventory should not take the record of having tested it along.
+    #: The record of the service a session is narrowed to, while there is one.
+    #: SET NULL rather than CASCADE: a service dropping out of the inventory
+    #: should not take the record of having tested it along.
     service_id: Mapped[int | None] = mapped_column(
         ForeignKey("services.id", ondelete="SET NULL"), index=True)
+    #: What a session is confined to, kept from its start; NULL for a
+    #: host-wide one. Never read the limit from `service_id`.
+    service_port: Mapped[int | None] = mapped_column(Integer)
+    service_protocol: Mapped[str | None] = mapped_column(String(8))
     #: The port-scan task that began the scan generation a session answers.
     #: Not a foreign key: it is a mark, and outlives the task row.
     scan_gen: Mapped[int | None] = mapped_column(Integer)

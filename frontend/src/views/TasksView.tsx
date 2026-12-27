@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { Alert, Box, Button, Tab, Tabs, Tooltip } from '@mui/material'
+import { Alert, Box, Button, Tab, Tabs } from '@mui/material'
 import RocketIcon from '@mui/icons-material/RocketLaunch'
 import { useQuery } from '@tanstack/react-query'
 import { NewMissionDialog } from '../components/NewMissionDialog'
@@ -39,12 +39,6 @@ export function TasksView({ project }: { project: string | null }) {
   const queue = useRouteParam('tab') === 'queue'
   const [creating, setCreating] = useState(false)
   const may = !!project && canWrite(project)
-  // One across the project at a time; those on a target have their own limit.
-  const live = useQuery({
-    queryKey: ['agent-missions', project, 'all'],
-    queryFn: () => api.missions(project as string, 20),
-    enabled: may, refetchInterval: 15000,
-  }).data?.some((m) => m.active)
   const openTask = useCallback((t: Mission) => setOpen(t.id), [setOpen])
   const back = () => push({ view: 'aitasks', project })
 
@@ -63,10 +57,8 @@ export function TasksView({ project }: { project: string | null }) {
           </Tabs>
           {queue ? <JobQueue project={project} onOpenTask={setOpen} />
             : <TaskList project={project} onOpen={openTask} actions={may && (
-              <Tooltip title={live ? 'One task across the project runs at a time' : ''}><span>
-                <Button size="small" startIcon={<RocketIcon />} variant="outlined"
-                  disabled={live !== false} onClick={() => setCreating(true)}>New task</Button>
-              </span></Tooltip>
+              <Button size="small" startIcon={<RocketIcon />} variant="outlined"
+                onClick={() => setCreating(true)}>New task</Button>
             )} />}
         </>}
       {creating && project && <NewMissionDialog project={project} title="New task across the project"

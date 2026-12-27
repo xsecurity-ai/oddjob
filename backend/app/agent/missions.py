@@ -39,7 +39,6 @@ from ..models import (
     Approval,
     JobGoal,
     Project,
-    Service,
     Target,
     User,
     WebAddress,
@@ -552,7 +551,8 @@ async def _turn(mission_id: int, token: str) -> None:
         m.in_turn = True
         m.turns_used += 1
         thread, project_id, owner_id = sess.id, pr.id, user.id
-        target_id, service_id, repo_id = m.target_id, m.service_id, m.repository_id
+        target_id, repo_id = m.target_id, m.repository_id
+        port, protocol = m.service_port, m.service_protocol or "tcp"
         job_id, ghost_id, code = job.id, job.agent_id, pr.code
         turbo, turbo_by = bool(sess.turbo), sess.turbo_by_id
         await s.commit()
@@ -599,14 +599,17 @@ async def _turn(mission_id: int, token: str) -> None:
         pr = await ts.get(Project, project_id)
         user = await ts.get(User, owner_id)
         role = await effective_role(ts, user, project_id)
-        reads, writes, focus, service = READ_TOOLS, WRITE_TOOLS, None, None
+        reads, writes, focus, label = READ_TOOLS, WRITE_TOOLS, None, None
         if is_session:
             from ..routers.agent import _focus
             focus = await _focus(ts, await ts.get(Target, target_id))
-            if service_id is not None:
-                service = await ts.get(Service, service_id)
+            if port is not None:
+                service = await sessions.service_of(
+                    ts, await ts.get(AgentMission, mission_id))
+                label = sessions.service_label(port, protocol,
+                                               service.name if service else None)
             turn = missionctx.Turn(mission_id, token, thread, focus.names,
-                                   service.port if service else None)
+                                   port, protocol)
             reads, writes = sessions.READ, sessions.WRITE
             if repo_id is not None:
                 reads = reads | sessions.REPO_READ
@@ -650,8 +653,7 @@ async def _turn(mission_id: int, token: str) -> None:
             today=_today(),
             reach=GHOST_ON if any(t.name == "task_ghost" for t in tools) else "",
             writes=WRITES_ON if allow else WRITES_OFF) + (
-                sessions.session_on(focus.host, sessions.service_label(service)
-                                    if service else None)
+                sessions.session_on(focus.host, label)
                 if focus is not None else MISSION_ON)
 
         async def _reload():

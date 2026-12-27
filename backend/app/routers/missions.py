@@ -10,7 +10,6 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import jobs, targetshare
@@ -416,8 +415,8 @@ async def list_missions(limit: int = Query(20, ge=1, le=201),
 
 SCOPES = {
     "project": AgentMission.kind == "mission",
-    "target": (AgentMission.kind == "session") & AgentMission.service_id.is_(None),
-    "service": (AgentMission.kind == "session") & AgentMission.service_id.is_not(None),
+    "target": (AgentMission.kind == "session") & AgentMission.service_port.is_(None),
+    "service": (AgentMission.kind == "session") & AgentMission.service_port.is_not(None),
 }
 
 
@@ -729,7 +728,8 @@ async def start_mission(body: MissionIn,
                         pr: Project = Depends(require_project("user")),
                         user: User = Depends(get_current_user),
                         session: AsyncSession = Depends(get_session)):
-    """Give the agent a goal to work at unattended. One at a time per project."""
+    """Give the agent a goal to work at unattended. It joins the queue of AI
+    work, beside any other this project has open."""
     goal = body.goal.strip()
     if not goal:
         raise HTTPException(422, "a mission needs a goal")
@@ -748,12 +748,9 @@ async def start_mission(body: MissionIn,
         max_minutes=body.max_minutes,
         deadline=now + timedelta(minutes=body.max_minutes), next_run_at=now)
     session.add(m)
-    try:
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        raise HTTPException(409, "a mission is already running on this "
-                                 "project; stop it first") from None
+    await session.flush()
+    await jobs.job_of(session, m)         # what gives it a place in line
+    await session.commit()
     await session.refresh(m)
     return await _out(session, pr, m)
 
