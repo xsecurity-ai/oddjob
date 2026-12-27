@@ -613,21 +613,6 @@ def chain(value) -> list[str]:
     return out
 
 
-_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-
-
-def resolvable_name(n: str) -> bool:
-    """Whether a string is shaped like something worth resolving.
-
-    Guards the resolver against the junk that reaches this path --
-    empty strings, bare dots, and the `.` root some tools emit for "no
-    CNAME" -- so a lookup failure means the name really did not
-    resolve rather than that it was never a name.
-    """
-    n = (n or "").strip().lower().rstrip(".")
-    if not n or "." not in n or len(n) > 253:
-        return False
-    return all(_LABEL.match(part) for part in n.split("."))
 
 
 # ---------------------------------------------------------------- detect

@@ -267,10 +267,7 @@ async def timeline(
 
     stmt = select(u)
     stmt = apply_search(stmt, q, [u.c.title, u.c.detail, u.c.host])
-    try:
-        stmt = apply_filters(stmt, filters, {f: u.c[f] for f in FILTERABLE}, logic)
-    except HTTPException:
-        raise
+    stmt = apply_filters(stmt, filters, {f: u.c[f] for f in FILTERABLE}, logic)
 
     if fast:
         total = 0

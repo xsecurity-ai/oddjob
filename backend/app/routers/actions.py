@@ -30,6 +30,10 @@ from ..targetshare import in_projects
 
 router = APIRouter(prefix="/api", tags=["actions"])
 
+#: Strong references: the event loop keeps only weak ones, so a task nobody
+#: holds can be collected before it finishes.
+_RUNNING: set[asyncio.Task] = set()
+
 
 async def _run(action_id: int) -> None:
     """Execute one job. Runs detached, so it owns its own session —
@@ -112,7 +116,9 @@ async def request_action(service_id: int, body: ActionRequest,
     a = Action(kind=body.kind, service_id=service_id, requested_by=user.id, status="pending")
     session.add(a)
     await session.commit()
-    asyncio.create_task(_run(a.id))
+    task = asyncio.create_task(_run(a.id))
+    _RUNNING.add(task)
+    task.add_done_callback(_RUNNING.discard)
     return ActionOut.model_validate(a)
 
 

@@ -209,13 +209,3 @@ async def reconcile(session: AsyncSession, target: Target, *,
     return {"score": round(sc, 2), "likely": sc >= LIKELY_AT,
             "reasons": reasons, "added": sorted(added),
             "removed": sorted(removed)}
-
-
-async def is_likely(session: AsyncSession, target_id: int) -> bool:
-    """Whether this target is currently flagged trap-likely — the one question
-    the verification gate asks."""
-    row = (await session.execute(
-        select(Tag.id).where(Tag.entity_type == "target",
-                             Tag.entity_id == target_id,
-                             Tag.tag == LIKELY_TAG))).first()
-    return row is not None

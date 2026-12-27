@@ -91,14 +91,9 @@ SELECTORS: dict[str, dict[str, int]] = {
                "-kf": 1, "-known-files": 1},
 }
 
-#: Flags that look like selectors and are not. Listed explicitly so
-#: that a reader of SELECTORS can see what was considered and
-#: rejected, rather than inferring it from an absence.
-NOT_SELECTORS = (
-    "-rate", "-c", "-concurrency", "-timeout", "-retries", "-bs",
-    "--min-rate", "--max-rate", "-T0", "-T1", "-T2", "-T3", "-T4",
-    "-T5", "-o", "-oJ", "-oX", "-json", "-silent", "-H", "-proxy",
-)
+# Flags that look like selectors and are not, so that a reader can see what
+# was considered and rejected: -rate -c -concurrency -timeout -retries -bs
+# --min-rate --max-rate -T0 to -T5 -o -oJ -oX -json -silent -H -proxy.
 
 
 def _tokens(args: str | None) -> list[str]:

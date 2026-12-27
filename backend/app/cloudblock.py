@@ -35,6 +35,10 @@ from .scopegate import as_host, task_hosts
 
 log = logging.getLogger("oddjob.cloudblock")
 
+#: Strong references: the event loop keeps only weak ones, so a task nobody
+#: holds can be collected before it finishes.
+_CYCLES: set[asyncio.Task] = set()
+
 #: A block the Ghost has not reaffirmed for this long goes stale: the
 #: dispatcher stops excluding the Ghost from the host, on the theory that a
 #: bad afternoon is not a permanent verdict and the cheapest way to learn the
@@ -177,7 +181,9 @@ def _maybe_cycle(agent: Agent) -> None:
     # target keeps blocking.
     if not cycle_due(agent, CYCLE_DEBOUNCE, datetime.now(UTC)):
         return
-    asyncio.create_task(_cycle_background(agent.id, agent.cloud_account_id))
+    task = asyncio.create_task(_cycle_background(agent.id, agent.cloud_account_id))
+    _CYCLES.add(task)
+    task.add_done_callback(_CYCLES.discard)
 
 
 async def _cycle_background(agent_id: int, account_id: int | None) -> None:

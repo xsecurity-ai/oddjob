@@ -76,17 +76,6 @@ def _load() -> tuple[str, ...]:
 POOL: tuple[str, ...] = _load()
 
 
-def have_pool() -> bool:
-    """Whether rotation can actually be done.
-
-    A worker that cannot do its job says which half is missing rather
-    than looking idle: an empty pool with the box checked is a
-    misconfiguration (the data file was dropped), not "send a blank
-    header", so the caller falls back and this is how it tells.
-    """
-    return bool(POOL)
-
-
 def random_user_agent() -> str | None:
     """A random real User-Agent, or None if the pool is empty.
 

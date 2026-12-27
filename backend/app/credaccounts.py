@@ -1275,10 +1275,7 @@ async def get_recording(
     """
     from . import recordertrace
 
-    try:
-        job_id = recording_id(job_id, "recording_id")
-    except Refused as e:
-        raise e
+    job_id = recording_id(job_id, "recording_id")
     job = (
         await session.execute(
             select(BrowserJob)

@@ -4118,8 +4118,6 @@ CANDIDATE_SOURCES = (
     "reference",    # a hostname appearing in captured content or a CNAME
 )
 
-CANDIDATE_STATES = ("new", "accepted", "rejected", "exists")
-
 
 class DomainSearch(Base, TimestampMixin):
     """A domain this project has already handed to enumeration.
@@ -4338,12 +4336,6 @@ class DiscoveredAsset(Base, TimestampMixin):
         DateTime(timezone=True), default=utcnow)
     times_seen: Mapped[int] = mapped_column(Integer, default=1)
 
-
-#: queued -> running -> ready | failed. Nothing moves backwards.
-#: The retired generator's statuses. Nothing writes these any more; the
-#: reader in app/reports/legacy.py still displays rows that carry them.
-REPORT_STATUSES = ("queued", "running", "ready", "failed")
-REPORT_KINDS = ("executive", "findings", "full")
 
 #: The `reports.*` columns the retired generator owned. Kept on the table
 #: (dropping them would destroy data on a populated install) and never
@@ -5027,7 +5019,6 @@ class Action(Base, TimestampMixin):
 
 
 # =============================================================== credentials
-CREDENTIAL_KINDS = ("password", "hash", "key", "token", "cookie", "other")
 
 
 class Credential(Base, TimestampMixin):
@@ -5141,7 +5132,6 @@ class MagicLink(Base, TimestampMixin):
 
 
 # ====================================================== scope and contacts
-SCOPE_KINDS = ("cidr", "ipv4", "ipv6", "fqdn", "wildcard", "country")
 
 
 class ProjectScope(Base, TimestampMixin):
@@ -7698,8 +7688,6 @@ class ToolConfirmation(Base):
 # that into `credentials` would change the behaviour of a feature that
 # already works, which is the one thing this must not do.
 
-ACCOUNT_KINDS = ("signup", "signin")
-
 
 class TestAccount(Base, TimestampMixin):
     """One provisioned test account on the client's own application.
@@ -8120,7 +8108,6 @@ class TrashRow(Base):
     tbl: Mapped[str] = mapped_column(String(80))
     pk: Mapped[int] = mapped_column(BigInteger)
     data: Mapped[dict] = mapped_column(JSON)
-
 
 
 # Findings are held until validated. Installed with the models, so there

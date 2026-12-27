@@ -291,14 +291,6 @@ def validate_host(raw: str) -> str:
     return h
 
 
-def is_valid_host(raw: str) -> bool:
-    try:
-        validate_host(raw)
-        return True
-    except InvalidHost:
-        return False
-
-
 # RFC 3986 §3.2.2: reg-name = *( unreserved / pct-encoded / sub-delims )
 # where unreserved = ALPHA / DIGIT / "-" / "." / "_"
 # For DNS hostnames used as amass zones, we are stricter: only letters,

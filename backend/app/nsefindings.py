@@ -563,12 +563,6 @@ JUDGES: dict[str, object] = {
         "SNMP hands over the installed software inventory", "medium"),
 }
 
-#: Kept for the name-based half of the rule, though the verdict
-#: block is now read for every script regardless. A `*-vuln-*` name
-#: is still a signal, and having it here documents the set that was
-#: originally covered.
-VULN_PATTERN = re.compile(r"(^|-)vuln(-|$)")
-
 
 #: Scripts whose verdict block is never a real confirmation. These do
 #: not test a condition and report it: `http-slowloris-check` is a

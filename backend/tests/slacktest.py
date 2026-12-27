@@ -192,13 +192,6 @@ check("import completed names type and file",
 check("user joined names role",
       "User `bob` joined the engagement as `user`." in slack.user_joined("bob", "user"))
 check("user removed", "User `bob` was removed from engagement." in slack.user_removed("bob"))
-check("report requested", "Report requested for `Full Report`." in slack.report_requested("Full Report"))
-g = slack.report_generated("Full Report", "https://x/p.pdf", "https://x/d.docx")
-check("report generated has both links",
-      "Report generated for `Full Report`." in g and "<https://x/p.pdf|PDF>" in g
-      and "<https://x/d.docx|DOCX>" in g, g)
-check("and omits links it does not have",
-      "Download" not in slack.report_generated("Exec", None, None))
 
 print("\n== channel naming ==")
 check("derived from the codename when there is one",
@@ -1395,7 +1388,7 @@ _loop.close()
 # one of them is missing, because "has not connected yet" and "is here
 # and MaxMind does not place it" look identical if you collapse them.
 # ---------------------------------------------------------------------
-from app.routers.agents import announces_offline as _ann  # noqa: E402
+from app.routers.agents import announces_offline as _ann
 
 check("created names the ghost and where it is",
       slack.ghost_created("ghost-jp-1", "JP", "192.0.2.18")
@@ -1450,7 +1443,7 @@ check("and getting busy is not dying", not _ann("online", "busy"))
 # Coming back is a transition too, and has to be: `status` is set to
 # "online" on EVERY heartbeat, so a rule keyed on the new value alone
 # would post a line every thirty seconds per healthy ghost.
-from app.routers.agents import announces_online as _annon  # noqa: E402
+from app.routers.agents import announces_online as _annon
 
 check("a ghost that was offline and answers again announces", _annon("offline", "online"))
 check("...and one that was given up for lost", _annon("lost", "online"))

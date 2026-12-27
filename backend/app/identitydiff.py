@@ -38,8 +38,6 @@ import re
 import zlib
 from dataclasses import dataclass, field
 
-from .weburl import stable_response
-
 #: Placeholder a masked volatile token collapses to. A single control
 #: character so it cannot itself appear in a decoded HTTP body (those are
 #: filtered out on the way in — see `weburl.has_control`) and therefore
@@ -194,14 +192,6 @@ def normalize_body(response: str | None) -> str:
         return ""
     head, body = split_head_body(response)
     return mask_volatile(decode_body(head, body))
-
-
-def normalize_headers(response: str | None) -> str:
-    """Response head with volatile headers removed — `stable_response`'s
-    head half, offered for callers that want to compare headers too."""
-    if not response:
-        return ""
-    return split_head_body(stable_response(response) or "")[0]
 
 
 # -------------------------------------------------------------- bucketing

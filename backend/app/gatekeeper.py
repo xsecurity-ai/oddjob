@@ -331,13 +331,6 @@ _PAGE = """<!doctype html>
 </body></html>"""
 
 
-#: Kept for anything that still refuses outright rather than redirecting.
-FORBIDDEN_HTML = page(
-    "403", "Access Denied",
-    "You are signed in, but this is not yours to see.",
-    "If you think it should be, ask whoever administers the engagement.",
-    "Back to Oddjob", "/")
-
 #: What an authenticated user gets for a path that does not exist. Honest,
 #: because they have already proved who they are — there is nothing left to
 #: withhold by pretending everything is forbidden.

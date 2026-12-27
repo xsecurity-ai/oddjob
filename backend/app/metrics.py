@@ -130,10 +130,7 @@ class EventLoopLagMonitor:
         loop = asyncio.get_running_loop()
         while True:
             start = loop.time()
-            try:
-                await asyncio.sleep(self._interval)
-            except asyncio.CancelledError:
-                raise
+            await asyncio.sleep(self._interval)
             # Elapsed beyond the sleep we asked for is the lag. A tiny always-
             # positive scheduling jitter is normal; a large value is a stall.
             lag = max(0.0, (loop.time() - start) - self._interval)

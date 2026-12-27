@@ -15,6 +15,6 @@ wrote survive on existing installs and `legacy.py` still reads them.
 Kept importable as a package with no side effects: importing any submodule
 must not pull in a table, a key or a modelling pass.
 """
-from . import blobs, lint, packs, zipbundle  # noqa: F401
+from . import blobs, lint, packs, zipbundle
 
 __all__ = ["blobs", "lint", "packs", "zipbundle"]

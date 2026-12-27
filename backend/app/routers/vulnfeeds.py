@@ -21,6 +21,10 @@ from ..security import get_current_user, require_project, require_site_admin
 
 router = APIRouter(prefix="/api/vulnfeeds", tags=["vulnfeeds"])
 
+#: Strong references: the event loop keeps only weak ones, so a task nobody
+#: holds can be collected before it finishes.
+_REFRESHES: set[asyncio.Task] = set()
+
 
 @router.get("/status", response_model=dict)
 async def feed_status(_: User = Depends(get_current_user),
@@ -82,7 +86,9 @@ async def sync_now(source: str = Query(
             from .. import versionmatch
             versionmatch.worker.wake()
 
-    asyncio.create_task(_run())
+    task = asyncio.create_task(_run())
+    _REFRESHES.add(task)
+    task.add_done_callback(_REFRESHES.discard)
     return {"started": source,
             "note": "running in the background; poll /api/vulnfeeds/status"}
 

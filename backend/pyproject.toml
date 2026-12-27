@@ -139,6 +139,8 @@ select = [
     "B",    # flake8-bugbear
     "C4",   # flake8-comprehensions
     "SIM",  # flake8-simplify
+    "RUF006",  # a background task nobody holds can be garbage-collected
+    "TRY203",  # an except that only re-raises
 ]
 ignore = [
     # try/except/pass -> contextlib.suppress. An import and a with-block to

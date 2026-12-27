@@ -25,7 +25,6 @@ attacker simply omits the header and the whole thing is decoration.
 """
 from __future__ import annotations
 
-import json
 import logging
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -175,12 +174,3 @@ class AgentSeal(BaseHTTPMiddleware):
             media_type="application/octet-stream",
             headers={agentcrypto.SEALED_HEADER: agentcrypto.SEAL_VERSION},
         )
-
-
-def is_sealed_response(raw: bytes) -> bool:
-    """Used by tests: a sealed reply is not JSON."""
-    try:
-        json.loads(raw)
-        return False
-    except ValueError:
-        return True

@@ -48,15 +48,6 @@ DEFAULT_SEVERITIES = {
     "info": "Informational",
 }
 
-#: Doc names with meaning beyond "an extra file": the authoring pipeline
-#: reads these by name, so a pack that omits them is still valid but the
-#: agent has less to work from. Named rather than positional -- a pack's
-#: files are a tree, and a tree has no order.
-WELL_KNOWN_DOCS = {
-    "template.md": "The report template: the headings a report must have, in order.",
-    "voice.md": "How the report must sound; the shared voice rules for this customer.",
-    "examples/README.md": "An index of worked examples in examples/.",
-}
 
 _SLUG = re.compile(r"[^a-z0-9]+")
 
@@ -417,5 +408,3 @@ STARTER_PACKS: list[Pack] = [
         ],
     ),
 ]
-
-STARTER_BY_ID = {p.id: p for p in STARTER_PACKS}
