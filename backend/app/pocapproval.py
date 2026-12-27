@@ -2,13 +2,16 @@
 
 A script the server's model wrote runs on its own only when
 `app/pocsafety.py` can see that it just reads. Everything else is put in
-Waiting Approvals (an `Approval` row with no thread, so neither a thread's
-turbo switch nor a project's automatic approval of agentic sessions can
-release it) and runs only when a signed-in person approves that exact text.
-Nobody deciding is an answer too: after `agent.poc_approval_days` the finding
-is published as "could not validate: needs approval".
+Waiting Approvals (an `Approval` row with no thread, so a thread's turbo
+switch cannot release it) and runs only when a signed-in person approves that
+exact text. Nobody deciding is an answer too: after `agent.poc_approval_days`
+the finding is published as "could not validate: needs approval".
 
-There is no "run everything automatically" setting.
+A project with agentic testing and its auto-approve both on asks nobody: every
+script runs, whatever `agent.poc_approval` says, recorded as approved
+automatically. It still runs as one nobody has read: caged to the finding's
+host and port, and unable to dismiss a finding. A script that may guess a
+login is not run at all there.
 """
 from __future__ import annotations
 
@@ -47,19 +50,41 @@ async def days(session: AsyncSession) -> int:
     return max(1, int(value)) if value else DEFAULT_DAYS
 
 
+LOGIN = "it may try a login"
+
+
 def why_held(language: str, script: str, needs_secret: bool,
              current: str) -> str | None:
     """Why a person has to approve this script, or None to run it now."""
     if needs_secret:
         return "it presents a stored credential"
     if loginguess.in_script(script):
-        return "it may try a login"
+        return LOGIN
     why = pocsafety.why_not(language, script)
     if why:
         return why
     if current != READ_ONLY:
         return "this site requires approval for every script"
     return None
+
+
+async def ruling(session: AsyncSession, poc: Poc, project_id: int
+                 ) -> tuple[str | None, int | None]:
+    """-> (why it may not run now, who auto-approved it).
+
+    (None, None) runs because it only reads; (None, user) because the project
+    auto-approves agentic testing."""
+    from .agent.sessions import auto_approver
+    why = why_held(poc.language, poc.template or "", poc.needs_secret,
+                   await mode(session))
+    if why is None:
+        return None, None
+    who = await auto_approver(session, project_id, poc.target_id)
+    if who is None:
+        return why, None
+    if loginguess.in_script(poc.template or ""):
+        return LOGIN, who
+    return None, who
 
 
 def key(poc: Poc) -> str:
@@ -92,6 +117,18 @@ async def hold(session: AsyncSession, poc: Poc, project_id: int, host: str,
     return row
 
 
+async def auto_approved(session: AsyncSession, poc: Poc, project_id: int,
+                        host: str, title: str, user_id: int) -> None:
+    """Approve `poc` for the project's switch, on the record."""
+    now = datetime.now(UTC)
+    pocscript.auto_approve(poc, waived=True)
+    row = await hold(session, poc, project_id, host, title,
+                     why_held(poc.language, poc.template, poc.needs_secret,
+                              await mode(session)) or "it was waiting")
+    row.status, row.decided_by, row.decided_by_user_id = "approved", "auto", user_id
+    row.decided_at = row.ran_at = now
+
+
 async def pending(session: AsyncSession, poc_id: int) -> list[Approval]:
     return list((await session.execute(select(Approval).where(
         Approval.tool_name == TOOL, Approval.poc_id == poc_id,
@@ -118,14 +155,15 @@ async def _finding(session: AsyncSession, poc: Poc) -> Vuln | None:
                              execution_options=holding.SEE)
 
 
-async def release(session: AsyncSession, poc: Poc) -> AgentTask:
-    """A person has approved `poc`'s current text: queue the run. The caller
-    has set the approval on the proof, and commits."""
+async def release(session: AsyncSession, poc: Poc, *,
+                  unattended: bool = False) -> AgentTask:
+    """`poc`'s current text has been approved: queue the run. The caller has
+    set the approval on the proof, and commits."""
     from .agent.pocworker import PRIORITY
     target = await session.get(Target, poc.target_id)
     v = await _finding(session, poc)
     task = run_task(poc, target.project_id, v.port if v else None,
-                    unattended=False, priority=PRIORITY)
+                    unattended=unattended, priority=PRIORITY)
     session.add(task)
     await session.flush()
     poc.verdict = "approved, waiting for a Ghost to run it"
@@ -157,6 +195,37 @@ async def decided(session: AsyncSession, a: Approval, want: str,
         await validator.publish(
             session, v, holding.COULD_NOT,
             f"needs approval: {user.username} declined to run the proof")
+
+
+async def release_waiting(session: AsyncSession, pid: int, out) -> None:
+    """Settle what was already waiting when the project's auto-approve was
+    switched on. `out` is the validator's publisher."""
+    rows = (await session.execute(
+        select(Approval).where(
+            Approval.tool_name == TOOL, Approval.project_id == pid,
+            Approval.status == "pending")
+        .order_by(Approval.id).limit(50))).scalars().all()
+    for a in rows:
+        poc = await session.get(Poc, a.poc_id, execution_options=holding.SEE)
+        if poc is None or stale(poc, a):
+            continue
+        why, who = await ruling(session, poc, pid)
+        if who is None:
+            continue
+        a.decided_by, a.decided_by_user_id = "auto", who
+        a.decided_at = datetime.now(UTC)
+        if why is None:
+            a.status, a.ran_at = "approved", a.decided_at
+            pocscript.auto_approve(poc, waived=True)
+            await release(session, poc, unattended=True)
+            continue
+        a.status = "denied"
+        poc.verdict = f"not run: {why}"
+        v = await _finding(session, poc)
+        if v is not None and v.validation_state == holding.AWAITING:
+            await session.flush()
+            await out.publish(session, v, holding.COULD_NOT, poc.verdict)
+    await session.flush()
 
 
 def stale(poc: Poc, a: Approval) -> bool:

@@ -551,15 +551,22 @@ scripts: what runs without approval* (`agent.poc_approval`):
   held.
 - **Every script needs approval** (`all`).
 
-Require Approval bypasses (chat auto-approve, an API key that skips
-approvals, the project's auto-approve switches) do not release a held script.
+A project with *Agentic testing* and *Auto-approve agentic testing* both on
+asks nobody, whatever this setting says: every script the server's model wrote
+runs, what was already waiting is released, and each is recorded as approved
+automatically. Those runs stay confined to the finding's host and port, and one
+that calls a finding false does not dismiss it. A script that may guess a login
+is not run there; its finding is published as `could_not_validate`.
+
+The other Require Approval bypasses (chat auto-approve, an API key that skips
+approvals) do not release a held script.
 Changing this setting, answering a held script, changing the script while it
 waits, and publishing a held finding take a person signed in: no API key and no
 tool can. What a held finding's proof printed is shown to `user` and above, and
 to no model.
 
-There is no "everything automatically". Scripts that carry a credential, and
-scripts written over the API or MCP, always need a person.
+Without that switch, scripts that carry a credential always need a person.
+Scripts written over the API or MCP always do.
 
 The static check is a safety net, not a guarantee: a script can be written to
 look like a read and not be one, and a `GET` can change data on a badly built
@@ -567,7 +574,7 @@ service.
 
 A held script appears in **Waiting Approvals** with its text and the reason.
 Only a signed-in person with the `user` role can approve it; API keys and
-agents cannot, and *agentic auto approve* and turbo do not cover it. Approving
+agents cannot, and turbo does not cover it. Approving
 runs it on a Ghost as a person's script. Declining, or no answer within
 `agent.poc_approval_days` (7), publishes the finding as `could_not_validate`
 ("needs approval").
