@@ -148,6 +148,12 @@ def current() -> int | None:
     return None if turn is None else turn.mission_id
 
 
+def thread() -> int | None:
+    """The thread of the turn this call belongs to, or None."""
+    turn = _TURN.get()
+    return None if turn is None else turn.thread
+
+
 async def held(session: AsyncSession, thread: int) -> str | None:
     """What the approval gate is holding in this thread, if anything."""
     name = (await session.execute(

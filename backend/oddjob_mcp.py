@@ -4969,11 +4969,17 @@ async def list_missions(project: str, limit: int = 20, offset: int = 0) -> Any:
 
 @tool(title="Get AI Task", agent_equivalent="get_mission")
 async def get_mission(project: str, mission_id: int) -> Any:
-    """One AI Task: its report so far, the Ghost tasks it queued, and the
-    findings and hosts that came of it.
+    """One AI Task: its report so far, its agents (orchestrator, planner,
+    workers), the Ghost tasks it queued, and the findings and hosts that
+    came of it.
     """
-    return await _req("GET", f"/api/agent/missions/{int(mission_id)}",
+    task = await _req("GET", f"/api/agent/missions/{int(mission_id)}",
                       params={"project": project})
+    if not _failed(task):
+        agents = await _req("GET", f"/api/agent/missions/{int(mission_id)}/agents",
+                            params={"project": project})
+        task["agents"] = [] if _failed(agents) else agents
+    return task
 
 
 @tool(title="Stop AI Task", agent_equivalent="stop_mission", writes=True, destructive=True)

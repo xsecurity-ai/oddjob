@@ -2851,6 +2851,58 @@ export interface Mission {
   /** Distinct targets its scans named, and findings filed by or from it. */
   scanned: number
   findings: number
+  critical: number
+  high: number
+}
+
+/** One AI job of a task. */
+export interface MissionAgent {
+  /** Null until the task has been queued. */
+  job_id: number | null
+  role: 'orchestrator' | 'planner' | 'worker'
+  title: string
+  status: Job['status']
+  reason: string | null
+  /** Its conversation; null when it has none. */
+  thread: number | null
+  turns: number
+  /** Fresh input; what came from the cache is apart. */
+  tokens_in: number
+  tokens_cached: number
+  tokens_out: number
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface MissionTarget {
+  host: string
+  added: boolean
+  findings: number
+  done: string[]
+  waiting: number
+  failed: number
+  last_at: string | null
+}
+
+export interface MissionRetest {
+  id: number
+  vuln_id: number
+  host: string
+  finding: string
+  severity: string
+  verdict: string | null
+  retested_at: string | null
+}
+
+export interface MissionEvents {
+  items: {
+    at: string
+    kind: 'status' | 'approval' | 'model' | 'task' | 'control'
+    job_id: number | null
+    role: MissionAgent['role']
+    text: string
+  }[]
+  truncated: boolean
 }
 
 export interface MissionDetail extends Mission {
@@ -3927,6 +3979,14 @@ export const api = {
     req<Mission[]>('/api/agent/missions' + qs({ project, limit })),
   mission: (project: string, id: number) =>
     req<MissionDetail>(`/api/agent/missions/${id}` + qs({ project })),
+  missionAgents: (project: string, id: number) =>
+    req<MissionAgent[]>(`/api/agent/missions/${id}/agents` + qs({ project })),
+  missionTargets: (project: string, id: number) =>
+    req<MissionTarget[]>(`/api/agent/missions/${id}/targets` + qs({ project })),
+  missionRetests: (project: string, id: number) =>
+    req<MissionRetest[]>(`/api/agent/missions/${id}/retests` + qs({ project })),
+  missionEvents: (project: string, id: number) =>
+    req<MissionEvents>(`/api/agent/missions/${id}/events` + qs({ project })),
   missionWarnings: (project: string) =>
     req<MissionWarnings>('/api/agent/missions/warnings' + qs({ project })),
   startMission: (project: string, body: MissionIn) =>

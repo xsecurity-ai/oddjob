@@ -539,10 +539,15 @@ _OF_MISSION = {
 }
 
 
+def status_of(m: AgentMission) -> str:
+    """What the job of a mission that has none yet would say."""
+    return _OF_MISSION.get(m.status, "queued")
+
+
 def of_mission(m: AgentMission, job: AgentJob) -> None:
     """Bring a mission's job up to date with it. A running job is left to the
     worker running it."""
-    want = _OF_MISSION.get(m.status, "queued")
+    want = status_of(m)
     if want in ENDED:
         if job.status not in ENDED:
             park(job, want, m.reason)

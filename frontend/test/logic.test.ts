@@ -2843,6 +2843,17 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
             === '/projects/ACME/targets')
     check(`nor to another project`, !(key in switchProject(r, 'OTHER')))
   }
+  const page = '/projects/ACME/aitasks'
+  for (const agent of ['7', 'audit']) {
+    const link = `${page}?tab=sessions&aitask=12&agent=${agent}`
+    const r = parseRoute(page, link.slice(page.length))
+    check(`agent=${agent} opens it`, r.agent === agent && r.aitask === 12, r)
+    check('and is written back', buildRoute(r, '') === link, buildRoute(r, ''))
+    check('it goes with its task', buildRoute({ ...r, aitask: undefined, tab: undefined }, '') === page)
+  }
+  for (const bad of ['?agent=7', '?aitask=12&agent=x', '?aitask=12&agent=-1', '?aitask=12&agent=']) {
+    check(`${bad} names no agent`, parseRoute(page, bad).agent === undefined)
+  }
   check('a terminal session is not an agentic one',
         parseRoute('/projects/ACME/sessions', '?session=12').agenticSession === undefined
         && parseRoute('/projects/ACME/targets', '?jail=3&session=12').session === 12)

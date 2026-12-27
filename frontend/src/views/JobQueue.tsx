@@ -5,6 +5,7 @@ import {
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DataTable } from '../components/DataTable'
+import { JOB_ENDED, JOB_STATUS, JobStatus } from '../components/JobStatus'
 import { api, type Job, type JobDetail, type JobGoal } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import type { ColumnDef } from '../lib/columns'
@@ -13,24 +14,9 @@ import { neon } from '../theme'
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const when = (v: string | null) => (v ? new Date(v).toLocaleString() : '—')
 
-const STATUS: Record<Job['status'], string> = {
-  queued: 'Queued', running: 'Running', sleeping: 'Sleeping',
-  waiting_approval: 'Waiting approval', paused: 'Paused', completed: 'Completed',
-  failed: 'Failed', cancelled: 'Cancelled',
-}
-const COLOR: Record<Job['status'], string> = {
-  queued: neon.muted, running: neon.cyan, sleeping: neon.purple, waiting_approval: neon.yellow,
-  paused: neon.yellow, completed: neon.green, failed: neon.red, cancelled: neon.muted,
-}
 const TYPE: Record<string, string> = {
   chat: 'Chat', mission: 'Task', session: 'Session', proof: 'Proof',
   validation: 'Validation', triage: 'Triage',
-}
-const ENDED = new Set(['completed', 'failed', 'cancelled'])
-
-function Status({ status }: { status: Job['status'] }) {
-  return <Chip size="small" variant="outlined" label={STATUS[status]}
-    sx={{ color: COLOR[status], borderColor: COLOR[status] }} />
 }
 
 /** Every piece of AI work: what runs, what waits and why, and what ended. */
@@ -46,11 +32,11 @@ export function JobQueue({ project, actions, onOpenTask }: {
     queryKey: ['jobs', project, status, type],
     queryFn: () => api.jobs({ project, status: status || undefined, type: type || undefined,
                               limit: 500 }),
-    refetchInterval: (q) => (q.state.data?.items.some((j) => !ENDED.has(j.status)) ? 5000 : 30000),
+    refetchInterval: (q) => (q.state.data?.items.some((j) => !JOB_ENDED.has(j.status)) ? 5000 : 30000),
   })
   const columns = useMemo<ColumnDef<Job>[]>(() => [
     { field: 'status', headerName: 'Status', width: 150,
-      renderCell: ({ row: j }) => <Status status={j.status} /> },
+      renderCell: ({ row: j }) => <JobStatus status={j.status} /> },
     { field: 'type', headerName: 'Type', width: 100,
       renderCell: ({ row: j }) => TYPE[j.type] ?? j.type },
     ...(project ? [] : [{ field: 'project_code', headerName: 'Project', width: 120 }]),
@@ -87,7 +73,7 @@ export function JobQueue({ project, actions, onOpenTask }: {
         <TextField select size="small" label="Status" value={status} sx={{ minWidth: 170 }}
           onChange={(e) => setStatus(e.target.value)}>
           <MenuItem value="">All</MenuItem>
-          {Object.entries(STATUS).map(([k, v]) => (
+          {Object.entries(JOB_STATUS).map(([k, v]) => (
             <MenuItem key={k} value={k}>{v} ({data?.counts[k] ?? 0})</MenuItem>
           ))}
         </TextField>
@@ -122,7 +108,7 @@ function JobDialog({ id, onClose, onOpenTask }: {
   })
   const j = job.data
   const may = !!j && canWrite(j.project_code)
-  const live = !!j && !ENDED.has(j.status)
+  const live = !!j && !JOB_ENDED.has(j.status)
   const task = j?.mission_id != null
   const failed = job.error ?? act.error
 
@@ -146,7 +132,7 @@ function JobDialog({ id, onClose, onOpenTask }: {
   return (
     <Dialog open onClose={onClose} maxWidth="md" fullWidth>
       <DialogTitle sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-        {j && <Status status={j.status} />}
+        {j && <JobStatus status={j.status} />}
         <span>{j ? `${TYPE[j.type] ?? j.type} ${j.id}` : 'Job'}</span>
       </DialogTitle>
       <DialogContent>

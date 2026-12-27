@@ -87,6 +87,11 @@ async def emit(session: AsyncSession, project_id: int, *,
     src = str(source or "").strip().lower()
     if src not in LOGBOOK_SOURCES:
         src = "assistant"
+    if session_id is None:
+        # Written inside a task's turn, it belongs to that task's thread.
+        from .agent import missionctx
+
+        session_id = missionctx.thread()
     try:
         async with session.begin_nested():
             node = ExplorationNode(

@@ -143,6 +143,8 @@ export interface Route {
   agenticSession?: number
   /** The task open on AI -> Tasks, by id. */
   aitask?: number
+  /** Whose session an open AI task shows: a job id, or `audit`. */
+  agent?: string
 }
 
 /**
@@ -327,7 +329,11 @@ export function parse(pathname: string, search?: string): Route {
   if (r.view === 'sessions' && Number.isSafeInteger(agenticSession)
       && agenticSession > 0) r.agenticSession = agenticSession
   const aitask = Number(q.get('aitask'))
-  if (r.view === 'aitasks' && Number.isSafeInteger(aitask) && aitask > 0) r.aitask = aitask
+  if (r.view === 'aitasks' && Number.isSafeInteger(aitask) && aitask > 0) {
+    r.aitask = aitask
+    const agent = q.get('agent')
+    if (agent && /^(audit|[1-9]\d{0,14})$/.test(agent)) r.agent = agent
+  }
   if (r.view === 'reports') {
     const report = Number(q.get('report'))
     if (Number.isInteger(report) && report > 0) {
@@ -539,6 +545,8 @@ function query(r: Route, base?: string): string {
   else q.delete('agenticSession')
   if (r.view === 'aitasks' && r.aitask) q.set('aitask', String(r.aitask))
   else q.delete('aitask')
+  if (r.view === 'aitasks' && r.aitask && r.agent) q.set('agent', r.agent)
+  else q.delete('agent')
   if (r.view === 'reports' && r.report) {
     q.set('report', String(r.report))
     if (r.pane) q.set('pane', r.pane)
@@ -768,7 +776,7 @@ export function useRouteFinding(): number | null {
 export function useRouteParam(
   key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell'
     | 'jail' | 'session' | 'pane' | 'intelTarget' | 'intelFile' | 'intelLine'
-    | 'poc' | 'secret' | 'filter' | 'logic' | 'agenticSession' | 'aitask'
+    | 'poc' | 'secret' | 'filter' | 'logic' | 'agenticSession' | 'aitask' | 'agent'
       | 'repoFile' | 'repoLine',
 ): string | null {
   const read = useCallback(() => {

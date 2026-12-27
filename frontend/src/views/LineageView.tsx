@@ -54,11 +54,15 @@ function NodeTypeChip({ type }: { type: string }) {
   )
 }
 
-export function LineageView({ project }: { project: string | null }) {
+export function LineageView({ project, threads }: {
+  project: string | null
+  /** Only what these AI threads recorded. */
+  threads?: number[]
+}) {
   const [host, setHost] = useState('')
   const query = useQuery({
-    queryKey: ['exploration-lineage', project, host],
-    queryFn: () => explorationApi.lineage(project as string, host || undefined),
+    queryKey: ['exploration-lineage', project, host, threads],
+    queryFn: () => explorationApi.lineage(project as string, host || undefined, threads),
     enabled: !!project,
   })
   const nodes = useMemo<Node[]>(() => query.data?.nodes ?? [], [query.data])

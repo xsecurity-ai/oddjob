@@ -20,7 +20,7 @@ function asks(a: WaitingApproval): string {
 /** Everything waiting for a person, on every project the reader can see.
  *  Decisions are checked per row by the server: the `user` role on that
  *  row's project. */
-export function ApprovalsView() {
+export function ApprovalsView({ threads }: { /** Only what these AI threads asked. */ threads?: number[] }) {
   const qc = useQueryClient()
   const [picked, setPicked] = useState<number[]>([])
   const [refused, setRefused] = useState<string | null>(null)
@@ -30,7 +30,8 @@ export function ApprovalsView() {
     queryFn: () => api.waitingApprovals(),
     refetchInterval: 5000,
   })
-  const rows = useMemo(() => waiting.data ?? [], [waiting.data])
+  const rows = useMemo(() => (waiting.data ?? []).filter((a) =>
+    !threads || threads.includes(a.session_id ?? 0)), [waiting.data, threads])
   const decide = useMutation({
     mutationFn: (v: { ids: number[]; decision: 'approve' | 'deny' }) =>
       api.decideApprovals(v.ids, v.decision),
@@ -53,7 +54,7 @@ export function ApprovalsView() {
   }, [picked, rows])
 
   const columns = useMemo<ColumnDef<WaitingApproval>[]>(() => [
-    { field: 'project_code', headerName: 'Project', width: 100 },
+    ...(threads ? [] : [{ field: 'project_code', headerName: 'Project', width: 100 }]),
     { field: 'title', headerName: 'From', width: 160,
       renderCell: ({ row: a }) => a.title ?? SOURCE[a.source] },
     { field: 'tool_name', headerName: 'Asks to', width: 230,
@@ -93,7 +94,7 @@ export function ApprovalsView() {
       ) : <Typography sx={{ fontSize: 11.5, color: neon.muted }}>
         {{ user: 'read only', admin: 'needs a project admin', site: 'needs a site admin' }[a.min_role]}
       </Typography>) },
-  ], [mutate, isPending])
+  ], [mutate, isPending, threads])
 
   return (
     <Box sx={{ height: '100%', flex: 1, minHeight: 0, minWidth: 0,
