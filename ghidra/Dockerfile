@@ -29,7 +29,7 @@ RUN javac -d /opt/oddjob/classes /src/Worker.java
 
 # The release has a decompiler for x86-64 only. For arm64 it is built from the
 # source in that same release.
-FROM gcc:14-bookworm@sha256:5e927c284bf55a7dc796262e311a0703344f62f41f5621eb56843111b1d37e15 AS native-arm64
+FROM gcc:15-bookworm@sha256:9ca91b05c7b07d2979f16413e8b2cd6ec8a7c80ffca4121ccab0aeba33f90460 AS native-arm64
 COPY --from=ghidra /decompile /decompile
 WORKDIR /decompile/cpp
 RUN make -j"$(nproc)" ghidra_opt ARCH_TYPE= LNK="-static -lz" \
