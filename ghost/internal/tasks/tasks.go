@@ -131,6 +131,7 @@ var Runners = map[string]Runner{
 	// webcheck.go for what the web ones share.
 	"params":     runParams,
 	"xss":        runXSS,
+	"browse":     runBrowse,
 	"jwt":        runJWT,
 	"jwt_active": runJWTActive,
 	"graphql":    runGraphQL,

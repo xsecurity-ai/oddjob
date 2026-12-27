@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/chromedp/cdproto/fetch"
@@ -26,15 +27,28 @@ import (
 // recording and a replay that scoped the origin differently would disagree
 // about what "inside the application" means.
 func ScopedProxy(ctx context.Context, origin string) (string, func(), error) {
-	return scopedProxy(ctx, origin)
+	return scopedProxy(ctx, origin, nil)
 }
+
+// DialCheck is a net.Dialer's Control: it sees the address a name resolved to
+// and can refuse the connection.
+type DialCheck = func(network, address string, c syscall.RawConn) error
+
+// ScopedProxyChecked is ScopedProxy that asks `check` before it connects.
+func ScopedProxyChecked(ctx context.Context, origin string, check DialCheck) (string, func(), error) {
+	return scopedProxy(ctx, origin, check)
+}
+
+// SelectorJS is the selector builder of the recorder, for another runner that
+// has to name an element the same way.
+const SelectorJS = jsSelectorFor
 
 // GateRequests is `gateRequests` for the native display: the same-origin
 // Fetch gate, shared so the headed session is confined by the same rule the
 // replay is.
 func GateRequests(ctx context.Context, origin string) error { return gateRequests(ctx, origin) }
 
-func scopedProxy(ctx context.Context, origin string) (string, func(), error) {
+func scopedProxy(ctx context.Context, origin string, check DialCheck) (string, func(), error) {
 	u, err := url.Parse(OriginKey(origin))
 	if err != nil || u.Host == "" {
 		return "", nil, fmt.Errorf("invalid browser origin")
@@ -48,12 +62,13 @@ func scopedProxy(ctx context.Context, origin string) (string, func(), error) {
 		}
 	}
 	target := net.JoinHostPort(u.Hostname(), port)
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: check}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
 	}
 	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, target)
+		return dialer.DialContext(ctx, network, target)
 	}}
 	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
@@ -66,7 +81,7 @@ func scopedProxy(ctx context.Context, origin string) (string, func(), error) {
 				http.Error(w, "proxy tunnel unavailable", http.StatusInternalServerError)
 				return
 			}
-			upstream, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(r.Context(), "tcp", target)
+			upstream, err := dialer.DialContext(r.Context(), "tcp", target)
 			if err != nil {
 				http.Error(w, "origin unavailable", http.StatusBadGateway)
 				return

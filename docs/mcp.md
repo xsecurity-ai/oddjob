@@ -104,6 +104,13 @@ replay_request("ACME", url="https://app.acme.example/login.do")
 replay_status("ACME", 4211)
 ```
 
+For a page that needs JavaScript, run a [browser script](ghost-tools.md#browse):
+
+```text
+browse_page("ACME", "https://app.acme.example/orders", [{"action": "screenshot"}])
+browse_result("ACME", 4212)
+```
+
 ## Tools
 
 `GET /api/tools` and **AI → Tools** give every tool's description and arguments.
@@ -142,7 +149,7 @@ replay_status("ACME", 4211)
 | **Browsers & shells** | `list_browser_sessions` `close_browser_sessions` `list_listeners` `edit_listener` `delete_listeners` `list_shell_sessions` `label_shell_session` `close_shell_session` |
 | **Ghost — cloud** | `cloud_regions` `deploy_cloud_ghosts` `cycle_ghost_ip` `set_cloud_autoscale` `terminate_cloud_ghost` |
 | **Ghost — proxy** | `ghost_proxy_status` `set_ghost_proxy` `create_proxy_grant` `revoke_proxy_grant` `list_proxy_connections` `traffic_targets` `traffic_search` `traffic_get` |
-| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_failure_summary` `get_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `unpin_ghost_tasks` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
+| **Ghost — work** | `task_ghost` `replay_request` `replay_status` `browse_page` `browse_result` `enumerate_ghosts` `ghost_queue` `list_ghost_tasks` `ghost_task_summary` `ghost_failure_summary` `get_ghost_tasks` `ghost_task_status` `set_ghost_task_priority` `move_ghost_task` `unpin_ghost_task` `unpin_ghost_tasks` `retry_ghost_task` `retry_ghost_tasks` `cancel_ghost_task` `cancel_ghost_tasks` `import_ghost_task` |
 | **Domains** | `domain_roots` `enumerate_domains` `domain_candidates` `promote_domain_candidates` `reject_domain_candidates` |
 | **Lookups** | `pending_lookups` `apply_lookups` |
 | **Trash** | `list_trash` `restore_from_trash` |

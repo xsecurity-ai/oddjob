@@ -113,7 +113,7 @@ var kindMemMB = map[string]int{
 	// One request at a time and one bounded body held.
 	"params": 48, "graphql": 32, "jwt": 32, "jwt_active": 32, "smb_shares": 32,
 	// A Chromium, as `screenshot`, and sized like it.
-	"xss": 512,
+	"xss": 512, "browse": 512,
 	// A request or a lookup. Listed so the in-process budget charges
 	// them what they cost rather than the generic per-task figure.
 	"replay":     32,

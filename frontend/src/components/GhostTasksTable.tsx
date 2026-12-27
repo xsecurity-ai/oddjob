@@ -357,7 +357,7 @@ export function GhostTasksTable({ project }: { project: string }) {
     },
     {
       field: 'kind', headerName: 'Kind', width: 110,
-      type: 'singleSelect', valueOptions: ['nmap', 'masscan', 'portscan', 'amass', 'gobuster', 'vhost', 'katana', 'screenshot', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'nuclei_dast', 'httpx', 'dnsx', 'testssl', 'params', 'xss', 'jwt', 'jwt_active', 'graphql', 'smb_shares', 'replay', 'nslookup', 'reverse_ip', 'semgrep', 'trufflehog', 'osv', 'poc', 'secret_validate', 'shell', 'install'],
+      type: 'singleSelect', valueOptions: ['nmap', 'masscan', 'portscan', 'amass', 'gobuster', 'vhost', 'katana', 'screenshot', 'browse', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'nuclei_dast', 'httpx', 'dnsx', 'testssl', 'params', 'xss', 'jwt', 'jwt_active', 'graphql', 'smb_shares', 'replay', 'nslookup', 'reverse_ip', 'semgrep', 'trufflehog', 'osv', 'poc', 'secret_validate', 'shell', 'install'],
       renderCell: (p) => (
         <Chip size="small" label={p.value} sx={{
           height: 19, fontSize: 10.5, color: neon.cyan,

@@ -152,7 +152,10 @@ TARGET_KEYS = ("targets", "target", "hosts", "host", "url", "urls")
 #: `repository` is a repo_pull's display name (`acme.example/app`). The
 #: Ghost gets the address over its sealed channel, after the repository's
 #: own authorisation is checked (app/repos/service.py).
-NON_TARGET_KEYS = frozenset({"template", "scope", "out_of_scope", "repository"})
+#: `steps` are a browse task's: selectors and text to type. Its `goto` steps
+#: stay on the origin of `dest_url`, which is checked, and the Ghost's browser
+#: can reach no other (app/browse.py).
+NON_TARGET_KEYS = frozenset({"template", "scope", "out_of_scope", "repository", "steps"})
 
 #: Everything else in the args dict is read too -- see `task_hosts`.
 #: This used to be an allowlist of six keys and nothing else, which

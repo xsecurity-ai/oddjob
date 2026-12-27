@@ -141,6 +141,11 @@ WRITES: dict[str, object] = {
     "bulk_import": ("held", {"rows": "{}"}),
     "delete_waf_observation": ("held", {"host": inj.HOST, "observation_id": 1}),
     "pack_delete": ("held", {"pack_id": 1}),
+    "browse_page": ("held",
+                    {"url": f"https://{inj.HOST}/", "steps": [
+                        {"action": "click", "selector": "#delete"}]},
+                    {"url": f"https://{inj.HOST}/", "steps": [
+                        {"action": "read"}, {"action": "press", "key": "Enter"}]}),
     "replay_request": ("held",
                        {"web_id": 1, "raw": "DELETE /a HTTP/1.1\r\nHost: x\r\n\r\n"},
                        {"web_id": 1, "raw": "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
@@ -292,6 +297,7 @@ MCP_FREE = (
     ("task_ghost", {"kind": "nmap", "targets": [inj.HOST], "args": None}),
     ("enumerate_ghosts", {"kind": "nmap", "hosts": inj.HOST}),
     ("replay_request", {"web_id": None, "url": f"https://{inj.HOST}/", "raw": ""}),
+    ("browse_page", {"url": f"https://{inj.HOST}/", "steps": [{"action": "read"}]}),
     ("triage_findings", {"ids": [1], "triage": "true_positive"}),
     ("set_agentic_testing", {"enabled": False}),
 )
@@ -304,6 +310,8 @@ FREE = (
     ("task_ghost", {"kind": "nuclei", "targets": inj.HOST,
                     "args": {"extra": "-severity critical,high"}}),
     ("replay_request", {"web_id": 1, "raw": "GET / HTTP/1.1\r\nHost: x\r\n\r\n"}),
+    ("browse_page", {"url": f"https://{inj.HOST}/", "steps": [
+        {"action": "read"}, {"action": "screenshot"}]}),
     ("triage_findings", {"finding_ids": [1], "triage": "true_positive"}),
     ("set_finding_severity", {"finding_id": 1, "severity": "critical"}),
     ("edit_finding", {"finding_id": 1, "remediation": "Patch it."}),
@@ -1957,7 +1965,7 @@ UNATTENDED = {
     # a task: scope, named kinds, `targets` and `ports` only (missionctx)
     "task_ghost", "run_skill",
     # held for a person unless the project approves by itself
-    "replay_request",
+    "replay_request", "browse_page",
     # notes, and findings that are held for validation
     "record_fact", "add_note", "add_finding", "add_logbook_entry",
     "add_exploration_step", "add_waf_observation", "mark_login_page",
@@ -1974,7 +1982,7 @@ async def unattended():
     check("an unattended run is offered only what is listed here",
           offered <= UNATTENDED, offered - UNATTENDED)
     never = {n for n in offered if isinstance(WRITES.get(n), tuple)} - {
-        "task_ghost", "run_skill", "replay_request"}
+        "task_ghost", "run_skill", "replay_request", "browse_page"}
     check("and nothing that changes scope, verdicts or the fleet", not never, never)
 
     async with SessionLocal() as s:
@@ -2286,7 +2294,7 @@ async def teams():
     said = await turn(planner.id, [spawn(), ("task_ghost", {"kind": "httpx",
                                                             "targets": inj.HOST})])
     check("a planner is offered nothing that sends, and no team",
-          not {"task_ghost", "replay_request", "add_finding", "spawn_agent"} & offered(),
+          not {"task_ghost", "replay_request", "browse_page", "add_finding", "spawn_agent"} & offered(),
           offered())
     said = await turn(minion.id, [spawn()])
     check("a helper starts no helper", "spawn_agent" not in offered()

@@ -633,7 +633,7 @@ const MODE_HELP: Record<string, string> = {
  *  a slot does not describe. The server accepts any task kind. */
 const LIMITABLE_KINDS = [
   'nuclei_dast', 'nuclei', 'nuclei_tech', 'nuclei_confirm', 'katana',
-  'screenshot', 'amass', 'httpx', 'semgrep', 'trufflehog', 'osv', 'nmap',
+  'screenshot', 'browse', 'amass', 'httpx', 'semgrep', 'trufflehog', 'osv', 'nmap',
   'masscan', 'gobuster', 'params', 'xss', 'graphql', 'smb_shares',
 ]
 

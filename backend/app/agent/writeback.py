@@ -35,7 +35,7 @@ log = logging.getLogger("oddjob.writeback")
 
 #: These usually write their own entry when their result arrives, and that
 #: one replaces ours. A run that failed writes none, so ours stays.
-_OWN_ENTRY = frozenset({"poc", "replay", "browser_replay", "secret_validate"})
+_OWN_ENTRY = frozenset({"poc", "replay", "browse", "browser_replay", "secret_validate"})
 #: A sweep is not worth an entry on every one of hundreds of hosts.
 MAX_HOSTS = 20
 

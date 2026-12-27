@@ -229,6 +229,8 @@ rest of this section is for a model that obeys it anyway.
 | A stored credential in a note, finding, report, task, URL or search, also as base64, hex or URL-encoded | refused, and not kept in an approval |
 | A search naming the client, the engagement, its hosts or an address | refused |
 | Scope, dismissing or lowering a finding, Ghosts, bulk work, deletes | waits for a person, also for one row through a bulk tool |
+| A browser script that clicks, types, selects or presses a key | waits for a person; in an agentic session every browser script does |
+| A browser script that leaves its origin, or types into a password or code field | refused, on the server and on the Ghost |
 | `xss`, `jwt_active` and `smb_shares` tasks, a session from source code | waits for a person |
 | A repository's first copy | waits for a person; one outside the scope needs a signed-in person to confirm it |
 | A stored credential, or the client's or engagement's name, to an external MCP server | refused |
@@ -279,7 +281,8 @@ session or MCP (`X-Oddjob-Origin: agent`):
   a person's guessing scan is too.
 - **Replays:** 3 different logins to one form and 6 to one host in 24 hours, counting
   form, JSON, GraphQL, XML, multipart, query and Basic logins, each one in a list,
-  and those a person sent. Repeating one already sent is allowed.
+  and those a person sent. Repeating one already sent is allowed. Addresses a browser
+  script opens count too.
 - **Proof scripts** that name a guessing tool or word list, or sign in with a Basic
   login, wait for a person, like every one that does more than read
   ([proof approval](reference.md#a-proof-is-a-script)).

@@ -2049,6 +2049,26 @@ check("raw_b64 that is not base64 is refused",
       "error" in run(M.replay_request("MCPR", url="https://app.acme.example/",
                                       raw_b64="***")))
 
+# A browser script, by the same Ghost once its build can run one.
+_look = {"url": "https://app.acme.example/", "steps": [{"action": "read"}]}
+check("a browser script needs a ghost that can run one",
+      run(M.browse_page("MCPR", **_look)).get("error") == "HTTP 409")
+_gcall("/api/ghosts/register",
+       {"platform": "linux", "arch": "amd64", "version": "test", "hostname": "rp",
+        "privileged": False, "tools": {}, "runner_kinds": ["replay", "browse", "poc"]})
+b1 = run(M.browse_page("MCPR", ghost=_GNAME, **_look))
+check("browse_page queues", b1.get("task_id") and b1.get("agent_id") == _GID, b1)
+check("browse_result refuses a task from another engagement",
+      "error" in run(M.browse_result("MCPT", b1["task_id"])))
+_take(b1["task_id"])
+_report(b1["task_id"], {"url": _look["url"], "final_url": _look["url"], "title": "Home",
+                        "status": 200, "steps": [{"action": "goto", "ok": True}]})
+b2 = run(M.browse_result("MCPR", b1["task_id"]))
+check("browse_result reads the answer", b2.get("state") == "done"
+      and b2["result"]["title"] == "Home", b2)
+check("a browser script off its origin is refused", "error" in run(M.browse_page(
+    "MCPR", _look["url"], [{"action": "goto", "url": "https://old.acme.example/"}])))
+
 # The gates. A URL on a host the engagement does not have is refused
 # rather than resolved by creating one; a Host header naming one is
 # refused even when the URL is fine; and a target the scope list has

@@ -719,6 +719,18 @@ jobs:
             exit 1
           fi
 
+      - name: Browser scripts, in the image's browser
+        run: |
+          docker run --rm -v /tmp/tasks.test:/tmp/tasks.test:ro \
+            -e ODDJOB_NEED_BROWSER=1 \
+            --entrypoint /tmp/tasks.test ghost-agent \
+            -test.run 'BrowseBrowser' -test.v | tee /tmp/browse.log
+          grep -q '^--- PASS' /tmp/browse.log
+          if grep -q '^--- SKIP' /tmp/browse.log; then
+            echo "::error::the browser script tests skipped — the image has no browser"
+            exit 1
+          fi
+
       - name: The file share check, against a real Samba
         run: |
           docker run -d --rm --name oddjob-smb-test \

@@ -64,6 +64,7 @@ COVERED = {
     "POST /api/web/mark-login": "mark_login_page",
     "POST /api/web/{web_id}/replay": "replay_request",
     "POST /api/web/replay": "replay_request",
+    "POST /api/web/browse": "browse_page",
     "POST /api/domains/enumerate": "enumerate_domains",
     "POST /api/domains/candidates/promote": "promote_domain_candidates",
     "POST /api/domains/candidates/reject": "reject_domain_candidates",

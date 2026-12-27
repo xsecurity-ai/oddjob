@@ -7,6 +7,7 @@ question an operator actually has. A banner cannot answer it.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -24,7 +25,7 @@ from typing import Literal
 # on the wire from this server is gone; a ghost does that now.
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import case, func, or_, select, tuple_
 from sqlalchemy import false as sa_false
 from sqlalchemy import true as sa_true
@@ -35,6 +36,7 @@ from .. import (
     assetsearch,
     assetwork,
     audit,
+    browse,
     loginguess,
     redact,
     roe,
@@ -1252,6 +1254,49 @@ async def _log_replay(session: AsyncSession, task: AgentTask, target_id: int,
         url=url or None)
 
 
+async def _asked_by(session: AsyncSession, task: AgentTask, actor: str) -> str:
+    """The person a task was queued for, or the Ghost when there is none."""
+    u = await session.get(User, task.requested_by) if task.requested_by else None
+    return u.username if u is not None else actor
+
+
+async def _file_exchange(session: AsyncSession, known: Target, *, url: str,
+                         scheme: str, port: int | None, path: str, method: str,
+                         status: int | None, sent: str, resp_text: str,
+                         source: str, notes: str,
+                         truncated: bool = False) -> tuple[WebAddress, bool]:
+    """One exchange as a web address. -> (the row, whether it was there).
+
+    Identity is over the response with the clock removed: hashed raw, two
+    byte-identical answers a second apart differ only in `Date` and the
+    dedup never fires against a real server. See `stable_response`.
+    """
+    xk = exchange_key(method, url, sent, stable_response(resp_text) or None)
+    existing = (await session.execute(
+        select(WebAddress).where(WebAddress.target_id == known.id,
+                                 WebAddress.exchange_hash == xk))).scalar_one_or_none()
+    if existing is not None:
+        return existing, True
+    svc = (await session.execute(
+        select(Service).where(Service.target_id == known.id,
+                              Service.port == port,
+                              Service.protocol == "tcp"))).scalar_one_or_none()
+    new = WebAddress(
+        target_id=known.id, service_id=svc.id if svc else None,
+        url=url, url_hash=url_key(url), exchange_hash=xk,
+        scheme=scheme, port=port, path=path.split("?")[0][:1024],
+        method=method[:12], status_code=status,
+        has_login=looks_like_login(resp_text or None),
+        crawled=status is not None, sources=source, notes=notes,
+        truncated=truncated)
+    # Seal the bodies when a key is set (`app/trafficcrypto.py`), else plain.
+    trafficcrypto.apply(new, "request", sent)
+    trafficcrypto.apply(new, "response", resp_text or None)
+    session.add(new)
+    await session.flush()
+    return new, False
+
+
 async def apply_replay(session: AsyncSession, task: AgentTask,
                        *, actor: str) -> dict:
     """File one ghost's replayed exchange as a new web row.
@@ -1311,51 +1356,24 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
     elapsed = int(out.get("elapsed_ms") or 0)
     err = str(out["error"])[:500] if out.get("error") else None
 
-    # Identity over the response with the clock removed, exactly as
-    # before: hashed raw, two byte-identical replays a second apart
-    # differ only in `Date` and the dedup never fires against a real
-    # server. See `stable_response`.
-    xk = exchange_key(method, url, sent, stable_response(resp_text) or None)
-    existing = (await session.execute(
-        select(WebAddress).where(WebAddress.target_id == known.id,
-                                 WebAddress.exchange_hash == xk))).scalar_one_or_none()
-    if existing is not None:
+    who = await _asked_by(session, task, actor)
+    # Which ghost sent it belongs on the row, not only in the task.
+    # The egress address is part of the result, and a row that says
+    # only "replayed" cannot answer "from where".
+    new, duplicate = await _file_exchange(
+        session, known, url=url, scheme=scheme, port=store_port, path=path,
+        method=method, status=status, sent=sent, resp_text=resp_text,
+        source=f"replay:{who}",
+        notes=(f"{err} (replayed by {who} via {actor})" if err
+               else f"replayed by {who} via {actor}"))
+    if duplicate:
         # Byte-identical to something already recorded. Pointing at it
         # rather than failing on the unique constraint is the useful
         # answer: "you already have this exact exchange".
-        await _log_replay(session, task, known.id, existing.id, actor=actor,
+        await _log_replay(session, task, known.id, new.id, actor=actor,
                           method=method, url=url, status=status, err=err)
-        return {"web_id": existing.id, "status_code": status,
+        return {"web_id": new.id, "status_code": status,
                 "elapsed_ms": elapsed, "error": err, "duplicate": True}
-
-    who = actor
-    if task.requested_by:
-        u = await session.get(User, task.requested_by)
-        if u is not None:
-            who = u.username
-    svc = (await session.execute(
-        select(Service).where(Service.target_id == known.id,
-                              Service.port == store_port,
-                              Service.protocol == "tcp"))).scalar_one_or_none()
-    new = WebAddress(
-        target_id=known.id, service_id=svc.id if svc else None,
-        url=url, url_hash=url_key(url), exchange_hash=xk,
-        scheme=scheme, port=store_port, path=path.split("?")[0][:1024],
-        method=method[:12], status_code=status,
-        has_login=looks_like_login(resp_text or None),
-        crawled=status is not None,
-        sources=f"replay:{who}",
-        # Which ghost sent it belongs on the row, not only in the task.
-        # The egress address is part of the result, and a row that says
-        # only "replayed" cannot answer "from where".
-        notes=(f"{err} (replayed by {who} via {actor})" if err
-               else f"replayed by {who} via {actor}"),
-    )
-    # Seal the bodies when a key is set (`app/trafficcrypto.py`), else plain.
-    trafficcrypto.apply(new, "request", sent)
-    trafficcrypto.apply(new, "response", resp_text or None)
-    session.add(new)
-    await session.flush()
     pr = await session.get(Project, task.project_id)
     await record(session, known.id, "web",
                  f"request replayed via {actor}: {method} {redact.cut_urls(url)} -> "
@@ -1370,6 +1388,219 @@ async def apply_replay(session: AsyncSession, task: AgentTask,
                              project=pr.code)
     return {"web_id": new.id, "status_code": status, "elapsed_ms": elapsed,
             "error": err, "duplicate": False}
+
+
+# ------------------------------------------------------------- browser scripts
+async def _browse_target(session: AsyncSession, project_id: int,
+                         body: browse.BrowseIn):
+    """-> (where it starts, the target). HTTPException when it may not run.
+
+    What `_queue_replay` asks, for a script: the host is already a target, the
+    scope and the rules of engagement allow it, and it is no login.
+    """
+    try:
+        page = browse.check(body)
+    except browse.Refused as e:
+        raise HTTPException(422, str(e)) from e
+    known = (await session.execute(
+        select(Target).where(in_project(project_id), Target.host == page.host)
+        .order_by((Target.project_id != project_id), Target.id))).scalars().first()
+    if known is None:
+        raise HTTPException(
+            400, f"{page.host!r} is not a target in this engagement. A browser script "
+                 f"only opens hosts the project already has. Add the host first.")
+    # The target's own project decides, as for a replay.
+    await assert_allowed(session, known.project_id, known.host, "browsing",
+                         ip=known.ip_addresses)
+    if why := roe.refusal(await session.get(Project, known.project_id), browse.KIND):
+        raise HTTPException(ROE_STATUS, f"browsing {known.host} was refused: {why}")
+    if why := await loginguess.replay_refusal(
+            session, known.project_id, known.host,
+            loginguess.opened(browse.pages(body.url, [s.model_dump() for s in body.steps]))):
+        raise HTTPException(403, f"refused: {why}")
+    return page, known
+
+
+async def browse_never(session: AsyncSession, turn, project: Project,
+                       args: dict) -> str | None:
+    """Why an unattended turn may never run this script. See `replay_never`."""
+    try:
+        body = browse.BrowseIn(url=args.get("url") or "", steps=args.get("steps") or [])
+    except ValidationError as e:
+        return browse.why(e)
+    page, known = await _browse_target(session, project.id, body)
+    return missionctx.replay_forbidden(turn, known.host, page.port)
+
+
+@router.post("/browse", response_model=browse.BrowseOut)
+async def browse_page(body: browse.BrowseIn, project: str = Query(...),
+                      pr: Project = Depends(require_project("user")),
+                      user: User = Depends(get_current_user),
+                      session: AsyncSession = Depends(get_session)):
+    """Run one short script of browser steps on a Ghost.
+
+    The steps are typed: there is no script, file or browser option among them.
+    A script stays on the scheme, host and port of `url`, may not sign in, and
+    without a click, type, select or press sends only GET and HEAD.
+    """
+    page, known = await _browse_target(session, pr.id, body)
+    code = await assert_role_for_target(session, user, known.id, "user")
+    if why := await missionctx.replay_refusal(session, known.host, page.port):
+        raise HTTPException(403, why)
+    ghost, where = await pick_ghost(session, known.project_id, only=body.agent_id,
+                                    host=known.host, kind=browse.KIND)
+    if ghost is None:
+        raise HTTPException(
+            409, f"{code} has no Ghost that can run a browser script. It takes one from "
+                 f"version 0.22.1 with a browser and 512 MB free, which does not go "
+                 f"out through a proxy.")
+    steps = [s.model_dump(exclude_none=True) for s in body.steps]
+    for s in steps:
+        if "url" in s:
+            s["url"] = browse.wire(s["url"])
+    t = AgentTask(agent_id=ghost.id, project_id=known.project_id,
+                  requested_by=user.id, kind=browse.KIND,
+                  mission_id=missionctx.current(),
+                  args=json.dumps({
+                      # As for a replay: read out of the target row.
+                      "host": known.host, "port": page.port, "scheme": page.scheme,
+                      "dest_url": browse.wire(body.url), "steps": steps}),
+                  priority=PRIORITY_INTERACTIVE, import_as=None, status="queued")
+    session.add(t)
+    await session.flush()
+    await record(session, known.id, "web",
+                 f"browser script queued via {ghost.name}: {len(steps)} step(s) on "
+                 f"{redact.cut_urls(page.url)}", actor=user)
+    await session.commit()
+    await broker.publish("agents", action="task", project=code)
+    owner = await session.get(Project, known.project_id)
+    return browse.BrowseOut(
+        task_id=t.id, agent=ghost.name, agent_id=ghost.id, state="queued",
+        project_code=owner.code if owner else code,
+        note=f"queued on {ghost.name}" + {
+            DISPATCH_BUSY: ", which is busy; it goes next",
+            DISPATCH_ABSENT: ", which is not checking in now"}.get(where, ""))
+
+
+@router.get("/browses/{task_id}", response_model=browse.BrowseOut)
+async def browse_result(task_id: int,
+                        user: User = Depends(get_current_user),
+                        session: AsyncSession = Depends(get_session)):
+    """What a browser script did, with stored credentials masked."""
+    from ..agent import missionscrub
+    t = await session.get(AgentTask, task_id)
+    vis = await visible_project_ids(session, user)
+    if t is None or t.kind != browse.KIND or (
+            vis is not None and t.project_id not in set(vis)):
+        raise HTTPException(404, "no such browser script")
+    pr = await session.get(Project, t.project_id)
+    ghost = await session.get(Agent, t.agent_id) if t.agent_id else None
+    role = await effective_role(session, user, t.project_id)
+    result, err = None, t.error
+    if role is None or ROLE_ORDER[role] < ROLE_ORDER["user"]:
+        err = redact.MASK if err else None
+    elif t.output or err:
+        known = await missionscrub.stored(session, t.project_id)
+        # Off the loop: a page's text against every stored credential.
+        result, err = await asyncio.to_thread(
+            lambda: (redact.clean(browse.result_of(t.output), known),
+                     redact.text(err, known) if err else None))
+    return browse.BrowseOut(
+        task_id=t.id, agent=ghost.name if ghost else "(no agent)",
+        agent_id=t.agent_id or 0, state=t.status,
+        note=_replay_note(t.status, pr.code if pr else "", ghost)
+        .replace("is sending it", "is running it").replace("sent by", "run by"),
+        error=err, project_code=pr.code if pr else "", result=result)
+
+
+async def apply_browse(session: AsyncSession, task: AgentTask,
+                       *, actor: str) -> dict:
+    """File what a browser script saw: its exchanges as web addresses, its
+    pictures as screenshots. As for a replay, WHERE comes from the task: an
+    exchange on any other scheme, host or port is dropped."""
+    from .. import logbook
+    from ..importers import ImportError_, screenshot
+    from .scans import ImportResult, _screenshot
+
+    args = json.loads(task.args or "{}")
+    out = json.loads(task.output or "{}")
+    if not isinstance(args, dict) or not isinstance(out, dict):
+        raise ValueError("browse task arguments or output are not an object")
+    known = (await session.execute(
+        select(Target).where(in_project(task.project_id),
+                             Target.host == str(args.get("host") or "")))
+    ).scalar_one_or_none()
+    if known is None:
+        raise ValueError("the target this script was queued against is gone")
+    here = (args.get("scheme"), known.host, args.get("port"))
+
+    def ours(raw):
+        try:
+            u = parse_url(str(raw or ""))
+        except BadUrl:
+            return None
+        return u if (u.scheme, u.host, u.port) == here else None
+
+    who = await _asked_by(session, task, actor)
+    filed = []
+    rows = out.get("exchanges")
+    for e in (rows if isinstance(rows, list) else [])[:browse.MAX_EXCHANGES]:
+        u = ours(e.get("url")) if isinstance(e, dict) else None
+        if u is None:
+            continue
+        method = str(e.get("method") or "GET").upper()
+        status = e.get("status")
+        status = status if isinstance(status, int) and 100 <= status < 600 else None
+        if not re.fullmatch(r"[A-Z]{1,12}", method):
+            continue
+        row, _ = await _file_exchange(
+            session, known, url=u.url, scheme=u.scheme, port=u.port, path=u.path,
+            method=method, status=status,
+            sent=scrub(str(e.get("request") or "")[:REQ_CAP]),
+            resp_text=scrub(str(e.get("response") or "")[:RESP_CAP]),
+            source=f"browse:{who}", notes=f"opened in a browser by {who} via {actor}",
+            truncated=bool(e.get("truncated")))
+        filed.append({"web_id": row.id, "method": method, "url": u.url, "status": status})
+
+    shots = out.get("screenshots")
+    # The store keeps one picture of an address, and the parser the first it
+    # sees, so the last one goes first.
+    shots = [s for s in (shots if isinstance(shots, list) else [])[:browse.MAX_SHOTS]
+             if isinstance(s, dict) and ours(s.get("url"))][::-1]
+    pictures = []
+    if shots:
+        try:
+            scan = screenshot.parse(json.dumps({"shots": shots}))
+        except ImportError_ as e:
+            scan = None
+            out.setdefault("notes", []).append(str(e))
+        res = ImportResult(project="", format="browse", tool="browse")
+        for p in scan.screenshots if scan else ():
+            scan.tool = browse.KIND
+            await _screenshot(session, known, p, scan, res)
+            await session.flush()
+            pictures.append({"url": p.url, "title": p.title})
+    # The bodies and pictures are filed, so the task keeps only what names them.
+    task.output = json.dumps({**browse.shape(out), "exchanges": filed,
+                              "screenshots": pictures, "filed": True})
+    asked = redact.cut_urls(str(args.get("dest_url") or ""))
+    steps = [s for s in out.get("steps") or [] if isinstance(s, dict)]
+    ok = sum(s.get("ok") is True for s in steps)
+    await record(session, known.id, "web",
+                 f"browser script run via {actor}: {asked}, {ok} of {len(steps)} step(s)")
+    await logbook.record_auto(
+        session, target_id=known.id, project_id=task.project_id,
+        key=f"browse-task:{task.id}", source="system", actor=who,
+        action=f"Browser script: {asked}, {ok} of {len(steps)} step(s) ran",
+        outcome="info", technique="browse", task_id=task.id,
+        web_id=filed[0]["web_id"] if filed else None, url=asked or None)
+    await session.commit()
+    pr = await session.get(Project, task.project_id)
+    if pr is not None:
+        await broker.publish("web", action="create", host=known.host, project=pr.code)
+        await broker.publish("logbook", action="create", host=known.host, project=pr.code)
+    return {"web_ids": [f["web_id"] for f in filed], "screenshots": len(pictures),
+            "steps_ok": ok, "steps": len(steps)}
 
 
 @router.get("/stats")
