@@ -7,7 +7,7 @@ import AddIcon from '@mui/icons-material/Add'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type TimelineEvent } from '../lib/api'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 /**
  * Everything found and done to one target, newest first.
@@ -18,7 +18,7 @@ import { neon, glow } from '../theme'
  * rendering problem.
  */
 
-const KIND_COLOR: Record<string, string> = {
+const KIND_COLOR: Record<string, string> = themed(() => ({
   discovered: neon.cyan,
   note: neon.purple,
   scan: neon.green,
@@ -28,7 +28,7 @@ const KIND_COLOR: Record<string, string> = {
   credential: neon.yellow,
   change: neon.muted,
   status: neon.red,
-}
+}))
 
 const FILTERS = [
   { value: '', label: 'Everything' },

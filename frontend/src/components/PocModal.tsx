@@ -28,15 +28,15 @@ import TerminalIcon from '@mui/icons-material/Terminal'
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type PocDetail, type PocLanguage } from '../lib/api'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 
 /** Color per state. The middle one is deliberately not red: a proof
  *  that needs a credential nobody has is real work, not a failure. */
-const STATE_COLOR: Record<string, string> = {
+const STATE_COLOR: Record<string, string> = themed(() => ({
   'Available, Confirmed': neon.green,
   'Available, Not Confirmed': neon.yellow,
   'Not Available': neon.muted,
-}
+}))
 
 /** How often an unvalidated proof re-reads itself while a run is out.
  *  The verdict arrives when a Ghost has run it, which is not a

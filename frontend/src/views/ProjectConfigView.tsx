@@ -21,7 +21,7 @@ import { RulesOfEngagementCard } from '../components/RulesOfEngagementCard'
 import { makeScopePills } from '../components/scopePills'
 import { useAuth } from '../lib/auth'
 import { useOptimistic } from '../lib/useOptimistic'
-import { neon, glow } from '../theme'
+import { neon, glow, themed } from '../theme'
 import { ScopeConflicts } from '../components/ScopeConflicts'
 import { ConfigSections } from '../components/ConfigSections'
 import { ProjectAiCard } from '../components/ProjectAiCard'
@@ -64,10 +64,10 @@ import { AutoscalingPanel } from '../components/AutoscalingPanel'
 type Config = Awaited<ReturnType<typeof api.projectConfig>>
 type Entry = Config['scope'][number]
 
-const KIND_COLOR: Record<string, string> = {
+const KIND_COLOR: Record<string, string> = themed(() => ({
   cidr: neon.cyan, ipv4: neon.cyan, ipv6: neon.cyan,
   fqdn: neon.green, wildcard: neon.yellow, country: neon.purple,
-}
+}))
 
 function KindChip({ kind }: { kind: string }) {
   const c = KIND_COLOR[kind] ?? neon.muted

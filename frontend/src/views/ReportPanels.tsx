@@ -11,7 +11,7 @@ import {
   api, type ReportDetail, type ReportEvent, type ReportFile, type ReportRevision,
 } from '../lib/api'
 import { build } from '../lib/route'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 import { ICON, TYPE } from './reportStyles'
 import { LoadError, Loading } from './reportsWidgets'
 
@@ -372,6 +372,6 @@ export function ActivityPanel({ report }: { report: ReportDetail }) {
 // The section labels of this pane. A plain bold caption: these are rail
 // headings, and an Orbitron micro-caps banner over a list of revisions
 // is ceremony where a document expects a label.
-const head = {
+const head = themed(() => ({
   fontSize: TYPE.label, fontWeight: 700, color: neon.text,
-} as const
+} as const))

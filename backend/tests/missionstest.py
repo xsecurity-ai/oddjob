@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import delete, select  # noqa: E402
 
 from app import versionmatch  # noqa: E402
 from app.agent import missionctx, missions, missionscrub  # noqa: E402
@@ -163,9 +163,29 @@ async def main():
     check("nothing runs until one is started", not await missions.run_one())
     st, m = start()
     check("a mission starts", st == 201 and m["status"] == "running", (st, m))
-    st, _ = start("another")
-    check("one live mission per project", st == 409, st)
     mid, thread = m["id"], m["thread"]
+    check("queued until its first turn, with its place", m["state"] == "queued"
+          and m["queue_place"] == 1, (m["state"], m["queue_place"]))
+    st, two = start("another")
+    check("a second one queues behind it, in a thread of its own", st == 201
+          and two["state"] == "queued" and two["queue_place"] == 2
+          and two["thread"] != thread, (st, two))
+    async with SessionLocal() as s:
+        (await s.get(AgentMission, mid)).next_run_at = utcnow() + timedelta(hours=1)
+        await s.commit()
+    SCRIPT.append([("record_fact", {"subject": "b.acme.example", "body": "from two"}),
+                   ("task_ghost", {"kind": "masscan", "targets": "198.51.100.5"})])
+    two = await step(two["id"])
+    first = get(mid)
+    check("it takes its turn while the first is open", two["turns_used"] == 1
+          and two["status"] == "waiting", two)
+    check("and nothing of it is charged to the first", first["turns_used"] == 0
+          and first["tokens_used"] == 0 and first["waiting_on"] == 0
+          and not await tasks(mid), first)
+    call(f"/api/agent/missions/{two['id']}/stop?project=ACME", "POST", token=ADMIN)
+    check("stopping one leaves the other", get(mid)["active"]
+          and not get(two["id"])["active"]
+          and [t.status for t in await tasks(two["id"])] == ["cancelled"])
     st, _ = call(f"/api/agent/chat?project=ACME&thread={thread}", "POST",
                  {"message": "hi"}, token=ADMIN)
     check("nobody else writes its thread", st == 409, st)
@@ -557,6 +577,9 @@ async def its_agents(m, pid, other, reader):
     print("== who works on a task ==")
     mid = m["id"]
     base = f"/api/agent/missions/{mid}"
+    async with SessionLocal() as s:       # as one from before there was a queue
+        await s.execute(delete(AgentJob).where(AgentJob.mission_id == mid))
+        await s.commit()
     st, alone = call(f"{base}/agents?project=ACME", token=reader)
     listed = call("/api/agent/missions/all?project=ACME&scope=project", token=reader)[1]
     row = next(x for x in listed if x["id"] == mid)

@@ -32,7 +32,7 @@ import {
   defaultOperator, filterableColumns, findOperator, operatorsFor, valueForOperator,
   type ColumnDef, type FilterItem, type FilterModel, type ValueOption,
 } from '../lib/columns'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 /** Ids only have to be unique within one panel; they never travel. */
 let nextId = 1
@@ -48,13 +48,13 @@ function options(col: ColumnDef | undefined): ValueOption[] {
       : { value: o, label: String(o) })
 }
 
-const field = {
+const field = themed(() => ({
   '& .MuiInputBase-input': {
     py: 0.55, fontSize: 12, fontFamily: `'Share Tech Mono', monospace`,
     color: neon.text,
   },
   '& .MuiOutlinedInput-notchedOutline': { borderColor: alpha(neon.purple, 0.4) },
-} as const
+} as const))
 
 export function TableFilterPanel({
   open, anchorEl, onClose, columns, model, onChange, serverSide,
@@ -287,8 +287,8 @@ export function TableFilterPanel({
   );
 }
 
-const toggleSx = {
+const toggleSx = themed(() => ({
   fontSize: 10, py: 0.2, px: 0.9, color: neon.muted,
   borderColor: alpha(neon.purple, 0.4),
   '&.Mui-selected': { color: neon.cyan, bgcolor: alpha(neon.cyan, 0.12) },
-} as const
+} as const))

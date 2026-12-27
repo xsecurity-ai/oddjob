@@ -112,6 +112,7 @@ class Turn:
     #: Set for a session scoped to one SERVICE on that host; None for a
     #: host-wide session (and always None for a mission).
     port: int | None = None
+    protocol: str = "tcp"
 
 
 _TURN: contextvars.ContextVar[Turn | None] = contextvars.ContextVar(
@@ -236,6 +237,11 @@ def forbidden(turn: Turn, kind: str, args: dict | None) -> str | None:
             return (f"this session is about one host; {', '.join(off)} is "
                     f"not it")
         if turn.port is not None:
+            if why := _wrong_protocol(turn):
+                return why
+            if off := [t for t in named if _named_port(t) not in (None, turn.port)]:
+                return (f"this session is confined to port {turn.port}; "
+                        f"{', '.join(off)} is not it")
             ports = str((args or {}).get("ports") or "").strip()
             if ports and ports != str(turn.port):
                 return (f"this session is confined to port {turn.port}; "
@@ -260,6 +266,22 @@ async def _leased(session: AsyncSession, args: dict) -> str | None:
         select(Target.id).where(func.lower(Target.host).in_(hosts),
                                 in_project(mission.project_id)))).scalars())
     return await jobs.take_leases(session, cur.job_id, ids)
+
+
+def _named_port(target: str) -> int | None:
+    """The port a target names, a URL's own by default."""
+    scheme, sep, rest = target.partition("://")
+    found = _HOSTPORT.fullmatch((rest if sep else target).removesuffix("/"))
+    if found and found.group(2):
+        return int(found.group(2)[1:])
+    return (443 if scheme.lower() == "https" else 80) if sep else None
+
+
+def _wrong_protocol(turn: Turn) -> str | None:
+    if turn.port is None or turn.protocol == "tcp":
+        return None
+    return (f"this session is confined to port {turn.port}/{turn.protocol}, and "
+            "this goes over TCP. Note it for a person.")
 
 
 def _is_one_of(target: str, names: frozenset[str]) -> bool:
@@ -302,6 +324,8 @@ def replay_forbidden(turn: Turn, host: str, port: int | None) -> str | None:
         return "a mission may not replay requests"
     if host.strip("[]").lower() not in turn.names:
         return f"this session is about one host; {host} is not it"
+    if why := _wrong_protocol(turn):
+        return why
     if turn.port is not None and port is not None and port != turn.port:
         return (f"this session is confined to port {turn.port}; "
                 f"{host}:{port} is not it")

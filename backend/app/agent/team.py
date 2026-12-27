@@ -271,7 +271,10 @@ def tools(root_id: int, root_job_id: int, scrub) -> list:
                     role=role, goal=root.goal,
                     planner=_PLANNER if role == "planner" else "",
                     brief=frame(json.dumps(said, ensure_ascii=False))),
-                target_id=root.target_id, service_id=root.service_id,
+                target_id=root.target_id,
+                # The stored limit, never the service's record: that can go.
+                service_port=root.service_port,
+                service_protocol=root.service_protocol,
                 repository_id=root.repository_id, max_turns=root.max_turns,
                 max_tokens=root.max_tokens, deadline=root.deadline,
                 next_run_at=_now())

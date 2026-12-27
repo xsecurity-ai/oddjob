@@ -155,9 +155,6 @@ async def _out(session: AsyncSession,
         Project.id.in_({m.project_id for m in rows})))).all())
     hosts = dict((await session.execute(select(Target.id, Target.host).where(
         Target.id.in_({m.target_id for m in rows if m.target_id})))).all())
-    services = {r.id: r for r in (await session.execute(
-        select(Service.id, Service.port, Service.protocol).where(
-            Service.id.in_({m.service_id for m in rows if m.service_id})))).all()}
     starts = {a.session_id: a for a in (await session.execute(
         select(Approval).where(Approval.session_id.in_(threads),
                                Approval.tool_name == core.START_TOOL))).scalars()}
@@ -185,14 +182,15 @@ async def _out(session: AsyncSession,
     # is the next host-wide session, not a sibling scoped to one of its
     # services, and a service-scoped session's is the next of that same
     # service -- never each other's.
-    later: dict[tuple[int, int | None], list[int]] = {}
-    for tid, sid, mission_id in (await session.execute(
-            select(AgentMission.target_id, AgentMission.service_id, AgentMission.id)
+    later: dict[tuple, list[int]] = {}
+    for *scope, mission_id in (await session.execute(
+            select(AgentMission.target_id, AgentMission.service_port,
+                   AgentMission.service_protocol, AgentMission.id)
             .where(AgentMission.kind == "session",
                    AgentMission.project_id.in_({m.project_id for m in rows}),
                    AgentMission.target_id.in_({m.target_id for m in rows if m.target_id}))
             .order_by(AgentMission.id))).all():
-        later.setdefault((tid, sid), []).append(mission_id)
+        later.setdefault(tuple(scope), []).append(mission_id)
     now = datetime.now(UTC)
     taking = set((await session.execute(select(AgentMission.id).where(
         AgentMission.lease_until > now, AgentMission.in_turn.is_(True)))).scalars())
@@ -201,12 +199,10 @@ async def _out(session: AsyncSession,
         used = spent.get(m.session_id)
         queued = m.id in place
         start = starts.get(m.session_id)
-        svc = services.get(m.service_id) if m.service_id else None
         out.append(AgenticSessionOut(
             id=m.id, project_code=codes[m.project_id], thread=m.session_id,
             target=hosts.get(m.target_id), service_id=m.service_id,
-            service_port=svc.port if svc else None,
-            service_protocol=svc.protocol if svc else None,
+            service_port=m.service_port, service_protocol=m.service_protocol,
             status=m.status,
             reason=_reason(m, place.get(m.id), in_line.get(m.project_id, 0),
                            running.get(m.project_id, 0), m.id in taking,
@@ -236,8 +232,8 @@ async def _out(session: AsyncSession,
             incomplete=core.incomplete(m.status, m.reason, m.turns_used,
                                        m.max_turns, findings.get(m.id, 0)),
             retry_of=m.retry_of_id,
-            next_session=next((i for i in later.get((m.target_id, m.service_id), ())
-                               if i > m.id), None)))
+            next_session=next((i for i in later.get(
+                (m.target_id, m.service_port, m.service_protocol), ()) if i > m.id), None)))
     return out
 
 

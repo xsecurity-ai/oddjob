@@ -41,7 +41,7 @@ import { GhostQueueDialog } from '../components/GhostQueueDialog'
 import { GhostTasksTable } from '../components/GhostTasksTable'
 import { GhostTrafficPanel } from '../components/GhostTrafficPanel'
 import { PortPicker } from '../components/PortPicker'
-import { neon, glow, TAB_SX } from '../theme'
+import { neon, glow, TAB_SX, themed } from '../theme'
 import { ProxySetupDialog } from '../components/ProxySetupDialog'
 // Lazy, like C2View: xterm is a heavy dependency and most visits to the
 // Ghosts page never open a terminal.
@@ -58,7 +58,7 @@ import { parse, push, replace, useRouteParam, useTab } from '../lib/route'
  *  one list, so they cannot drift. */
 const GHOST_TABS = ['fleet', 'tasks', 'debug', 'traffic'] as const
 
-const STATUS_COLOR: Record<string, string> = {
+const STATUS_COLOR: Record<string, string> = themed(() => ({
   // `busy` is its own color because it is not a degraded state: the
   // agent is working. It stopped heartbeating only because it runs one
   // task at a time, and showing it grey alongside genuinely dead
@@ -70,7 +70,7 @@ const STATUS_COLOR: Record<string, string> = {
   // come back, and a lost one has had its work taken off it.
   online: neon.green, busy: neon.cyan, offline: neon.muted,
   disabled: neon.red, lost: neon.orange,
-}
+}))
 
 const OS_LABEL: Record<string, string> = {
   linux: 'Linux', darwin: 'macOS', windows: 'Windows',
@@ -93,10 +93,10 @@ const IP_SOURCE: Record<string, string> = {
 
 /** A provisioned ghost's instance state. `running` is the healthy
  *  one; `cycling` is a fresh address being bound and is not a fault. */
-const CLOUD_COLOR: Record<string, string> = {
+const CLOUD_COLOR: Record<string, string> = themed(() => ({
   provisioning: neon.cyan, running: neon.green, cycling: neon.yellow,
   error: neon.red, terminating: neon.orange, terminated: neon.muted,
-}
+}))
 
 /** Whether the instance is there to act on. A cycle or terminate
  *  against one already going away would only come back refused. */

@@ -10,7 +10,7 @@ import { McpServers } from '../components/McpServers'
 import { NameCell, WrapCell } from '../components/NameCell'
 import { req } from '../lib/api'
 import type { ColumnDef } from '../lib/columns'
-import { neon, TAB_SX } from '../theme'
+import { neon, TAB_SX, themed } from '../theme'
 
 interface Arg { name: string; type: string; required: boolean; description: string }
 type Kind = 'read' | 'create' | 'update' | 'delete'
@@ -23,9 +23,9 @@ interface ToolRow {
   args: Arg[]; mcp: { name: string; description: string; args: Arg[] }[]
 }
 
-const KIND_COLOR: Record<Kind, string> = {
+const KIND_COLOR: Record<Kind, string> = themed(() => ({
   read: neon.muted, create: neon.green, update: neon.orange, delete: neon.pink,
-}
+}))
 
 const AGENTS: Record<string, string> = {
   assistant: 'Assistant', slack: 'Slack', mission: 'AI Tasks', session: 'AI Tasks on a target',

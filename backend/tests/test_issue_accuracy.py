@@ -32,6 +32,7 @@ from app.models import (
     KnownSoftware,
     Project,
     ProjectScope,
+    Service,
     SoftwareCleanup,
     Target,
     Vuln,
@@ -452,6 +453,32 @@ async def test_stale_lists_go_and_labels_move_only_when_asked():
         assert {n: {d.endpoint for d in doc.deployments} for n, doc in docs.items()} == {
             n: {d["endpoint"] for d in json.loads(x)["deployments"]} for n, x in before.items()}
         assert (await softwareclean.preview(s, pr.id))["would_move"]["deployments"] == 0
+
+
+async def test_a_product_stays_when_its_service_reads_differently_now():
+    """What a later scan calls a service says nothing about what an earlier one
+    found there, unless it is the same name."""
+    async with database() as (s, pr, t, _make):
+        s.add_all([Service(target_id=t.id, port=80, product="nginxgeneric, ms-httpapi"),
+                   Service(target_id=t.id, port=81, product="0"),
+                   Service(target_id=t.id, port=443, product="bigip, hugo")])
+        await s.flush()
+        ids = dict((await s.execute(select(Service.port, Service.id))).tuples().all())
+        for name, port in (("nginx", 80), ("Acme Portal", 81), ("Netlify", 443),
+                           ("bigip, hugo", 443), ("0", 81)):
+            doc = software.Dossier(name=name)
+            software.add_observation(
+                doc, f"{HOST}:{port}/tcp", None, f"Service {ids[port]}", datetime.now(UTC),
+                f"Stored service product: {name}\nReported version: unknown")
+            _d, document = await software.revalidate(doc)
+            s.add(KnownSoftware(project_id=pr.id, name=name, document=document,
+                                name_key=software.name_key(name)))
+        await s.commit()
+        p = await softwareclean.preview(s, pr.id)
+        assert {x["name"] for x in p["samples"]["software"]} == {"bigip, hugo", "0"}
+        # An import removes the same two by itself, and no more.
+        assert await software.prune_false_products(s, pr.id) == 2
+        assert set(await _docs(s)) == {"nginx", "Acme Portal", "Netlify"}
 
 
 async def test_a_label_stays_when_its_product_has_no_room(monkeypatch):

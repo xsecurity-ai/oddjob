@@ -2355,6 +2355,31 @@ async def teams():
                           Approval.session_id.in_([thread_of_task, minion.session_id])
                           ) == 0, said[-600:])
 
+    print("== a minion of a task on one service ==")
+    async with SessionLocal() as s:
+        port = models.Service(target_id=A["target"], port=8443, protocol="tcp",
+                              state="open")
+        s.add(port)
+        await s.commit()
+    mid, _ = await a_task("session", service_port=8443, service_protocol="tcp")
+    await turn(mid, [spawn()])
+    ((_, minion),) = await team_of(mid)
+    check("it keeps the stored port and protocol",
+          (minion.service_port, minion.service_protocol) == (8443, "tcp"),
+          (minion.service_port, minion.service_protocol))
+    before = await count(AgentTask)
+    said = await turn(minion.id, [("task_ghost", {"kind": "httpx",
+                                                  "targets": f"{inj.HOST}:22"})])
+    check("and may not reach another port",
+          await count(AgentTask) == before and "8443" in said, said[-600:])
+    async with SessionLocal() as s:
+        await s.execute(delete(models.Service).where(models.Service.port == 8443))
+        await s.commit()
+    await turn(minion.id, [("task_ghost", {"kind": "httpx", "targets": inj.HOST})])
+    check("with the service gone it ends, and widens to nothing",
+          await count(AgentTask) == before
+          and (await row(AgentMission, minion.id)).status == "stopped")
+
     print("== a person's word, pause and stop ==")
     mid, _ = await a_task()
     await turn(mid, [spawn()])

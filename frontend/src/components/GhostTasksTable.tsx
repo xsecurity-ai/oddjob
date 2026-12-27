@@ -13,7 +13,7 @@ import { PriorityChip, TaskQueueMenu, type MenuAnchor } from './TaskQueueMenu'
 import { useAuth } from '../lib/auth'
 import { DataTable } from './DataTable'
 import { CancelTaskDialog, type CancelTarget } from './CancelTaskDialog'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
 /**
  * Every task on the engagement, under the fleet it runs on.
@@ -32,7 +32,7 @@ import { neon } from '../theme'
  * to watch it, and stop it from there too.
  */
 
-const STATE_COLOR: Record<string, string> = {
+const STATE_COLOR: Record<string, string> = themed(() => ({
   'complete': neon.green,
   'in progress': neon.cyan,
   'cancelling': neon.orange,
@@ -40,7 +40,7 @@ const STATE_COLOR: Record<string, string> = {
   'not tested': neon.orange,
   'failed': neon.red,
   'cancelled': neon.muted,
-}
+}))
 
 /** States a task is still on a ghost in: the clock ticks for both. */
 const LIVE = new Set(['in progress', 'cancelling'])

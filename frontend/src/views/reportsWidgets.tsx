@@ -18,7 +18,7 @@ import {
   type ReportTarget, type Vuln,
 } from '../lib/api'
 import { fate, sayTrashed, useRetention } from '../lib/trash'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 import { iconSx, TYPE } from './reportStyles'
 import { SHARE } from './ReportsView'
 
@@ -34,17 +34,17 @@ import { SHARE } from './ReportsView'
 /** Paper for the dialogs that remain. A dialog is a document surface:
  *  the theme's own paper colour, no border colour of its own. The neon
  *  frames that used to be here made every dialog look like a warning. */
-const dialogPaper = {
+const dialogPaper = themed(() => ({
   backgroundColor: alpha(neon.paper, 0.98), backgroundImage: 'none',
   border: `1px solid ${alpha(neon.purple, 0.35)}`,
-} as const
+} as const))
 
 /** A dialog's title: the same face and weight as every other heading,
  *  no halo, no tracking. */
-const titleSx = {
+const titleSx = themed(() => ({
   fontSize: TYPE.title, fontWeight: 700, color: neon.text,
   borderBottom: `1px solid ${alpha(neon.purple, 0.28)}`, pb: 1.2,
-} as const
+} as const))
 
 /** The report a row's menu acts on, and where it was opened. */
 export interface RowTarget { report: Report; x: number; y: number }

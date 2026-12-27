@@ -14,13 +14,13 @@ import { retentionLabel, restoreAll } from '../lib/trash'
 import { useServerTable } from '../lib/useServerTable'
 import { DataTable } from '../components/DataTable'
 import { utc } from './TimelineView'
-import { neon } from '../theme'
+import { neon, themed } from '../theme'
 
-const KIND: Record<TrashKind, { label: string; color: string }> = {
+const KIND: Record<TrashKind, { label: string; color: string }> = themed(() => ({
   target: { label: 'Target', color: neon.pink },
   finding: { label: 'Finding', color: neon.red },
   report: { label: 'Report', color: neon.yellow },
-}
+}))
 const VIA: Record<TrashItem['via'], string> = {
   person: '', chat: 'chat', session: 'AI task', mcp: 'MCP', api_key: 'API key',
 }
