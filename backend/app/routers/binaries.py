@@ -31,7 +31,7 @@ from ..repos import service as repos
 from ..security import effective_role, get_current_user, is_person, require_project
 
 router = APIRouter(prefix="/api/binaries", tags=["binaries"])
-worker = APIRouter(prefix="/api/ghidra", tags=["binaries"], include_in_schema=True)
+worker = APIRouter(prefix="/api/ghidra", tags=["binaries"])
 
 Name = Query(..., min_length=1, max_length=255)
 Q = Annotated[str, Query(max_length=200)]

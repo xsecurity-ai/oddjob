@@ -1778,7 +1778,8 @@ NEVER_EXPOSED = {
                 "there is nothing to reach yet",
     "/llm-connections": "which model sees an engagement, and its key: a site "
                         "admin signed in to the UI decides, never a model",
-    **dict.fromkeys(("/categories", "/templates", "/browser-sessions",
+    "/ghidra": "the Ghidra worker's three calls, with a secret of its own",
+    **dict.fromkeys(("/binaries", "/categories", "/templates", "/browser-sessions",
                      "/settings", "/users", "/groups", "/site", "/jobs", "/mcp-servers"),
                     "reached through POST /api/tools/run, which holds the list "
                     "in app/tooldefs.py; tests/toolcoverage.py accounts for "
