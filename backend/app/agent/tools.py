@@ -921,18 +921,27 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                                 "with `query` or pass `host` to rank by fingerprint")
         return out
 
-    async def get_skill(slug: str, file: str = "") -> dict:
-        """One skill's full methodology body, by slug."""
+    async def get_skill(slug: str, file: str = "", part: int = 1) -> dict:
+        """One skill's methodology body, by slug, a part at a time if long."""
         from .. import roe, skillindex, skillstore
         slug = (slug or "").strip()
         s = skillindex.pick(await skillstore.catalogue(session, "agent"), slug)
         await skillstore.record(slug, "agent", found=s is not None,
                                 project_id=project.id if project else None)
+
+        def piece(text: str, key: str) -> dict:
+            all_ = skillindex.parts(text)
+            n = min(max(int(part or 1), 1), len(all_))
+            more = {"part": n, "parts": len(all_)} if len(all_) > 1 else {}
+            if n < len(all_):
+                more["next"] = f"call get_skill again with part={n + 1} for the rest"
+            return {**more, key: all_[n - 1]}
+
         if s is not None and file:
             files = await skillstore.files_of(session, slug) or {}
             if file not in files:
                 return {"error": f"no file {file!r} in {slug!r}", "status": 404}
-            return {"slug": slug, "file": file, "content": files[file]}
+            return {"slug": slug, "file": file, **piece(files[file], "content")}
         if s is None:
             return {"error": f"no skill {slug!r}", "status": 404}
         gate = roe.skill_gate(s.roe_tier)
@@ -944,7 +953,7 @@ def _build(session: AsyncSession, project: Project | None, user: User,
                 "gate": gate,
                 "triggers": s.triggers, "ghost_tasks": s.ghost_tasks,
                 "files": sorted(await skillstore.files_of(session, slug) or {}),
-                "instructions": s.body}
+                **piece(s.body, "instructions")}
 
     async def run_skill(slug: str, host: str, ghosts: str = "",
                         confirm: bool = False) -> dict:
@@ -2767,7 +2776,9 @@ def _build(session: AsyncSession, project: Project | None, user: User,
              "payloads, the verify step and the RoE tier.",
              _obj({"slug": {"type": "string"},
                    "file": {"type": "string",
-                            "description": "one of the skill's other files"}},
+                            "description": "one of the skill's other files"},
+                   "part": {"type": "integer",
+                            "description": "for a long skill: which part, from 1"}},
                   ["slug"]), get_skill,
              title="Read skill", summary="Opens one skill's full instructions."),
         Tool("read_facts",
