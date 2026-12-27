@@ -97,7 +97,7 @@ func TestReleasesWhatIsNoLongerWanted(t *testing.T) {
 		t.Errorf("still reporting %d listeners after being asked for none", len(got))
 	}
 	// The real check: the port is free again.
-	ln, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+	ln, err := net.Listen("tcp", ":"+strconv.Itoa(port)) //nolint:gosec // G102: all interfaces, as the listener binds
 	if err != nil {
 		t.Fatalf("port %d was not released: %v", port, err)
 	}
@@ -114,7 +114,7 @@ func TestAFailedBindSaysWhy(t *testing.T) {
 	// conflict on macOS, so a test written that way skips -- and a
 	// test that skips proves nothing.
 	port := freePort(t)
-	taken, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+	taken, err := net.Listen("tcp", ":"+strconv.Itoa(port)) //nolint:gosec // G102: all interfaces, as the listener binds
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}

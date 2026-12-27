@@ -63,15 +63,12 @@ OPENGREP = os.environ.get("ODDJOB_OPENGREP", "/usr/local/bin/opengrep")
 #: suite can prove the absent-scanner path.
 TRUFFLEHOG = os.environ.get("ODDJOB_TRUFFLEHOG", "/usr/local/bin/trufflehog")
 
-#: opengrep's pre-extracted interpreter, unpacked at image build.
+#: A directory opengrep may write its log to.
 #:
-#: `opengrep_manylinux` is a self-extracting wrapper, not a static
-#: binary: on first run it writes ~84MB into $HOME/.cache/opengrep/.
 #: The runtime image is distroless and runs as uid 10001 with HOME=/,
-#: so that write fails and opengrep will not start at all. The cache
-#: is built into the image and HOME is set for THIS SUBPROCESS only
-#: -- changing it for the whole container would alter the
-#: environment of everything else for the sake of one tool.
+#: which it cannot write. HOME is set for THIS SUBPROCESS only --
+#: changing it for the whole container would alter the environment of
+#: everything else for the sake of one tool.
 OPENGREP_HOME = os.environ.get("ODDJOB_OPENGREP_HOME", "/opt/opengrep")
 
 #: Rules, bundled into the image. NOT `--config=auto`, which fetches
@@ -83,21 +80,22 @@ OPENGREP_RULES = os.environ.get("ODDJOB_OPENGREP_RULES",
 
 #: The environment opengrep needs, and why each part of it.
 #:
-#: HOME         its pre-extracted interpreter lives there
-#: PYTHONUTF8   the bundled interpreter defaults to ASCII in a
-#:              distroless image, which has no locale set, and dies
-#:              with UnicodeDecodeError on the first rule file
-#:              containing a non-ASCII character -- which is most of
-#:              them, because rule messages use typographic quotes
-#: LANG/LC_ALL  belt and braces for anything reading the locale
-#:              rather than the Python-specific switch
+#: HOME          it writes a log there
+#: LANG/LC_ALL   a distroless image has no locale set
+#: OCAMLRUNPARAM opengrep 2 runs on OCaml 5, which at startup reserves
+#:               address space for 128 threads. That alone is over
+#:               MEM_LIMIT_BYTES, and it aborts before reading a file:
 #:
-#: Found by running it, not by reading about it.
+#:                   Fatal error: Not enough heap memory to reserve
+#:                   minor heaps
+#:
+#:               `d` is that number of threads. JOBS is 4, so 8 is
+#:               room to spare, and findings are the same either way.
 OPENGREP_ENV = {
     "HOME": OPENGREP_HOME,
-    "PYTHONUTF8": "1",
     "LANG": "C.UTF-8",
     "LC_ALL": "C.UTF-8",
+    "OCAMLRUNPARAM": "d=8",
 }
 
 #: A scan that will not finish is a scan that blocks the sweep.
@@ -161,10 +159,8 @@ def _bound_memory() -> None:
     at 24 MB, its resident size on that is small, and the container
     limit remains the backstop it always was.
 
-    opengrep is the one this was written for and it is unaffected:
-    OCaml does not reserve that way, and its virtual footprint was
-    measured at 2.7 G against 1.8 G resident -- close enough together
-    that a ceiling on one bounds the other.
+    opengrep is the one this was written for, and it runs under it
+    because OPENGREP_ENV keeps its startup reservation small.
 
     Best effort, and silent when it cannot be done. macOS does not let
     a process set RLIMIT_AS, and an exception raised in `preexec_fn`

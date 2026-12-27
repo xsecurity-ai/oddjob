@@ -10,7 +10,7 @@
 # JavaScript, which is the same bytes whatever the architecture — so
 # running node and the whole dependency tree under QEMU to produce an
 # arm64 image buys nothing and costs most of the build.
-FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS ui
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS ui
 WORKDIR /build/frontend
 
 # Dependencies first: this layer is rebuilt only when the lockfile
@@ -117,6 +117,12 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # is not on 3.14's path. The runtime below is Chainguard's python, so
 # this one has to be the same python or nothing imports. `-dev` is the
 # same image with a shell and apk, which uv needs.
+#
+# THIS IS PYTHON 3.14, and `latest` is 3.15. On 3.15 the event loop is held
+# two to three times as long while a large dossier is parsed
+# (dossiercachetest: 45 ms against 15 on one machine, over its 100 ms limit
+# in CI), and a held loop stops the server for everybody. Measure that
+# again before moving, and move backend/.python-version with it.
 FROM cgr.dev/chainguard/python:latest-dev@sha256:630df1be3733f7b38d1b535872904248adfe23fbea4befcb08da47cb7436ddb2 AS deps
 # Root because this stage installs: uv puts the virtualenv in /opt/venv and
 # its own binary in /usr/local/bin, neither of which Chainguard's default
@@ -183,15 +189,15 @@ RUN uv sync --locked --no-dev --no-install-project --python /usr/bin/python \
 # files. opengrep also publishes a sigstore `.sig`/`.cert` pair, which needs
 # cosign to check and is NOT checked: the digest says these are the bytes we
 # chose, not who built them.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:256c88bb066424045021090932d50be93c8e3f2ce3586707702a401b146f3e43 AS scanners
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc AS scanners
 # Root to install and download. This stage is DISCARDED — only the
 # binary is copied out, and the runtime stage ends on
 # `USER 10001`, exactly as the deps stage above does.
 # hadolint ignore=DL3002,DL3066
 USER root
-ARG OPENGREP_VERSION=1.30.2
-ARG OPENGREP_SHA256_AMD64=a66aa3278457f02b287b985a45b6762aebcaba5000f2689245fd1ed86d1456c7
-ARG OPENGREP_SHA256_ARM64=90acea5df4b733083f388d4feeb250ca802f671b33d1f222653d1e571dd2b0d8
+ARG OPENGREP_VERSION=2.2.0
+ARG OPENGREP_SHA256_AMD64=c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74
+ARG OPENGREP_SHA256_ARM64=135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca
 # The commit of opengrep-rules, not a branch, for the same reason.
 ARG OPENGREP_RULES_COMMIT=f1d2b562b414783763fd02a6ed2736eaed622efa
 # hadolint ignore=DL3018
@@ -206,18 +212,14 @@ RUN set -eux; \
       *) echo "unsupported arch $arch" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o opengrep \
-      "${base_og}/v${OPENGREP_VERSION}/opengrep_manylinux_${og_arch}"; \
+      "${base_og}/v${OPENGREP_VERSION}/opengrep_linux_${og_arch}"; \
     printf '%s  opengrep\n' "${want}" > opengrep.sha256; \
     sha256sum -c opengrep.sha256; \
     rm -f opengrep.sha256; \
     chmod 0755 opengrep; \
-    : "opengrep_manylinux is a SELF-EXTRACTING wrapper, not a static"; \
-    : "binary: on first run it unpacks ~84MB of interpreter into"; \
-    : "\$HOME/.cache/opengrep/<version>/. The runtime image is"; \
-    : "distroless and runs as uid 10001 with HOME=/, so that write"; \
-    : "fails and opengrep cannot start. Unpack it HERE, where we are"; \
-    : "root, and ship the cache -- found by running it, not by"; \
-    : "reading about it."; \
+    : "Its HOME, shipped with it: opengrep writes a log there, and"; \
+    : "the runtime image runs as uid 10001 with HOME=/."; \
+    mkdir -p /dl/home; \
     HOME=/dl/home ./opengrep --version; \
     : "Rules, bundled. The obvious --config=auto reaches out to"; \
     : "semgrep.dev on EVERY scan -- a third-party request per file,"; \
@@ -245,9 +247,9 @@ RUN set -eux; \
 # Pinned by VERSION and by SHA256. These digests come from the
 # release's own checksums.txt. A future bump that changes the archive
 # without changing them fails the build, which is the point.
-ARG TRUFFLEHOG_VERSION=3.99.7
-ARG TRUFFLEHOG_SHA256_AMD64=bdbea0508e439b144f49de14e775908de5f902f3d14ea7ae8354bae72b0b72ef
-ARG TRUFFLEHOG_SHA256_ARM64=3060f7c9f18c70afdc432984cacabdd1e9103729b5d5fee7fb6755a90d1c59d4
+ARG TRUFFLEHOG_VERSION=3.100.2
+ARG TRUFFLEHOG_SHA256_AMD64=95768c11ecada399e88df145e9ea00fee3a83f473a63498892b492b168b06ee6
+ARG TRUFFLEHOG_SHA256_ARM64=50c31206b9a4e8db118b673af3085d5b4d326d73e472219232724bf0a2685a63
 RUN set -eux; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -387,8 +389,8 @@ COPY --from=deps --chown=10001:10001 /empty /var/lib/oddjob/geoip
 # nothing the application can reach should be able to replace a
 # binary that reads a client's source.
 COPY --from=scanners --chown=0:0 --chmod=0755 /dl/opengrep /usr/local/bin/opengrep
-# opengrep's pre-extracted interpreter. Owned by the app's uid
-# because opengrep also writes a log under here; app/assetscan.py
+# opengrep's home. Owned by the app's uid because opengrep writes a
+# log under here; app/assetscan.py
 # points HOME at this directory for that subprocess ONLY, rather
 # than changing HOME for the whole container.
 COPY --from=scanners --chown=10001:10001 /dl/home /opt/opengrep
