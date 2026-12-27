@@ -255,8 +255,8 @@ agentic session.
   delete what is recorded about targets. It never covers users, Ghosts, scope or
   settings. Turning auto-approve off turns it off.
 - Everything goes out through a Ghost. With none online, the task waits.
-- The standing order starts one for each host and port scan, with one pass, 20
-  turns, 240 minutes and 3,000,000 tokens. They take turns in [the AI work
+- The standing order starts one for each host and port scan, with one pass, 100
+  turns, 240 minutes and 100,000,000 tokens. They take turns in [the AI work
   queue](ai-queue.md); up to ten are started at a time in a project.
 - nuclei runs leave out templates that try logins or overload a service.
 - One that ends before it does much does not count its target as tested. The

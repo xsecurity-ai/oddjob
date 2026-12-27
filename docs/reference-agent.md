@@ -162,8 +162,8 @@ by the second are recorded as `auto`, under whoever turned it on.
 MCP has no tool to approve, deny or turn on auto-approval, because a model must not
 approve what a model does. `set_agentic_testing` always turns auto-approval off.
 
-**Budgets.** One that the standing order opens has 20 turns, 240 minutes and 3,000,000 tokens: the
-turns times the 150,000 one turn may use (`backend/app/agent/turnbudget.py`).
+**Budgets.** One that the standing order opens has 100 turns, 240 minutes and 100,000,000 tokens,
+and one turn may use 150,000 (`backend/app/agent/turnbudget.py`).
 What counts is input read fresh, output, and a tenth of cached input;
 `tokens_total` and `tokens_cached` give the rest. To keep a turn small, a tool
 result is cut to 16,000 characters, older ones to 500 (saying so), and earlier

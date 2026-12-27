@@ -66,7 +66,7 @@ from ..scopegate import index_for
 from ..security import effective_role
 from ..tasking import NOT_TESTED
 from ..webtargets import web_service_clause
-from . import gate, missionctx, turnbudget
+from . import gate, missionctx
 
 log = logging.getLogger("oddjob.sessions")
 
@@ -86,11 +86,14 @@ MAX_OPEN = 50
 #: line; the next is opened as one finishes. Without it a person decides, and
 #: may want to decide many together, so only MAX_OPEN applies.
 WINDOW = 10
-MAX_TURNS = 20
+MAX_TURNS = 100
 MAX_MINUTES = 240
-#: Every turn's full share, so that a session is ended by its turns or by
-#: being finished, not by its tokens. Still a ceiling.
-MAX_TOKENS = MAX_TURNS * turnbudget.TURN_TOKENS
+#: More than every turn's full share, so that a session is ended by its turns,
+#: its time or by being finished, not by its tokens. Still a ceiling.
+MAX_TOKENS = 100_000_000
+#: Half of this many turns is enough to count a host as tested, however many
+#: more a session was allowed.
+ENOUGH_TURNS = 20
 #: What an approved session says until it has a place. The API adds which
 #: place in line it has.
 IN_LINE = "approved; waiting for its turn to start"
@@ -512,10 +515,10 @@ def withdrawn(status: str, reason: str | None) -> bool:
 def incomplete(status: str, reason: str | None, turns: int, max_turns: int,
                findings: int) -> bool:
     """Whether a session ended with so little done that its host must not
-    count as tested: under half its turns (or half of MAX_TURNS, for one
+    count as tested: under half its turns (or half of ENOUGH_TURNS, for one
     given more), and nothing found."""
     return ((status in ("exhausted", "failed") or withdrawn(status, reason))
-            and turns * 2 < min(max_turns, MAX_TURNS) and not findings)
+            and turns * 2 < min(max_turns, ENOUGH_TURNS) and not findings)
 
 
 class Ask(NamedTuple):
@@ -949,6 +952,7 @@ async def sweep(session: AsyncSession) -> None:
             m.deadline = now + timedelta(minutes=m.max_minutes or MAX_MINUTES)
             if not m.by_hand:
                 # Opened under an older, smaller budget: it starts with this one.
+                m.max_turns = max(m.max_turns, MAX_TURNS)
                 m.max_tokens = max(m.max_tokens, MAX_TOKENS)
             m.next_run_at = now
         if m.status != before:
