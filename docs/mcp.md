@@ -122,7 +122,7 @@ browse_result("ACME", 4212)
 | **Access** | `list_project_access` `grant_project_access` `revoke_project_access` `list_users` `invite_user` `resend_invite` `edit_user` `delete_users` `list_groups` `create_group` `add_group_member` `remove_group_member` `delete_groups` `list_api_keys` `revoke_api_keys` |
 | **Site Config** | `get_site_settings` `edit_site_settings` `test_site_settings` `reset_site_settings` |
 | **Cloud accounts** | `get_cloud_account` `set_cloud_account` `test_cloud_account` `delete_cloud_account` `get_site_cloud_account` `set_site_cloud_account` `test_site_cloud_account` `delete_site_cloud_account` |
-| **AI Tasks** | `list_missions` `get_mission` `stop_mission` |
+| **AI Tasks** | `list_missions` `get_mission` `stop_mission` `list_questions` `answer_question` (suggests an answer; a signed-in person sends it) |
 | **Exploration** | `list_untested_targets` `get_exploration_graph` `get_exploration_step` `add_exploration_step` `link_exploration_steps` |
 | **AI threads** | `list_ai_threads` `read_ai_threads` |
 | **External MCP servers** | `list_mcp_servers` |
@@ -133,7 +133,7 @@ browse_result("ACME", 4212)
 | **Log book** | `add_logbook_entry` `list_logbook` `logbook_check` `edit_logbook_entry` `delete_logbook_entries` |
 | **Target intel** | `intel_ls` `intel_find` `intel_grep` `intel_read` `intel_change` `delete_intel_files` |
 | **Ports & services** | `list_ports` `list_services` `port_summary` `scan_coverage` `explore` `edit_service` `add_service` `delete_services` |
-| **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `add_secret_finding` `validate_finding_secret` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` `reset_finding_severity` `set_finding_secret` `delete_findings` `add_web_page` `edit_web_page` `delete_web_pages` `list_takeovers` `edit_takeover` `add_credential` `edit_credential` `set_target_credentials` `delete_credentials` |
+| **Findings & web** | `list_vulns` `get_vuln` `triage_vulns` `set_vuln_severity` `add_finding` `edit_finding` `link_finding_traffic` `unlink_finding_traffic` `add_secret_finding` `validate_finding_secret` `list_web_addresses` `list_web_urls` `mark_login_page` `get_web_packet` `get_web_headers` `search_web_headers` `list_credentials` `reset_finding_severity` `set_finding_secret` `delete_findings` `add_web_page` `edit_web_page` `delete_web_pages` `list_takeovers` `edit_takeover` `add_credential` `edit_credential` `set_target_credentials` `delete_credentials` |
 | **Provisioned accounts** | `list_test_accounts` `get_test_session` `retire_test_account` `delete_test_accounts` |
 | **Recordings** | `list_test_recordings` `get_test_recording` `save_test_signin_flow` |
 | **Proof & record** | `list_pocs` `create_poc` `edit_poc` `request_poc` `run_poc` `delete_pocs` `validation_status` `triage_untriaged` `poc_status` `list_actions` |

@@ -63,7 +63,7 @@ ABANDONED = timedelta(minutes=10)
 WINDOW = timedelta(days=30)
 
 RUNNING = "running"
-ASLEEP = ("sleeping", "waiting_approval", "paused")
+ASLEEP = ("sleeping", "waiting_approval", "waiting_answer", "paused")
 OPEN = ("queued", RUNNING, *ASLEEP)
 ENDED = ("completed", "failed", "cancelled")
 #: Higher first; age breaks ties.
@@ -548,6 +548,9 @@ OF_MISSION = {
 
 def status_of(m: AgentMission) -> str:
     """What the job of a mission that has none yet would say."""
+    from .agent.questions import WAITING
+    if m.status == "paused" and (m.reason or "").startswith(WAITING):
+        return "waiting_answer"
     return OF_MISSION.get(m.status, "queued")
 
 

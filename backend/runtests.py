@@ -237,6 +237,9 @@ SUITES = [
     # Server + DB: hostile text in what the agent reads, with a fake model that
     # obeys all of it; every writing tool must be classified there.
     "tests/aisafetytest.py",
+    # Server + DB: a task's questions to a person, and the exchanges linked to
+    # a finding, with the same fake model.
+    "tests/asktest.py",
     # Server + DB: what a session's turns cost, its budgets, retries, queue
     # and off/on; the provider is faked below the HTTP client.
     "tests/sessionbudgettest.py",
@@ -402,6 +405,8 @@ SUITE_ENV = {
                                     "ODDJOB_STANDING_ORDERS": "0"},
     "tests/aisafetytest.py": {"ODDJOB_MISSION_WORKER": "0",
                               "ODDJOB_STANDING_ORDERS": "0"},
+    "tests/asktest.py": {"ODDJOB_MISSION_WORKER": "0", "ODDJOB_TRASH_WORKER": "0",
+                         "ODDJOB_STANDING_ORDERS": "0"},
     "tests/sessionbudgettest.py": {"ODDJOB_MISSION_WORKER": "0",
                                    "ODDJOB_STANDING_ORDERS": "0"},
     "tests/repochecktest.py": {"ODDJOB_MISSION_WORKER": "0",

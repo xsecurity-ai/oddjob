@@ -151,7 +151,10 @@ by the second are recorded as `auto`, under whoever turned it on.
 | `POST /api/agentic-sessions?project=` `{"host": …, "port": …, "protocol": …}` | user | Ask for one on a host whose scans are done. Also takes `goal` (words only, to 4,000 characters), `max_turns` (500), `max_minutes` (240), `max_tokens` (0, no limit) and `passes` (5, at most 10). With `port` (and `protocol`, default `tcp`), confined to that one service: it never queues Ghost work, replays a request, or reports a finding against any other port or address on the host. |
 | `POST /api/agentic-sessions/{id}/stop?project=` | user | Stop it and cancel its queued tasks. |
 | `GET /api/agentic-sessions/waiting?project=` | readonly | What waits for a person. |
-| `GET /api/approvals/waiting`, `/waiting/count` | readonly | The same, for the UI. |
+| `GET /api/approvals/waiting`, `/waiting/count` | readonly | The same, for the UI. The count includes open questions. |
+| `GET /api/questions` | readonly | What AI tasks ask a person: `project`, `task`, `status` (`open` or `all`). |
+| `POST /api/questions/{id}/answer` | user | `{answer}`. An API key's is kept as a suggestion. |
+| `POST /api/questions/{id}/dismiss` | user, signed in | The task decides by itself. |
 | `GET /api/approvals?project=&status=all&task=` | readonly | What one task and its minions asked, decided or not. |
 | `POST /api/approvals/{id}/decide?project=` | user | Approve or deny one. With `"for_task": true`, approve it and allow calls like it for its task. |
 | `POST /api/approvals/bulk` `{"ids": […], "decision": "approve"}` | user, for each item | Approve or deny several. |

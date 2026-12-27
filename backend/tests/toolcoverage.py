@@ -127,6 +127,9 @@ COVERED = {
 }
 
 EXCLUDED: dict[str, tuple[str, ...]] = {
+    # Over MCP `answer_question` suggests one, which a person sends.
+    "A person's answer to an AI task": (
+        "POST /api/questions/{question_id}/answer", "POST /api/questions/{question_id}/dismiss"),
     "Releases a model's own calls, or decides which wait": (
         "POST /api/approvals/{approval_id}/decide", "POST /api/approvals/bulk",
         "POST /api/approvals/turbo", "POST /api/approval-rules",
@@ -294,8 +297,9 @@ MATRIX = (
      "delete_services"),
     ("Findings", "list_findings", "get_finding", "add_finding add_secret_finding",
      "edit_finding update_findings set_finding_severity reset_finding_severity triage_findings "
-     "set_finding_secret",
-     "delete_findings"),
+     "set_finding_secret link_finding_traffic",
+     "delete_findings unlink_finding_traffic"),
+    ("Questions of AI tasks", "list_questions", "", "", "", ""),
     ("PoCs", "list_pocs", "get_poc", "create_poc request_poc", "edit_poc run_poc",
      "delete_pocs"),
     ("Timeline", "host_timeline project_timeline", "", "add_note", "edit_timeline_entry",

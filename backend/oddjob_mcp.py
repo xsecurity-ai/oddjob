@@ -1195,6 +1195,7 @@ _PROXY_MCP_ONLY = (
 #: to stop. "Same product, two front doors, different answers
 #: depending which one you came in by" is what the suite is guarding.
 MCP_ONLY: dict[str, str] = {
+    "answer_question": "one model may not answer another: a task asks a person",
     "get_test_recording":
         "The full trace can contain application traffic and recorded credentials. "
         "It is available only to an authorized private MCP client; the in-product "
@@ -1473,6 +1474,20 @@ async def list_waiting_approvals(project: str | None = None, limit: int = 200,
     return _page(await _req("GET", "/api/agentic-sessions/waiting",
                             params={"project": project, "limit": limit + 1,
                                     "offset": max(0, offset)}), limit, max(0, offset))
+
+
+@tool(title="Suggest an answer to a question", writes=True, gated=False,
+      summary="Suggests an answer to an AI Task's question; a person sends it.")
+async def answer_question(project: str, question_id: int, answer: str) -> Any:
+    """Suggest an answer to a question from `list_questions`. It is NOT sent: it
+    waits on the task's page as your suggestion until a person signed in to
+    Oddjob sends it, because a model must not answer another model. Use it for
+    what the person you work for told you to answer. It approves nothing."""
+    out = await _req("POST", f"/api/questions/{question_id}/answer",
+                     params={"project": project}, json={"answer": answer})
+    return out if _failed(out) else {
+        "sent": False, "question_id": question_id,
+        "note": "Kept as a suggestion. A person sends it on the task's page."}
 
 
 @tool(title="Start AI Task on a target",
@@ -2407,7 +2422,8 @@ async def add_finding(project: str, host: str, title: str,
                       remediation: str | None = None,
                       port: int | None = None,
                       external_id: str | None = None,
-                      cvss_vector: str | None = None) -> Any:
+                      cvss_vector: str | None = None,
+                      evidence_web_ids: list[int] | None = None) -> Any:
     """File a finding against a host. Needs `user` on the project.
 
     `severity` is critical|high|medium|low|info. `external_id` is the id
@@ -2415,13 +2431,16 @@ async def add_finding(project: str, host: str, title: str,
     because it is what stops a re-import filing the same thing twice.
     `cvss_vector` is a CVSS 3.1 base vector; the score is worked out from
     it and it shows as a suggestion until a person saves it.
+    `evidence_web_ids` are captured exchanges on the same host that prove it
+    (`web_id` from list_web_addresses or replay_status), at most 20.
     """
     return await _req("POST", "/api/vulns", params={"project": project},
                       json={"host": host, "title": title, "severity": severity,
                             "description": description, "remediation": remediation,
                             "port": port, "external_id": external_id,
                             "cvss_vector": cvss_vector,
-                            "cvss_suggested": True})
+                            "cvss_suggested": True,
+                            "evidence_web_ids": evidence_web_ids or []})
 
 
 @tool(title="Edit finding", agent_equivalent="edit_finding", writes=True)
@@ -2431,14 +2450,16 @@ async def edit_finding(finding_id: int, title: str | None = None,
                        severity: str | None = None, status: str | None = None,
                        port: int | None = None, protocol: str | None = None,
                        external_id: str | None = None,
-                       cvss_vector: str | None = None) -> Any:
+                       cvss_vector: str | None = None,
+                       evidence_web_ids: list[int] | None = None) -> Any:
     """Edit a finding. Only the fields given change. Needs `user`.
 
     `finding_id` is the `id` from list_vulns or get_target. A remediation
     written here is kept as manual and never overwritten automatically.
     `cvss_vector` is a CVSS 3.1 base vector (the score is worked out, never
     sent); it shows as a suggestion until a person saves it, and is refused
-    where a person has already saved one.
+    where a person has already saved one. `evidence_web_ids` adds captured
+    exchanges on its host as proof; `link_finding_traffic` gives other roles.
 
     For the same change to several, use `update_findings`.
     """
@@ -2446,7 +2467,8 @@ async def edit_finding(finding_id: int, title: str | None = None,
                               ("remediation", remediation), ("severity", severity),
                               ("status", status), ("port", port),
                               ("protocol", protocol), ("external_id", external_id),
-                              ("cvss_vector", cvss_vector))
+                              ("cvss_vector", cvss_vector),
+                              ("evidence_web_ids", evidence_web_ids))
             if v is not None}
     if "cvss_vector" in body:
         body["cvss_suggested"] = True

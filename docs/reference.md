@@ -455,7 +455,8 @@ in neither half of it.
 | Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `update_targets`\*, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
 | Trash | `list_trash` |  |  | `restore_from_trash`\* |  |
 | Services | `list_services` |  | `add_service` | `edit_service`, `update_services`\* | `delete_services`\* |
-| Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`\*, `update_findings`\*, `set_finding_severity`\*, `reset_finding_severity`\*, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
+| Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`\*, `update_findings`\*, `set_finding_severity`\*, `reset_finding_severity`\*, `triage_findings`\*, `set_finding_secret`\*, `link_finding_traffic` | `delete_findings`\*, `unlink_finding_traffic`\* |
+| Questions of AI tasks | `list_questions` |  |  |  |  |
 | PoCs | `list_pocs` | `get_poc` | `create_poc`, `request_poc` | `edit_poc`, `run_poc` | `delete_pocs`\* |
 | Timeline | `host_timeline`, `project_timeline` |  | `add_note` | `edit_timeline_entry`\* | `delete_timeline_entries`\* |
 | Log book | `list_logbook` |  | `add_logbook_entry` | `edit_logbook_entry`\*, `update_logbook_entries`\* | `delete_logbook_entries`\* |
@@ -490,6 +491,7 @@ No model has a tool for these routes:
 
 | Why | Routes |
 |---|---|
+| A person's answer to an AI task | `POST /api/questions/{question_id}/answer`, `POST /api/questions/{question_id}/dismiss` |
 | Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `PATCH /api/approval-rules/{rule_id}`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
 | Skips the wait between launches that failed, so a model could launch in a loop | `POST /api/ghosts/cloud/autoscale-try` |
 | Decides which outside servers a model may use, and what may be sent there | `POST /api/mcp-servers`, `PATCH /api/mcp-servers/{server_id}`, `DELETE /api/mcp-servers/{server_id}`, `POST /api/mcp-servers/{server_id}/check`, `PATCH /api/mcp-servers/{server_id}/tools/{name}`, `PUT /api/mcp-servers/{server_id}/allow` |

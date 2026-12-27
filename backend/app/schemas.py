@@ -1238,6 +1238,8 @@ class VulnCreate(_VulnFields):
     #: True when a model chose the vector: shown as a suggestion until a
     #: person saves it.
     cvss_suggested: bool = False
+    #: Exchanges on the same host that show it (app/findingtraffic.py).
+    evidence_web_ids: list[int] = Field(default=[], max_length=20)
 
     _vec = field_validator("cvss_vector")(norm_cvss)
 

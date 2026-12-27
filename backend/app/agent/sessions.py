@@ -137,7 +137,8 @@ def session_on(host: str, service: str | None = None) -> str:
 
 ## You are running an agentic testing session
 
-Nobody is reading along. You are testing {where}, and nothing else;
+Nobody is reading along; `ask_person` is for what you cannot go on without.
+You are testing {where}, and nothing else;
 its port scan, web scan and template scans have already finished. Everything
 you send goes through a Ghost on the engagement: queue it with the tools and
 end your turn while you wait. Some requests are held until a person approves

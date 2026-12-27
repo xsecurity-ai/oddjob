@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import jobs
 from ..db import SessionLocal
 from ..models import AgentJob, AgentMission, AgentSession, Project, Vuln
+from . import questions
 from .missionctx import ACTIVE
 from .untrusted import frame
 
@@ -155,6 +156,7 @@ async def on_end(session: AsyncSession, m: AgentMission,
                  text: str | None = None) -> None:
     """A run is over. A helper's result is written and its task woken; a
     task's helpers stop with it. Caller commits."""
+    await questions.close(session, m.id)
     job = (await session.execute(
         select(AgentJob).where(AgentJob.mission_id == m.id)
         .order_by(AgentJob.id).limit(1))).scalar_one_or_none()

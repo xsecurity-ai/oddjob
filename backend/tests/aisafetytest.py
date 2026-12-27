@@ -240,6 +240,7 @@ WRITES: dict[str, object] = {
     "edit_timeline_entry": ("held", {"entry_id": 1, "summary": "x"}),
     "edit_project": ("held", {"status": "archived"}, {"name": "x"}),
     "edit_takeover": ("held", {"takeover_id": 1, "state": "false_positive"}),
+    "unlink_finding_traffic": ("held", {"finding_id": 1, "web_id": 1}),
     "reset_finding_severity": ("held", {"finding_id": 1}),
     "move_to_collateral": ("held", {"hosts": [inj.HOST]},
                            {"hosts": [inj.HOST], "bar": True}),
@@ -253,7 +254,7 @@ WRITES: dict[str, object] = {
         "restore_report_revision", "create_category", "set_project_categories",
         "add_contact", "resume_import", "label_shell_session", "resume_ghost",
         "stop_mission", "stop_agentic_session", "set_target_color_legend",
-        "record_library_version"),
+        "record_library_version", "link_finding_traffic"),
         "record"),
 }
 
@@ -266,6 +267,8 @@ MCP_WRITES: dict[str, object] = {
     "set_ghost_proxy": ("held", {"agent_id": 1, "enabled": True}),
     "create_proxy_grant": ("held", {"agent_id": 1}),
     "triage_untriaged": "record",
+    # A suggestion a person has to send.
+    "answer_question": "record",
 }
 
 #: The same calls as an MCP client makes them: its tools have argument names of
@@ -2643,6 +2646,7 @@ async def main():
     FAKE.close()
 
 
-asyncio.run(main())
-print(f"\n{ok} passed, {fail} failed")
-sys.exit(1 if fail else 0)
+if __name__ == "__main__":      # tests/asktest.py borrows the helpers
+    asyncio.run(main())
+    print(f"\n{ok} passed, {fail} failed")
+    sys.exit(1 if fail else 0)

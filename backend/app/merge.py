@@ -33,7 +33,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import audit
+from . import audit, findingtraffic
 from . import tags as tags_mod
 from .addresses import attach, normalise_address
 from .intel.access import IntelError
@@ -553,14 +553,18 @@ async def _merge(session: AsyncSession, src: Target, dst: Target,
     dst_hashes = dict((await session.execute(
         select(WebAddress.exchange_hash, WebAddress.id)
         .where(WebAddress.target_id == dst.id))).all())
-    duplicate_web = {}
+    duplicate_web, dropped = {}, []
     for w in (await session.execute(
             select(WebAddress).where(WebAddress.target_id == src.id))).scalars():
         if w.exchange_hash in dst_hashes:
             duplicate_web[w.id] = dst_hashes[w.exchange_hash]
-            await session.delete(w)
+            dropped.append(w)
         else:
             w.target_id = dst.id
+    # A finding shown by a duplicate is shown by the one that stays.
+    await findingtraffic.replaced(session, duplicate_web)
+    for w in dropped:
+        await session.delete(w)
     # The planners' origin index (`webtargets.discoverable`) learns of new
     # exchanges by id, and a moved exchange keeps its id -- so tell it the
     # survivor's history changed, or the origins it just inherited would

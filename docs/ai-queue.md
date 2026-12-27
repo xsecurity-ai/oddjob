@@ -22,6 +22,7 @@ Every chat turn, task, session, proof draft, validation and triage is a job.
 | Running | Holds a slot: a model is being asked or its tools are running. |
 | Sleeping | Waiting on a Ghost task, a set time or another job's target. No slot, no model calls. |
 | Waiting approval | A held call waits for a person. No slot. |
+| Waiting for an answer | It [asked a person](agentic.md#when-a-task-asks-you) something. No slot, and the wait is not charged to its deadline. |
 | Paused | A person paused it. |
 | Completed, Failed, Cancelled | Ended. |
 

@@ -1,6 +1,7 @@
 import { Chip, Tooltip } from '@mui/material'
 import type { SvgIconComponent } from '@mui/icons-material'
 import CancelIcon from '@mui/icons-material/CancelOutlined'
+import AskIcon from '@mui/icons-material/HelpOutlined'
 import DoneIcon from '@mui/icons-material/CheckCircleOutlined'
 import ErrorIcon from '@mui/icons-material/ErrorOutlined'
 import QueuedIcon from '@mui/icons-material/HourglassEmpty'
@@ -16,11 +17,13 @@ type Status = Job['status']
 
 const ICON: Record<Status, SvgIconComponent> = {
   queued: QueuedIcon, running: RunIcon, sleeping: SleepIcon, waiting_approval: HeldIcon,
+  waiting_answer: AskIcon,
   paused: PauseIcon, completed: DoneIcon, failed: ErrorIcon, cancelled: CancelIcon,
 }
 // Read when drawn: `neon` changes with the theme.
 const color = (s: Status) => ({
   queued: neon.muted, running: neon.cyan, sleeping: neon.purple, waiting_approval: neon.yellow,
+  waiting_answer: neon.yellow,
   paused: neon.yellow, completed: neon.green, failed: neon.red, cancelled: neon.muted,
 })[s]
 

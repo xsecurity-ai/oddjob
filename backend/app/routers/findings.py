@@ -24,6 +24,7 @@ from .. import (
     bulkops,
     bulkrecords,
     cvss,
+    findingtraffic,
     holding,
     lifecycle,
     lineage,
@@ -986,6 +987,8 @@ class VulnDetail(VulnOut):
     #: Why a true positive has no CVSS vector yet, in words.
     cvss_pending: str | None = None
     grouped_by: str = "title"
+    #: The exchanges that show it, proof first.
+    traffic: list[findingtraffic.Exchange] = []
     #: When a sweep could not clear this finding because it was
     #: configured differently, WHICH part of the configuration
     #: changed -- `-severity: 'critical,high' -> 'critical'`.
@@ -1074,6 +1077,7 @@ async def get_vuln(vuln_id: int,
         configuration_changed=changed,
         grouped_by=grouped,
         has_secret=has_secret,
+        traffic=(await findingtraffic.of(session, [vuln.id])).get(vuln.id, []),
         exposed_git_url=repo_urls.exposed_git(vuln.title, vuln.description)
         if vuln.repository_id is None else None,
         secret_validation_detail=secretvalidate.summary(sec_row),
@@ -1466,6 +1470,54 @@ async def _vuln_for_write(session: AsyncSession, user: User,
     return v, t, code
 
 
+async def _link(session: AsyncSession, v: Vuln, web_ids: list[int],
+                role: findingtraffic.Role = "proof") -> int:
+    try:
+        return await findingtraffic.link(session, v, web_ids, role)
+    except findingtraffic.Refused as e:
+        raise HTTPException(422, str(e)) from None
+
+
+class TrafficIn(BaseModel):
+    web_ids: list[int] = Field(min_length=1, max_length=findingtraffic.MAX)
+    #: proof: shows the finding. control: the same without it. related: the rest.
+    role: findingtraffic.Role = "proof"
+
+
+@router.post("/vulns/{vuln_id}/traffic", response_model=list[findingtraffic.Exchange])
+async def link_traffic(vuln_id: int, body: TrafficIn,
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    """Link captured exchanges that show this finding, or change their role.
+    They must be on the finding's host. Nothing of them is copied."""
+    v, t, code = await _vuln_for_write(session, user, vuln_id)
+    await _link(session, v, body.web_ids, body.role)
+    return await _traffic_changed(session, user, v, t, code,
+                                  f"{len(body.web_ids)} linked as {body.role}")
+
+
+@router.delete("/vulns/{vuln_id}/traffic/{web_id}",
+               response_model=list[findingtraffic.Exchange])
+async def unlink_traffic(vuln_id: int, web_id: int,
+                         user: User = Depends(get_current_user),
+                         session: AsyncSession = Depends(get_session)):
+    """Take one exchange off a finding. The exchange itself stays."""
+    v, t, code = await _vuln_for_write(session, user, vuln_id)
+    if not await findingtraffic.unlink(session, v.id, web_id):
+        raise HTTPException(404, "that exchange is not linked to this finding")
+    return await _traffic_changed(session, user, v, t, code, f"exchange {web_id} unlinked")
+
+
+async def _traffic_changed(session: AsyncSession, user: User, v: Vuln, t: Target,
+                           code: str, what: str) -> list[findingtraffic.Exchange]:
+    vid, host = v.id, t.host
+    await audit.record(session, "ui", "vuln.traffic", user=user, project_code=code,
+                       detail=f"{what} on finding {vid} ({host})")
+    await session.commit()
+    await broker.publish("vulns", action="update", project=code, host=host)
+    return (await findingtraffic.of(session, [vid])).get(vid, [])
+
+
 class VulnEdit(BaseModel):
     """What a person may change about a finding. Omitted fields stay.
 
@@ -1484,6 +1536,8 @@ class VulnEdit(BaseModel):
     cvss_vector: str | None = Field(default=None, max_length=200)
     #: True when a model chose the vector rather than a person.
     cvss_suggested: bool = False
+    #: Exchanges on the same host to link as proof. Those linked stay.
+    evidence_web_ids: list[int] = Field(default=[], max_length=findingtraffic.MAX)
 
     _vec = field_validator("cvss_vector")(norm_cvss)
 
@@ -1529,6 +1583,7 @@ async def edit_vuln(vuln_id: int, body: VulnEdit,
 
     changes = body.model_dump(exclude_unset=True)
     suggested = changes.pop("cvss_suggested", False)
+    linked = await _link(session, v, changes.pop("evidence_web_ids", []))
     vector_sent = "cvss_vector" in changes
     if vector_sent:
         # Held until commit, so two writers cannot interleave.
@@ -1575,6 +1630,8 @@ async def edit_vuln(vuln_id: int, body: VulnEdit,
         v.cvss_error = None
     if "remediation" in changed:
         wrote_remediation(v)
+    if linked:
+        changed.append("traffic")
     if changed:
         await session.commit()
         await audit.record(session, "ui", "vuln.edit", user=user, commit=True,
@@ -2481,7 +2538,7 @@ async def create_vuln(body: VulnCreate, project: str = Query(...),
     holding.mark_person()          # not held, unless a model is writing
     t = await _target_for(session, project, body.host)
     v = Vuln(target_id=t.id,
-             **body.model_dump(exclude={"host", "cvss_suggested"}))
+             **body.model_dump(exclude={"host", "cvss_suggested", "evidence_web_ids"}))
     if v.cvss_vector:
         v.cvss_source = "model" if body.cvss_suggested else "person"
     try:
@@ -2496,6 +2553,7 @@ async def create_vuln(body: VulnCreate, project: str = Query(...),
         raise HTTPException(
             409, "a finding with this external_id already exists on this "
                  "host; update it instead") from None
+    await _link(session, v, body.evidence_web_ids)
     # The exploration graph: a hand-filed finding becomes a `finding` node
     # anchored to its host, so coverage reads it as a finding and the
     # lineage/frontier views can walk it. Additive and best-effort -- it

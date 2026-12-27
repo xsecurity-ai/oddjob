@@ -6522,6 +6522,62 @@ class JobGoal(Base, TimestampMixin):
     met_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class AgentQuestion(Base, TimestampMixin):
+    """What an AI task, or one of its minions, asked a person
+    (app/agent/questions.py). The words are a model's: show them as such."""
+    __tablename__ = "agent_questions"
+    __table_args__ = (
+        Index("uq_agent_questions_open", "mission_id", unique=True,
+              postgresql_where=text("status = 'open'")),
+        Index("ix_agent_questions_waiting", "project_id", "id",
+              postgresql_where=text("status = 'open'")),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: The task, and whoever asked: the task itself or one of its minions.
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="CASCADE"), index=True)
+    mission_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="CASCADE"), index=True)
+    question: Mapped[str] = mapped_column(Text)
+    #: Answers to choose from, as a JSON list.
+    options: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="[]", default="[]")
+    #: open | answered | dismissed | timed_out | ended
+    status: Mapped[str] = mapped_column(
+        String(12), nullable=False, server_default="open", default="open")
+    answer: Mapped[str | None] = mapped_column(Text)
+    #: An API key's or an MCP client's answer. The asker never sees it: a
+    #: person sends it, changed or not, as their own.
+    draft: Mapped[str | None] = mapped_column(Text)
+    draft_by: Mapped[str | None] = mapped_column(String(200))
+    settled_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Whether whoever asked has had a turn that was told.
+    told: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="0", default=False)
+
+
+class FindingTraffic(Base, TimestampMixin):
+    """An exchange that shows a finding. Only which one: never its text."""
+    __tablename__ = "finding_traffic"
+    __table_args__ = (
+        UniqueConstraint("vuln_id", "web_address_id", name="uq_finding_traffic"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vuln_id: Mapped[int] = mapped_column(
+        ForeignKey("vulns.id", ondelete="CASCADE"), index=True)
+    web_address_id: Mapped[int] = mapped_column(
+        ForeignKey("web_addresses.id", ondelete="CASCADE"), index=True)
+    #: proof | control | related
+    role: Mapped[str] = mapped_column(
+        String(8), nullable=False, server_default="proof", default="proof")
+
+
 class TargetLease(Base, TimestampMixin):
     """One job testing one target at a time. Expires on its own."""
     __tablename__ = "target_leases"
