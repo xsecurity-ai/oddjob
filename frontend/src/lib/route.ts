@@ -143,7 +143,7 @@ export interface Route {
   agenticSession?: number
   /** The task open on AI -> Tasks, by id. */
   aitask?: number
-  /** Whose session an open AI task shows: a job id, or `audit`. */
+  /** Whose session an open AI task shows: a job id, or `oversight`. */
   agent?: string
 }
 
@@ -332,7 +332,7 @@ export function parse(pathname: string, search?: string): Route {
   if (r.view === 'aitasks' && Number.isSafeInteger(aitask) && aitask > 0) {
     r.aitask = aitask
     const agent = q.get('agent')
-    if (agent && /^(audit|[1-9]\d{0,14})$/.test(agent)) r.agent = agent
+    if (agent && /^(oversight|[1-9]\d{0,14})$/.test(agent)) r.agent = agent
   }
   if (r.view === 'reports') {
     const report = Number(q.get('report'))

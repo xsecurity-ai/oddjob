@@ -2841,6 +2841,7 @@ export interface Mission {
   turns_used: number
   max_turns: number
   tokens_used: number
+  /** 0: no limit. */
   max_tokens: number
   waiting_on: number
   deadline: string
@@ -2859,7 +2860,7 @@ export interface Mission {
 export interface MissionAgent {
   /** Null until the task has been queued. */
   job_id: number | null
-  role: 'orchestrator' | 'planner' | 'worker'
+  role: 'orchestrator' | 'planner' | 'minion'
   title: string
   status: Job['status']
   reason: string | null

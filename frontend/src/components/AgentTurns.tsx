@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Alert, Box, ButtonBase, Collapse, Typography, alpha } from '@mui/material'
+import { Alert, Box, ButtonBase, Collapse, Link, Typography, alpha } from '@mui/material'
 import OkIcon from '@mui/icons-material/CheckCircleOutlined'
 import FailedIcon from '@mui/icons-material/ErrorOutlined'
 import type { AgentStep } from '../lib/api'
@@ -45,9 +45,7 @@ export function TurnBlock({ t, render }: { t: ChatTurn; render?: (t: ChatTurn) =
   }
   return (
     <Box sx={{ mt: 1.5, mr: 2 }}>
-      {t.steps?.filter((s) => s.kind === 'tool').map((s, i) => (
-        <ToolCall key={i} step={s} />
-      ))}
+      <ToolCalls steps={t.steps?.filter((s) => s.kind === 'tool') ?? []} />
       {t.error
         ? <Alert severity="error" variant="outlined" sx={{ fontSize: 11.5 }}>{t.error}</Alert>
         : <Box sx={{ p: 1.2, borderRadius: 1.5,
@@ -61,6 +59,25 @@ export function TurnBlock({ t, render }: { t: ChatTurn; render?: (t: ChatTurn) =
           </Box>}
     </Box>
   )
+}
+
+/** How many calls of a turn show before the rest are asked for. */
+const SHOWN = 8
+
+/** A turn's tool calls. A long run shows its last ones, so what the agent
+ *  said is not pushed off the screen. */
+function ToolCalls({ steps }: { steps: AgentStep[] }) {
+  const [all, setAll] = useState(false)
+  const hidden = steps.length > SHOWN ? steps.length - SHOWN : 0
+  const failed = steps.slice(0, hidden).filter(stepFailed).length
+  return <>
+    {hidden > 0 && <Link component="button" underline="hover" aria-expanded={all}
+      onClick={() => setAll(!all)} sx={{ fontSize: 11.5, mb: 0.6, display: 'block' }}>
+      {all ? 'Show fewer tool calls'
+        : `Show ${hidden} earlier tool calls${failed ? ` (${failed} failed)` : ''}`}
+    </Link>}
+    {steps.map((s, i) => (all || i >= hidden) && <ToolCall key={i} step={s} />)}
+  </>
 }
 
 /** A tool call on one line, with what it returned underneath. */

@@ -45,8 +45,10 @@ function Cards({ m, now }: { m: MissionDetail; now: number }) {
     <Box component="dl" sx={{ m: 0, display: 'flex', flexWrap: 'wrap', gap: 0.8, flexShrink: 0 }}>
       <Card label="Runtime" value={duration(seconds(m.created_at, m.finished_at, now))} />
       <Card label="Turns" value={`${m.turns_used} of ${m.max_turns}`} />
-      <Card label="Tokens" value={`${compact(m.tokens_used)} of ${compact(m.max_tokens)}`}
-        title={`${m.tokens_used.toLocaleString()} of ${m.max_tokens.toLocaleString()}`} />
+      <Card label="Tokens"
+        value={compact(m.tokens_used) + (m.max_tokens ? ` of ${compact(m.max_tokens)}` : '')}
+        title={m.tokens_used.toLocaleString()
+          + (m.max_tokens ? ` of ${m.max_tokens.toLocaleString()}` : ', no limit')} />
       {count('Targets scanned', m.scanned)}
       {count('Findings', m.findings)}
       {count('Critical', m.critical, SEVERITY_COLOR.critical)}

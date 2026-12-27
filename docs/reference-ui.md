@@ -107,7 +107,7 @@ The left rail is navigation and collapses to icons. The header shows the project
 Both choices are kept in your browser.
 
 **AI → Tasks** opens one task at `?aitask=<id>`. `&tab=` names its tab and
-`&agent=` the session shown: a job id, or `audit`. Without them it is the main
+`&agent=` the session shown: a job id, or `oversight`. Without them it is the main
 agent's session.
 
 ## Theme

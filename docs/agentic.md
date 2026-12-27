@@ -29,8 +29,8 @@ Everything is under **AI** in the sidebar: Tasks, Sessions, Waiting Approvals,
 Approval Rules, Lineage (how each finding came about), Coverage (what has not been
 looked at), Chat, Skills and Tools.
 
-Open a task to see who works on it: the main agent, its planner and its workers,
-each with its own conversation, and a read-only audit of what happened. Write to
+Open a task to see who works on it: the main agent, its planner and its minions,
+each with its own conversation, and Oversight, a read-only log of what happened. Write to
 an agent at work and it reads your note at its next turn; once it has ended, you
 continue its conversation as a chat. The tabs hold what came of the task:
 findings, retests, targets, lineage, held calls and the report.

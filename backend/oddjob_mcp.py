@@ -4970,7 +4970,7 @@ async def list_missions(project: str, limit: int = 20, offset: int = 0) -> Any:
 @tool(title="Get AI Task", agent_equivalent="get_mission")
 async def get_mission(project: str, mission_id: int) -> Any:
     """One AI Task: its report so far, its agents (orchestrator, planner,
-    workers), the Ghost tasks it queued, and the findings and hosts that
+    minions), the Ghost tasks it queued, and the findings and hosts that
     came of it.
     """
     task = await _req("GET", f"/api/agent/missions/{int(mission_id)}",

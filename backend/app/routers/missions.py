@@ -103,7 +103,7 @@ class MissionAgent(TokensOut):
     """One AI job of a task: the task's own (the orchestrator) or one that
     it started."""
     job_id: int | None = None
-    #: orchestrator | planner | worker
+    #: orchestrator | planner | minion
     role: str
     title: str
     status: str
@@ -374,7 +374,7 @@ async def _runs(session: AsyncSession, pr: Project, m: AgentMission,
 def _role(job: AgentJob, first: AgentJob) -> str:
     if job is first:
         return "orchestrator"
-    return "planner" if job.role == "planner" else "worker"
+    return "planner" if job.role == "planner" else "minion"
 
 
 @router.get("/{mission_id}/agents", response_model=list[MissionAgent])
@@ -382,7 +382,7 @@ async def mission_agents(mission_id: int,
                          pr: Project = Depends(require_project("readonly")),
                          session: AsyncSession = Depends(get_session)):
     """Who works on a task: its orchestrator first, then the planner and the
-    workers it started, each with its conversation and what it has used."""
+    minions it started, each with its conversation and what it has used."""
     m = await _mission(session, pr, mission_id)
     rows, runs = await _runs(session, pr, m)
     sums = (func.sum(LlmCall.prompt_tokens + LlmCall.cache_write_tokens),
@@ -481,7 +481,7 @@ async def mission_retests(mission_id: int,
             for i, v, h, t, s, verdict, when in rows]
 
 
-#: How many events one page of a task's audit has.
+#: How many events a task's oversight log shows.
 EVENT_ROWS = 500
 
 _CONTROL = {"job.pause": "paused it", "job.resume": "resumed it",

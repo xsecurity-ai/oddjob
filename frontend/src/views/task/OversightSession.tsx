@@ -8,10 +8,10 @@ import { message, when } from './format'
 const KIND: Record<MissionEvents['items'][number]['kind'], string> = {
   status: 'Status', approval: 'Approval', model: 'Model', task: 'Ghost task', control: 'Person',
 }
-const ROLE = { orchestrator: 'Orchestrator', planner: 'Planner', worker: 'Worker' }
+const ROLE = { orchestrator: 'Orchestrator', planner: 'Planner', minion: 'Minion' }
 
 /** What happened to the task, from records kept anyway. Nothing to write to. */
-export function AuditSession({ project, mission }: { project: string; mission: number }) {
+export function OversightSession({ project, mission }: { project: string; mission: number }) {
   const events = useQuery({
     queryKey: ['agent-missions', project, mission, 'events'],
     queryFn: () => api.missionEvents(project, mission),
@@ -20,7 +20,7 @@ export function AuditSession({ project, mission }: { project: string; mission: n
   const items = events.data?.items ?? []
   return <>
     <Box sx={{ px: 1.5, py: 1 }}>
-      <Typography component="h2" sx={{ fontWeight: 700, fontSize: 14 }}>System audit</Typography>
+      <Typography component="h2" sx={{ fontWeight: 700, fontSize: 14 }}>Oversight</Typography>
       <Typography sx={{ fontSize: 12, color: neon.muted }}>
         Status changes, approvals, model changes, Ghost tasks and what people did. Read only.
       </Typography>

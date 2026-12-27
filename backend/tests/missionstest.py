@@ -553,7 +553,7 @@ async def its_agents(m, pid, other, reader):
         s.add_all(threads)
         await s.flush()
         late = utcnow() + timedelta(hours=1)
-        runs = [AgentMission(project_id=pid, session_id=t.id, goal=t.title, kind="worker",
+        runs = [AgentMission(project_id=pid, session_id=t.id, goal=t.title, kind="minion",
                              status="waiting", reason="waiting for 1 Ghost task(s)",
                              max_turns=5, max_tokens=1000, turns_used=n, deadline=late,
                              next_run_at=late)
@@ -563,7 +563,7 @@ async def its_agents(m, pid, other, reader):
         kids = [AgentJob(project_id=pid, kind="mission", title=f"{role} job", role=role,
                          parent_id=lead.id, mission_id=run.id, status="sleeping",
                          queued_at=utcnow())
-                for role, run in zip(("planner", "worker"), runs, strict=True)]
+                for role, run in zip(("planner", "scout"), runs, strict=True)]
         stray = AgentJob(project_id=other, kind="mission", title="not this project's",
                          parent_id=lead.id, status="queued", queued_at=utcnow())
         s.add_all([*kids, stray])
@@ -595,19 +595,19 @@ async def its_agents(m, pid, other, reader):
                        decided_by="auto", decided_at=utcnow()))
         await s.commit()
         job_ids = [lead.id, *(k.id for k in kids)]
-        worker_thread = threads[1].id
+        minion_thread = threads[1].id
     st, agents = call(f"{base}/agents?project=ACME", token=reader)
-    check("then its planner and workers, and no other project's job",
+    check("then its planner and minions, whatever role those were given, and no other project's job",
           [(a["job_id"], a["role"]) for a in agents]
-          == list(zip(job_ids, ("orchestrator", "planner", "worker"), strict=True)), agents)
+          == list(zip(job_ids, ("orchestrator", "planner", "minion"), strict=True)), agents)
     check("each with its thread, turns and tokens",
           (agents[2]["thread"], agents[2]["turns"], agents[2]["tokens_in"],
-           agents[2]["tokens_cached"], agents[2]["tokens_out"]) == (worker_thread, 2, 11, 5, 2)
+           agents[2]["tokens_cached"], agents[2]["tokens_out"]) == (minion_thread, 2, 11, 5, 2)
           and (agents[0]["tokens_in"], agents[0]["tokens_out"]) == (22, 4), agents)
     d = get(mid)
-    check("critical and high are counted, its workers' too",
+    check("critical and high are counted, its minions' too",
           (d["findings"], d["critical"], d["high"], d["scanned"]) == (4, 1, 2, 2), d)
-    check("its workers are not tasks of their own",
+    check("its minions are not tasks of their own",
           {r.id for r in runs}.isdisjoint(
               x["id"] for x in call("/api/agent/missions?project=ACME", token=ADMIN)[1]))
     _, hosts = call(f"{base}/targets?project=ACME", token=reader)
@@ -622,7 +622,7 @@ async def its_agents(m, pid, other, reader):
           == [("a critical one", "fixed")], again)
     _, ev = call(f"{base}/events?project=ACME", token=reader)
     said = [e["text"] for e in ev["items"]]
-    check("its audit has states, model changes, approvals and tasks",
+    check("its oversight log has states, model changes, approvals and tasks",
           "model changed from local (one) to local (two)" in said
           and "run_skill denied automatically" in said
           and any("(nuclei_tech) done" in x for x in said)

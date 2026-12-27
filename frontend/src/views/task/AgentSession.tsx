@@ -13,7 +13,7 @@ import { Clamp } from './Clamp'
 import { Follow } from './Follow'
 import { compact, duration, message, seconds } from './format'
 
-const NAME = { orchestrator: 'Main agent', planner: 'Planner', worker: 'Worker' }
+const NAME = { orchestrator: 'Main agent', planner: 'Planner', minion: 'Minion' }
 
 type Used = Pick<MissionAgent, 'tokens_in' | 'tokens_cached' | 'tokens_out'>
 

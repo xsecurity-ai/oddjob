@@ -2844,7 +2844,7 @@ console.log('\n== the recorder: the plain-HTTP warning is said, not silenced =='
     check(`nor to another project`, !(key in switchProject(r, 'OTHER')))
   }
   const page = '/projects/ACME/aitasks'
-  for (const agent of ['7', 'audit']) {
+  for (const agent of ['7', 'oversight']) {
     const link = `${page}?tab=sessions&aitask=12&agent=${agent}`
     const r = parseRoute(page, link.slice(page.length))
     check(`agent=${agent} opens it`, r.agent === agent && r.aitask === 12, r)

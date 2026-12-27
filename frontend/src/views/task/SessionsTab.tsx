@@ -1,13 +1,13 @@
 import type { ReactNode } from 'react'
 import { Box, ButtonBase, Tooltip, Typography, alpha } from '@mui/material'
-import AuditIcon from '@mui/icons-material/ReceiptLongOutlined'
+import OversightIcon from '@mui/icons-material/ReceiptLongOutlined'
 import { JobStatusIcon } from '../../components/JobStatus'
 import type { MissionAgent } from '../../lib/api'
 import { neon } from '../../theme'
 import { AgentSession, TokenLine } from './AgentSession'
-import { AuditSession } from './AuditSession'
+import { OversightSession } from './OversightSession'
 
-const EMPTY = { planner: 'No planner yet.', worker: 'No workers yet.' } as const
+const EMPTY = { planner: 'No planner yet.', minion: 'No minions yet.' } as const
 
 function Group({ title, empty, children }: { title: string; empty?: string; children?: ReactNode }) {
   return <Box sx={{ mt: 1.2 }}>
@@ -41,21 +41,21 @@ export function SessionsTab({ project, mission, agents, now, agent, onAgent, can
   mission: number
   agents: MissionAgent[]
   now: number
-  /** A job id, `audit`, or null for the orchestrator. */
+  /** A job id, `oversight`, or null for the orchestrator. */
   agent: string | null
   onAgent: (agent: string | undefined) => void
   canWrite: boolean
 }) {
   const main = agents.find((a) => a.role === 'orchestrator')
-  const audit = agent === 'audit'
+  const oversight = agent === 'oversight'
   // An id that is not this task's falls back to the orchestrator.
   const shown = agents.find((a) => String(a.job_id) === agent) ?? main
   const row = (a: MissionAgent, title: string) => (
     <Row key={a.job_id ?? 'main'} icon={<JobStatusIcon status={a.status} />} id={a.job_id} title={title}
-      selected={!audit && a === shown}
+      selected={!oversight && a === shown}
       onClick={() => onAgent(a === main ? undefined : String(a.job_id))} />
   )
-  const group = (role: 'planner' | 'worker', title: string) => {
+  const group = (role: 'planner' | 'minion', title: string) => {
     const of = agents.filter((a) => a.role === role)
     return <Group title={of.length > 1 ? `${title} (${of.length})` : title}
       empty={of.length ? undefined : EMPTY[role]}>{of.map((a) => row(a, a.title))}</Group>
@@ -76,15 +76,15 @@ export function SessionsTab({ project, mission, agents, now, agent, onAgent, can
         </Box>
         <Group title="Orchestrator">{main && row(main, 'Main agent')}</Group>
         {group('planner', 'Planner')}
-        <Group title="System audit">
-          <Row icon={<AuditIcon sx={{ fontSize: 17, color: neon.muted }} />} title="Audit log"
-            selected={audit} onClick={() => onAgent('audit')} />
+        <Group title="Oversight">
+          <Row icon={<OversightIcon sx={{ fontSize: 17, color: neon.muted }} />} title="Oversight log"
+            selected={oversight} onClick={() => onAgent('oversight')} />
         </Group>
-        {group('worker', 'Workers')}
+        {group('minion', 'Minions')}
       </Box>
       <Box sx={{ ...pane, flex: 1, display: 'flex', flexDirection: 'column' }}>
-        {audit
-          ? <AuditSession project={project} mission={mission} />
+        {oversight
+          ? <OversightSession project={project} mission={mission} />
           : shown && <AgentSession key={shown.job_id ?? 'main'} project={project} agent={shown}
               now={now} canWrite={canWrite} />}
       </Box>
