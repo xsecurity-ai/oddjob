@@ -195,6 +195,24 @@ with hosts and ports and nothing else, so no plain `nmap` and no nuclei. It cann
 sign in to anything, replay requests, run proofs or read captured traffic, and it
 pauses when an action needs approval.
 
+## A task as a team
+
+Turn on **Standing orders → Let AI tasks work as a team** (`agentic_lead`, off
+by default). The task's own agent is then the orchestrator. It may start a
+planner, which reads what is known and proposes the order of work, and minions,
+each with one objective. Each has its own conversation on the task's page, where
+you can write to it.
+
+- A helper runs as the task does: the same owner, host or service, scope, rules,
+  approvals and guard. A planner sends nothing. No helper starts another.
+- At most 4 work at once and 12 are started per task. Their turns and tokens
+  count against the task's limits, and each takes an AI slot while it works.
+- Pausing or stopping the task pauses or stops them.
+- No agent approves a held call. A call a person denied to one agent of a task
+  is denied to all of them.
+- What one agent writes reaches another marked as data. A helper reports
+  findings, facts and open questions; treat them as claims until shown.
+
 ## Tasks on a target
 
 The robot icon beside a target, on **Targets** and on the target's own page, starts

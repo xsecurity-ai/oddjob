@@ -179,8 +179,12 @@ async def halted(session: AsyncSession, turn: Turn, *, lock: bool = False) -> st
     now = datetime.now(UTC)
     if row is None or row.status not in ACTIVE:
         return "the mission was stopped"
+    # Pausing a task holds its helpers too.
     if await session.scalar(select(AgentJob.paused_by).where(
-            AgentJob.mission_id == turn.mission_id).limit(1)):
+            or_(AgentJob.mission_id == turn.mission_id,
+                AgentJob.id.in_(select(AgentJob.parent_id).where(
+                    AgentJob.mission_id == turn.mission_id))),
+            AgentJob.paused_by.is_not(None)).limit(1)):
         return "a person paused this job"
     if row.lease_owner != turn.lease or row.lease_until is None or row.lease_until <= now:
         return "this worker no longer holds the mission"

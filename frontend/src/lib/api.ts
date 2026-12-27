@@ -75,6 +75,7 @@ export interface Project {
   auto_repo_scan: boolean
   auto_source_checks: boolean
   agentic_auto_edit: boolean
+  agentic_lead: boolean
   /** "off", or the lowest severity worth proving — the value is a
    *  floor, so "medium" covers medium, high and critical. */
   auto_poc: string

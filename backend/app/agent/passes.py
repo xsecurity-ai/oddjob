@@ -34,6 +34,7 @@ LAST = ("Challenge every place you concluded there was nothing. Say what would h
 _KEEPING = frozenset({
     "mission_complete", "sleep", "list_goals", "set_goal", "goal_met",
     "ghost_task_status", "list_ghost", "ghost_task_kinds", "whoami",
+    "list_agents", "steer_agent", "pause_agent", "resume_agent",
 })
 #: How a refused, held or failed call reads, framed or not.
 _NOT_RUN = re.compile(r'^\s*\{"error":', re.M)

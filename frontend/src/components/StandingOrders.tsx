@@ -269,11 +269,11 @@ function useStandingOrders(project: string) {
     + (jwt !== 'off' ? 1 : 0)
     + (on('agentic_testing') ? 1 : 0) + (on('agentic_auto_approve') ? 1 : 0)
     + (on('auto_repo_scan') ? 1 : 0) + (on('auto_source_checks') ? 1 : 0)
-    + (on('agentic_auto_edit') ? 1 : 0)
+    + (on('agentic_auto_edit') ? 1 : 0) + (on('agentic_lead') ? 1 : 0)
 
   return {
     agentic: on('agentic_testing'), autoApprove: on('agentic_auto_approve'),
-    autoEdit: on('agentic_auto_edit'),
+    autoEdit: on('agentic_auto_edit'), lead: on('agentic_lead'),
     admin: roleOn(project) === 'admin',
     // Loading only. A save in flight does NOT disable anything: the
     // point is that the control has already moved, and a second click
@@ -392,10 +392,11 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
  *  be read without the chrome around it. */
 export function StandingOrdersControls({ project }: { project: string }) {
   const { admin, busy, pending, save, on, nmap, aggressive, web, nuclei, poc,
-          sink, versionConfirm, aiTriage, agentic, autoApprove, autoEdit, jwt } = useStandingOrders(project)
+          sink, versionConfirm, aiTriage, agentic, autoApprove, autoEdit, lead, jwt } = useStandingOrders(project)
   const anyPending = ['kitchen_sink', 'auto_nmap', 'nmap_aggressive',
     'auto_web', 'auto_nuclei', 'auto_poc', 'auto_version_confirm', 'auto_triage',
-    'agentic_testing', 'agentic_auto_approve', 'agentic_auto_edit', 'auto_jwt', 'auto_xss',
+    'agentic_testing', 'agentic_auto_approve', 'agentic_auto_edit', 'agentic_lead',
+    'auto_jwt', 'auto_xss',
     'auto_repo_scan', 'auto_source_checks',
     ...CHECKS.map((s) => s.field), ...SWITCHES.map((s) => s.field)]
     .some(pending)
@@ -713,6 +714,22 @@ export function StandingOrdersControls({ project }: { project: string }) {
               slotProps={{ input: { 'data-order': 'agentic_auto_edit' } as object }}
               onChange={(e) => void save('agentic_auto_edit', e.target.checked,
                 `turn editing by agentic tasks ${e.target.checked ? 'on' : 'off'}`)} />
+          }
+          label="" />
+      </Row>
+      <Row label="Let AI tasks work as a team"
+        help={'An AI task may start a planner and minions, each with its own '
+          + 'conversation. They have no more rights than the task, and their '
+          + 'turns and tokens count against its limits. A team spends those '
+          + 'faster than one agent.'}>
+        <FormControlLabel
+          sx={{ m: 0 }}
+          control={
+            <Switch size="small" checked={lead}
+              disabled={!admin || busy}
+              slotProps={{ input: { 'data-order': 'agentic_lead' } as object }}
+              onChange={(e) => void save('agentic_lead', e.target.checked,
+                `turn AI task teams ${e.target.checked ? 'on' : 'off'}`)} />
           }
           label="" />
       </Row>

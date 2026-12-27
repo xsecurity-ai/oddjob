@@ -370,6 +370,8 @@ class GateContext:
     #: Why a call may never be made here, or None. Asked first, so such a call
     #: is refused rather than left waiting for a person.
     never: Callable[[str, dict], Awaitable[str | None]] | None = None
+    #: The threads of a task's team: what a person denied one, none may ask.
+    family: tuple[int, ...] = ()
     #: What `guard.refusal` has read for this turn, so it reads it once.
     known: dict = field(default_factory=dict, compare=False)
     #: Whose model is calling. An approval outside a thread is bound to them.
@@ -570,9 +572,13 @@ async def decide(tool_name: str, args: dict | None, *,
                 preview, f"Waiting because {held_by}. No auto-approval covers this.")))
         rule_id = need.id if need is not None else None
 
-        if ctx.sticky_denials:
+        if ctx.sticky_denials or ctx.family:
+            asked = lookup if not ctx.family else [
+                Approval.subject_key.in_(
+                    [subject_key(t, tool_name, rendered) for t in ctx.family]),
+                Approval.project_id == ctx.project_id]
             refused = (await s.execute(
-                select(Approval).where(*lookup, Approval.status == "denied",
+                select(Approval).where(*asked, Approval.status == "denied",
                                        Approval.decided_by == "human")
                 .limit(1))).scalars().first()
             if refused is not None:

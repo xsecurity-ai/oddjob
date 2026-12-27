@@ -199,6 +199,7 @@ class ProjectUpdate(BaseModel):
     auto_source_checks: bool | None = None
     #: Whether sessions may also edit and delete recorded target data.
     agentic_auto_edit: bool | None = None
+    agentic_lead: bool | None = None
     #: The named model connection this project is pinned to, and limits on
     #: its AI work. Set by a person; null clears.
     llm_connection_id: int | None = None
@@ -485,6 +486,7 @@ class ProjectOut(ProjectBase):
     auto_repo_scan: bool = False
     auto_source_checks: bool = False
     agentic_auto_edit: bool = False
+    agentic_lead: bool = False
     llm_connection_id: int | None = None
     agent_max_jobs: int | None = None
     agent_token_limit: int | None = None

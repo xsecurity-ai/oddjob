@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit, jobs
-from ..agent import missions, writeback
+from ..agent import missions, team, writeback
 from ..agent import sessions as agentic
 from ..db import get_session
 from ..models import (
@@ -213,11 +213,16 @@ async def list_jobs(project: str | None = None, status: str | None = None,
                     type: str | None = None,                     # noqa: A002
                     limit: int = Query(100, ge=1, le=500),
                     offset: int = Query(0, ge=0),
+                    helpers: bool = Query(
+                        False, description="List a task's planner and minions "
+                                           "too; they are on the task itself"),
                     user: User = Depends(get_current_user),
                     session: AsyncSession = Depends(get_session)):
     """AI work: queued, running, asleep and ended, newest first. Open work
     sorts above ended work."""
     conds = []
+    if not helpers:
+        conds.append(AgentJob.parent_id.is_(None))
     if project:
         conds.append(AgentJob.project_id == (await visible_project(
             session, user, project)).id)
@@ -267,6 +272,13 @@ async def _mission(session: AsyncSession, job: AgentJob) -> AgentMission | None:
                              populate_existing=True)
 
 
+async def _wake_helpers(session: AsyncSession, job: AgentJob) -> None:
+    """Pause and resume reach a task's helpers: have them look now."""
+    for _, m in await team.helpers(session, job.id):
+        if m.finished_at is None:
+            m.next_run_at = datetime.now(UTC)
+
+
 def _open(job: AgentJob) -> None:
     if job.status in jobs.ENDED:
         raise HTTPException(409, "this job has ended")
@@ -288,6 +300,7 @@ async def cancel(job_id: int, user: User = Depends(require_person),
             missions.finish(m, "stopped", f"stopped by {who}")
             await missions.cancel_queued(session, m.id)
             await writeback.mission_ended(session, m)
+            await team.on_end(session, m)
     await jobs.cancel_tree(session, job, who)
     return await _done(session, user, job, "cancel")
 
@@ -304,6 +317,7 @@ async def pause(job_id: int, user: User = Depends(require_person),
     job.paused_by = user.username
     if job.status != jobs.RUNNING:
         jobs.park(job, "paused", f"paused by {user.username}")
+    await _wake_helpers(session, job)
     return await _done(session, user, job, "pause")
 
 
@@ -321,6 +335,7 @@ async def resume(job_id: int, user: User = Depends(require_person),
         m.next_run_at = datetime.now(UTC)
     if job.status == "paused":
         jobs.park(job, "queued", "resumed")
+    await _wake_helpers(session, job)
     return await _done(session, user, job, "resume")
 
 
@@ -349,6 +364,8 @@ async def retry(job_id: int, user: User = Depends(require_person),
     job, _ = await _job(session, user, job_id, "user")
     if job.status not in ("failed", "cancelled"):
         raise HTTPException(409, "only failed or cancelled work is tried again")
+    if job.parent_id is not None:
+        raise HTTPException(409, "it belongs to a task; try that again instead")
     m = await _mission(session, job)
     if m is not None:
         if m.status == "denied":

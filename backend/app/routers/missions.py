@@ -13,7 +13,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import jobs, targetshare
-from ..agent import missions, passes, writeback
+from ..agent import missions, passes, team, writeback
 from ..agent import sessions as agentic
 from ..agent.missionctx import ACTIVE, _bare_target, writing_many
 from ..automation import KITCHEN_SINK
@@ -298,8 +298,10 @@ async def _family(session: AsyncSession, pr: Project,
 
 async def _mission(session: AsyncSession, pr: Project, mission_id: int,
                    lock: bool = False) -> AgentMission:
+    # A task's planner and minions are reached through it, not as tasks.
     q = select(AgentMission).where(AgentMission.id == mission_id,
-                                   AgentMission.project_id == pr.id)
+                                   AgentMission.project_id == pr.id,
+                                   AgentMission.kind != team.KIND)
     m = (await session.execute(q.with_for_update() if lock else q)).scalars().first()
     if m is None:
         raise HTTPException(404, f"no task {mission_id} on {pr.code}")
@@ -770,6 +772,7 @@ async def stop_mission(mission_id: int,
     elif m.status in ACTIVE:
         missions.finish(m, "stopped", f"stopped by {user.username}")
         await missions.cancel_queued(session, m.id)
+        await team.on_end(session, m)
         await writeback.mission_ended(session, m)
     await session.commit()
     await session.refresh(m)
