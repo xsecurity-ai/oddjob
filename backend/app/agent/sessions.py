@@ -117,9 +117,10 @@ READ = frozenset({
     "read_facts", "service_leads", "exploit_leads", "search_exploits",
     "get_cve", "list_known_software", "get_software_intel", "list_skills",
     "get_skill", "list_ghost", "ghost_task_kinds", "ghost_task_status",
+    "browse_result",
 })
 WRITE = frozenset({
-    "task_ghost", "run_skill", "replay_request", "record_fact", "add_note",
+    "task_ghost", "run_skill", "replay_request", "browse_page", "record_fact", "add_note",
     "add_finding", "add_logbook_entry", "add_exploration_step",
     "add_waf_observation",
 })
@@ -130,7 +131,7 @@ def session_on(host: str, service: str | None = None) -> str:
     where = host if not service else f"{host}, and only {service}, on it"
     confine = "" if not service else (
         "\nEverything else on this host is out of scope for this session: do "
-        "not queue work, replay a request, or report a finding against any "
+        "not queue work, replay a request, open a page, or report a finding against any "
         "other port or address on it.")
     return (f"""
 
@@ -269,6 +270,8 @@ def holds(tool_name: str, args: dict) -> str | None:
     """The built-in rule of a session: what a person approves before it goes."""
     if tool_name == "replay_request":
         return "the agentic session rule for hand-written requests"
+    if tool_name == "browse_page":
+        return "the agentic session rule for browser scripts"
     if (tool_name == "task_ghost"
             and str(args.get("kind") or "").strip().lower() in missionctx.SESSION_HELD):
         return "the agentic session rule for template and fuzzing scans"
@@ -281,11 +284,11 @@ async def never(tool_name: str, args: dict) -> str | None:
     from fastapi import HTTPException
 
     from ..routers.agents import _assert_task_in_scope
-    from ..routers.web import replay_never
+    from ..routers.web import browse_never, replay_never
     from .tools import task_args_of
 
     turn = missionctx.turn()
-    if turn is None or tool_name not in ("task_ghost", "replay_request"):
+    if turn is None or tool_name not in ("task_ghost", "replay_request", "browse_page"):
         return None
     async with SessionLocal() as s:
         m = await s.get(AgentMission, turn.mission_id)
@@ -294,6 +297,8 @@ async def never(tool_name: str, args: dict) -> str | None:
             if tool_name == "replay_request":
                 return await replay_never(s, turn, pr, args.get("web_id"),
                                           str(args.get("raw") or ""))
+            if tool_name == "browse_page":
+                return await browse_never(s, turn, pr, args)
             kind = str(args.get("kind") or "").strip().lower()
             task = task_args_of(args.get("targets"), args.get("ports"), args.get("args"))
             if not task:

@@ -647,6 +647,8 @@ TASK_KINDS: dict[str, str | None] = {
     #: which is the same shape `replay` uses.
     "poc": None,
     "replay": None,
+    #: One script of steps in a browser. Filed by `web.apply_browse`.
+    "browse": None,
     #: A recorded sign-in, replayed in a fresh browser on the ghost
     #: (ghost/internal/tasks/browser.go). `None` because there is no scan
     #: FILE: the verdict is `credsession.judge`'s and it is filed onto the
@@ -1932,6 +1934,8 @@ SCOPED_KINDS = tuple(k for k in TASK_KINDS if k not in ("install",))
 #: task queued through the generic routes could write them itself, so
 #: those routes must never queue one.
 OWN_ROUTE_KINDS: dict[str, str] = {
+    "browse": ("run a browser script with browse_page: "
+               "POST /api/web/browse"),
     "secret_validate": ("queue secret validation from the finding: "
                         "POST /api/vulns/{id}/secret/validate"),
     "repo_pull": ("pull a repository from its own record: "
@@ -2082,7 +2086,7 @@ _UNSET = object()
 #: argument the runner ignores, which reads to anyone later as though
 #: the setting applies there when it does not.
 UA_KINDS = ("nmap", "gobuster", "katana", "nuclei", "nuclei_dast", "httpx",
-            "screenshot", "params", "xss", "jwt_active", "graphql")
+            "screenshot", "params", "xss", "jwt_active", "graphql", "browse")
 
 
 def nmap_skip_discovery(args: dict) -> dict:
@@ -2354,7 +2358,7 @@ def _retryable(error: str) -> bool:
 #: edited POST twice because the first ghost's report was lost is a
 #: second real request at a client.
 #: `repo_pull` too: the person was told which address the provider would see.
-NO_REQUEUE_KINDS = ("replay", "repo_pull")
+NO_REQUEUE_KINDS = ("replay", "browse", "repo_pull")
 
 #: How a ghost reports a task that was in flight when the ghost ITSELF
 #: stopped (ghost/internal/agent/runstate.go, `interruptedMark`). Every
@@ -2745,9 +2749,20 @@ DISPATCH_BUSY = "busy"
 DISPATCH_ABSENT = "absent"
 
 
+def _refuses(a: Agent) -> set[str]:
+    """The kinds this ghost's last beat said its host cannot run now."""
+    try:
+        note = json.loads(a.last_dispatch or "{}")
+    except ValueError:
+        return set()
+    said = note.get("unaffordable") if isinstance(note, dict) else None
+    return set(said) if isinstance(said, list) else set()
+
+
 async def pick_ghost(session: AsyncSession, project_id: int,
                      only: int | None = None,
-                     host: str | None = None) -> tuple[Agent | None, str]:
+                     host: str | None = None,
+                     kind: str = "replay") -> tuple[Agent | None, str]:
     """The ghost to put one piece of interactive work on.
 
     -> (agent, where it stands) or (None, DISPATCH_ABSENT).
@@ -2798,8 +2813,14 @@ async def pick_ghost(session: AsyncSession, project_id: int,
     # EVERY replay: 35 on one engagement, pinned to a ghost that had
     # completed nothing and failed nothing, all sitting `awaiting`.
     # If none can (all of them predate saying), the old order stands.
-    able = [a for a in rows if _can_take(a, "replay")] or list(rows)
-    if host and await ipv6.Needs(session, project_id)("replay", {"host": host}):
+    able = [a for a in rows if _can_take(a, kind)]
+    if kind != "replay":
+        # Every build that has a kind this new also says which it has.
+        able = [a for a in able if a.runner_kinds is not None and kind not in _refuses(a)]
+        if not able:
+            return None, DISPATCH_ABSENT
+    able = able or list(rows)
+    if host and await ipv6.Needs(session, project_id)(kind, {"host": host}):
         able = [a for a in able if a.ipv6_ok] or able
     busy = {aid for (aid,) in (await session.execute(
         select(AgentTask.agent_id).where(
@@ -8686,13 +8707,15 @@ async def submit_result(task_id: int, body: ResultIn,
                 "vulns", action="update",
                 project=await _project_code(session, t.project_id))
 
-    if t.status == "done" and t.kind == "replay" and (t.output or "").strip():
-        from .web import apply_replay
+    if t.status == "done" and t.kind in ("replay", "browse") and (t.output or "").strip():
+        from .web import apply_browse, apply_replay
+        file = apply_browse if t.kind == "browse" else apply_replay
+        what = t.kind
         try:
-            rep = await apply_replay(session, t, actor=f"ghost:{a.name}")
+            rep = await file(session, t, actor=f"ghost:{a.name}")
             t.import_result = json.dumps(rep)
             await session.commit()
-            imported = {**(imported or {}), "replay": rep}
+            imported = {**(imported or {}), what: rep}
         except Exception:                        # noqa: BLE001
             # Never fail the submission over it: the raw exchange is on
             # the task either way, which is the evidence. And the
@@ -8709,15 +8732,15 @@ async def submit_result(task_id: int, body: ResultIn,
             # integer does not detach.
             tid = t.id
             await session.rollback()
-            log.warning("filing the replay result for task %s failed",
-                        tid, exc_info=True)
+            log.warning("filing the %s result for task %s failed",
+                        what, tid, exc_info=True)
             fresh = await session.get(AgentTask, tid)
             if fresh is not None:
                 fresh.import_result = json.dumps(
                     {"error": "could not be filed; see the server log"})
                 await session.commit()
             imported = {**(imported or {}),
-                        "replay": {"error": "could not be filed"}}
+                        what: {"error": "could not be filed"}}
 
     # A finished DNS lookup resolves itself, here, rather than waiting
     # for somebody to open the Targets page. Most of what one returns

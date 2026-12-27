@@ -62,6 +62,7 @@ flowchart LR
 | May this happen | `scopegate.py`, `scope.py`, `countrygate.py`, `roe.py`, `agent/gate.py` |
 | Reading tool output | `importers/`, `importwork.py` |
 | Ghost queue and follow-up work | `routers/agents.py`, `taskqueue.py`, `tasking.py`, `ipv6.py`, `automation.py` |
+| Browser scripts | `browse.py`, `routers/web.py`; on the Ghost `tasks/browse.go` |
 | Ghost trust | `agentcrypto.py` (identity), `agentseal.py` (encryption) |
 | Cloud Ghosts | `clouds.py`, `fleets/`, `cloudaws.py`, `autoscale.py` |
 | Ghost proxy | `proxyserver.py`, `proxyhub.py`, `socks.py`, `proxypolicy.py` |

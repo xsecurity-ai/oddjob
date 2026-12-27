@@ -50,7 +50,7 @@ WEB_CHECKS = ("params", "xss", "jwt", "jwt_active", "graphql")
 JWT_KINDS = ("jwt", "jwt_active")
 #: Every kind here that sends requests of its own, so the project's noise
 #: profile sets its rate at hand-over.
-PACED_KINDS = frozenset({"params", "xss", "jwt_active", "graphql", "smb_shares"})
+PACED_KINDS = frozenset({"params", "xss", "jwt_active", "graphql", "smb_shares", "browse"})
 
 #: How many tasks of one kind the standing orders keep waiting, and how
 #: many they start in a day. The settings page says both numbers.

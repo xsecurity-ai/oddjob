@@ -154,6 +154,9 @@ IMPACT: dict[str, str] = {
     #: to, and a client who wrote "no intrusive testing" did not mean
     #: "except by hand".
     "replay": "state_changing",
+    #: A script of steps in a browser. Without a click it only reads, but it
+    #: runs the page's own script, as `screenshot` does.
+    "browse": "state_changing",
     #: An operator-driven browser session held against an in-scope host
     #: (feat-11). The interactive, stateful sibling of `replay`: where
     #: replay sends one operator-crafted request, this holds a live,

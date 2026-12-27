@@ -12,8 +12,9 @@ UI is not looked at.
                      scripts, a login written into a task's own flags. The
                      login checks of nmap's curated set are left out, and
                      the result says so
-  * `replay_refusal` hand-written requests: only so many different logins for
-                     one form, and for one host, in a day
+  * `replay_refusal` hand-written requests, and the pages a browser script
+                     opens: only so many different logins for one form, and
+                     for one host, in a day
   * `in_script`      a proof script that names a guessing tool or word list
                      waits for a person
 
@@ -231,7 +232,7 @@ def left_out(kind: str, args: dict | None) -> str | None:
 
 # ---------------------------------------------------------------- any scanner
 #: A name that holds a password, a code or a community string.
-#: Whole names, and endings, once _norm has left only letters.
+#: Whole names, and endings, once norm has left only letters.
 _SECRET_WORDS = frozenset(
     ("pass", "pw", "psw", "pin", "code", "community", "mfa", "secret"))
 _SECRET_ENDS = (
@@ -257,13 +258,18 @@ _TOOLS = re.compile(
     r"seclists?/passwords|default-passwords)\b")
 
 
-def _norm(name: str) -> str:
+def norm(name: str) -> str:
     name = re.split(r"[.$:\[]", name.rstrip("]"))[-1]
     return re.sub(r"[^a-z]", "", name.lower())
 
 
 def _secret_name(name: str) -> bool:
     return name in _SECRET_WORDS or name.endswith(_SECRET_ENDS)
+
+
+def secret_name(name: str) -> bool:
+    """Whether a field of this name holds a password, a code or the like."""
+    return _secret_name(norm(name))
 
 
 def _user_name(name: str) -> bool:
@@ -323,7 +329,7 @@ def task_args(kind: str, args: dict | None) -> dict:
                          "a host belongs in Credentials; scans use it from "
                          "there")
     if kind != "nmap" and any(
-            _secret_name(_norm(m[1])) and (m[2] or m[3] or m[4])
+            _secret_name(norm(m[1])) and (m[2] or m[3] or m[4])
             for m in _PAIR.finditer(unquote_plus(" ".join(_agent_tokens(extra))))):
         raise LoginGuess("a scanner's flags hold a password")
     if kind == "shell" and _TOOLS.search(words):
@@ -372,7 +378,7 @@ def attempts(raw: str) -> set[tuple[str, str]]:
         secrets: dict[str, list[str]] = {}
         users: dict[str, list[str]] = {}
         for name, value in [*_pairs(m[2].partition("?")[2]), *_pairs(body.strip())]:
-            key = _norm(name)
+            key = norm(name)
             if _secret_name(key):
                 secrets.setdefault(key, []).append(value)
             elif _user_name(key):
@@ -382,6 +388,18 @@ def attempts(raw: str) -> set[tuple[str, str]]:
             out.add((where, _digest(*sorted(
                 (k, v[min(n, len(v) - 1)]) for k, v in both.items()))))
     return out
+
+
+def opened(urls: list[str]) -> str:
+    """The pages a browser script opens, as `attempts` reads requests."""
+    return "".join(f"GET {url.strip().replace(' ', '%20')} HTTP/1.1\r\n\r\n" for url in urls)
+
+
+def _sent(kind: str, doc: dict) -> str:
+    if kind == "browse":
+        from . import browse
+        return opened(browse.pages(str(doc.get("dest_url") or ""), doc.get("steps")))
+    return base64.b64decode(doc.get("raw_b64") or "").decode("utf-8", "replace")
 
 
 async def replay_refusal(session: AsyncSession, project_id: int, host: str,
@@ -396,15 +414,15 @@ async def replay_refusal(session: AsyncSession, project_id: int, host: str,
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                           {"k": f"login:{project_id}:{host}"})
     sent: set[tuple[str, str]] = set()
-    for args in (await session.execute(
-            select(AgentTask.args).where(
-                AgentTask.project_id == project_id, AgentTask.kind == "replay",
-                AgentTask.created_at >= datetime.now(UTC) - WINDOW))).scalars():
+    for kind, args in (await session.execute(
+            select(AgentTask.kind, AgentTask.args).where(
+                AgentTask.project_id == project_id,
+                AgentTask.kind.in_(("replay", "browse")),
+                AgentTask.created_at >= datetime.now(UTC) - WINDOW))).all():
         try:
             doc = json.loads(args or "{}")
             if str(doc.get("host", "")).lower() == host.lower():
-                sent |= attempts(base64.b64decode(
-                    doc.get("raw_b64") or "").decode("utf-8", "replace"))
+                sent |= attempts(_sent(kind, doc))
         except (ValueError, binascii.Error):
             continue
     total = sent | new

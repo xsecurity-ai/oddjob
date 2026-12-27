@@ -21,7 +21,8 @@ router = APIRouter(prefix="/api/skills", tags=["skills"])
 #: switch here would not keep anyone from reading them.
 GUIDES = ("oddjob-reports", "oddjob-software")
 #: Ghost task kinds that cannot be built from a host alone.
-NEEDS_INPUT = {"replay": "needs the request to send: queue it from a captured exchange"}
+NEEDS_INPUT = {"replay": "needs the request to send: queue it from a captured exchange",
+               "browse": "needs the page and the steps: use browse_page"}
 
 
 class SkillFiles(BaseModel):

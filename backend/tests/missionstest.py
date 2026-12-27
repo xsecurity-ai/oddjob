@@ -215,7 +215,7 @@ async def main():
     check("it waits on the task", m["status"] == "waiting" and m["waiting_on"] == 1, m)
     check("tokens are counted", m["tokens_used"] == 120, m["tokens_used"])
     check("no credential, replay, sweep or scope tool",
-          not SEEN["tools"] & {"get_finding_secret", "replay_request", "add_scope",
+          not SEEN["tools"] & {"get_finding_secret", "replay_request", "browse_page", "add_scope",
                                "enumerate_ghosts", "confirm_campaign", "enroll_ghost",
                                "validate_finding_secret"}, SEEN["tools"])
     check("it may say it is done", "mission_complete" in SEEN["tools"])

@@ -33,7 +33,7 @@ from urllib.parse import quote
 
 from sqlalchemy import or_, select, true
 
-from .. import katanaargs, redact, roe, tooldefs
+from .. import browse, katanaargs, redact, roe, tooldefs
 from ..models import (
     DISMISSED_TRIAGE,
     Credential,
@@ -81,6 +81,7 @@ ALWAYS = {
 }
 #: Held for some arguments only; see `_what`.
 SOMETIMES = frozenset({
+    "browse_page",
     "create_project", "delete_repository", "edit_contact",
     "edit_finding", "edit_listener", "edit_project", "edit_takeover",
     "enumerate_ghosts", "kill_ghosts", "cancel_ghost_tasks",
@@ -97,7 +98,7 @@ FEW = 10
 #: Kinds that carry a program or a whole request, put script into a page's
 #: parameters, or ask to be let in: with an unsigned token, or with a sign-in
 #: that has no name and no password.
-HELD_KINDS = frozenset({"shell", "install", "poc", "replay", "nuclei_dast",
+HELD_KINDS = frozenset({"shell", "install", "poc", "replay", "browse", "nuclei_dast",
                         "xss", "jwt_active", "smb_shares"})
 #: Task arguments that only say where to go and how fast.
 _PLAIN_ARGS = (redact.SHOWN_ARGS | set(katanaargs.DEFAULTS) | {
@@ -240,6 +241,10 @@ def _what(name: str, args: dict) -> str | None:
         if not raw and args.get("url"):
             return None                          # the MCP tool sends a plain GET
         return _request(raw)
+    if name == "browse_page":
+        # Without a click or a key the Ghost lets nothing but reads out.
+        return ("browser scripts that can change something"
+                if browse.acts(args.get("steps")) else None)
     if name == "create_project":
         return "the scope of a new project" if args.get("scope") else None
     if name == "edit_project":

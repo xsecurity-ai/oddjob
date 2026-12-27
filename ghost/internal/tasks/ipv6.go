@@ -49,7 +49,7 @@ var ipv6Kinds = map[string]bool{
 	"nmap": true, "masscan": true, "portscan": true, "httpx": true,
 	"nuclei": true, "nuclei_tech": true, "nuclei_confirm": true,
 	"nuclei_dast": true, "katana": true, "gobuster": true, "vhost": true,
-	"screenshot": true, "browser_replay": true, "replay": true, "testssl": true, "poc": true,
+	"screenshot": true, "browse": true, "browser_replay": true, "replay": true, "testssl": true, "poc": true,
 	"params": true, "xss": true, "jwt_active": true, "graphql": true, "smb_shares": true,
 }
 

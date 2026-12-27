@@ -193,13 +193,13 @@ func browserPath(args map[string]any) (string, string) {
 // whoever built that host, not for a task.
 func Unsupported() []string {
 	if exe, _ := browserPath(nil); exe == "" {
-		return []string{"screenshot", "xss"}
+		return []string{"browse", "screenshot", "xss"}
 	}
 	// See directOnly. A host with a proxy for only some names is left out
 	// too: the server has no other way to know which.
 	for _, scheme := range []string{"http", "https"} {
 		if directOnly(&neturl.URL{Scheme: scheme, Host: "host.invalid"}) != nil {
-			return []string{"xss"}
+			return []string{"browse", "xss"}
 		}
 	}
 	return nil

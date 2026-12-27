@@ -158,6 +158,48 @@ does not install a browser, so a host without one is not offered these tasks.
   a read-only project refuses it. The same goes for `nmap`, `nuclei` and `katana`.
 - Allow 512 MB for each task.
 
+## browse
+
+It runs one short script of steps in a new headless Chromium, for a page that needs
+JavaScript, a form or a multi-step flow. The assistant and MCP queue it with
+`browse_page` and read it with `browse_result`; the route is `POST /api/web/browse`.
+The ordinary task route refuses the kind.
+
+| Step | Fields |
+|---|---|
+| `goto` | `url`, a full URL |
+| `click` | `selector` |
+| `type`, `select` | `selector`, `value` |
+| `press` | `key`, a named key such as `Enter` |
+| `wait_for` | `selector` or `text`, `timeout_ms` |
+| `read` | `selector`, or the whole page |
+| `links`, `forms`, `screenshot` | none |
+
+A selector is CSS, or `text=Save` for a control by its exact text. There is no step
+for JavaScript, files or browser flags. A script has at most 25 steps, 120 seconds,
+150 requests and 3 screenshots, and stops at the first step that fails.
+
+The answer has each step, the last page's address, title, text and controls with
+selectors for the next script, console errors and the requests the page made.
+Up to 60 exchanges are saved under **Web** with the source `browse:<who>`, and
+screenshots with them, one for each URL.
+
+- **One origin.** A script stays on the scheme, host and port of its URL. Redirects,
+  frames, scripts, images and new windows elsewhere are blocked and listed.
+- **Read-only scripts send only GET and HEAD.** With `click`, `type`, `select` or
+  `press` a script can send anything, so for a model it
+  [waits for a person](reference-agent.md#the-server-stops-it).
+- **It never signs in.** It does not type into a password or code field, and a
+  request that carries one is not sent. The project's stored sign-in and headers are
+  not used either.
+- A browser runs the page's JavaScript, so it counts as **state-changing**, like
+  `screenshot`. Requests go out one at a time at the project's rate, so a page with
+  many files can take its whole time under a quiet noise profile.
+- It needs a Ghost from 0.22.1 with Chromium and a direct connection. An older one, or
+  one that goes out through `HTTP_PROXY`, is not given these tasks.
+- Allow 512 MB for each task. A task that failed is not sent to another Ghost.
+- Certificates are not checked. Content inside frames and shadow DOM is not read.
+
 ## Oddjob's own checks
 
 | Kind | What it checks | What it sends |

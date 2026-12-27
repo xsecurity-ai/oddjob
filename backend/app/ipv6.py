@@ -28,7 +28,7 @@ from .targetshare import in_project
 KINDS = frozenset({
     "nmap", "masscan", "portscan", "httpx", "nuclei", "nuclei_tech",
     "nuclei_confirm", "nuclei_dast", "katana", "gobuster", "vhost", "screenshot",
-    "browser_replay", "replay", "testssl", "poc",
+    "browse", "browser_replay", "replay", "testssl", "poc",
     "params", "xss", "jwt_active", "graphql", "smb_shares"})
 
 #: How long a task stays out of the queue window of Ghosts without IPv6.

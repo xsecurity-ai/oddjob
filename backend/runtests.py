@@ -64,6 +64,8 @@ SUITES = [
     # The Ghost's own checks: what they are run against, the token
     # hand-over, their importer and their standing orders.
     "tests/webscanstest.py",
+    # Browser scripts: who may run one, where, and what is kept.
+    "tests/browsetest.py",
     "tests/apitest.py",
     # A real server and MCP: the desktop recorder over HTTP and the three
     # recording tools, including finish+save as the dialog sends them.
