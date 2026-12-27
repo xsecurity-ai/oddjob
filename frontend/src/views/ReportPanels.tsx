@@ -262,7 +262,7 @@ export function HistoryPanel({ report, canWrite, onRestore }: {
 /** A line diff. LCS over lines, which is right for a document and fast
  *  enough at a few thousand lines; anything longer is said to be too long
  *  rather than freezing the tab. */
-export function diffLines(a: string, b: string) {
+function diffLines(a: string, b: string) {
   // `''.split('\n')` is `['']` -- one empty line. That is right for a
   // document whose first line is blank and WRONG for an absent one:
   // diffing the first revision against nothing would report a deleted

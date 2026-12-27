@@ -201,8 +201,8 @@ export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 
                              // the window survives a refresh.
                              'agent'] as const
 
-export type GlobalView = (typeof GLOBAL_VIEWS)[number]
-export type ScopedView = (typeof SCOPED_VIEWS)[number]
+type GlobalView = (typeof GLOBAL_VIEWS)[number]
+type ScopedView = (typeof SCOPED_VIEWS)[number]
 export type View = GlobalView | ScopedView
 
 const GLOBAL: ReadonlySet<string> = new Set(GLOBAL_VIEWS)
@@ -220,10 +220,10 @@ function asView(s: string): View | null {
  *  everything: with no project chosen, "which engagement" is the
  *  question, and a grid of 4,600 hosts from nine clients is not an
  *  answer to it. */
-export const ROOT_VIEW = 'projects'
+const ROOT_VIEW = 'projects'
 
 /** Where `/projects/ACME` lands — a project's own default view. */
-export const DEFAULT_VIEW = 'targets'
+const DEFAULT_VIEW = 'targets'
 
 function clean(s: string): string {
   return decodeURIComponent(s || '').trim()

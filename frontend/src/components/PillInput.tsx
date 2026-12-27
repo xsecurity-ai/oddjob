@@ -109,7 +109,7 @@ export type Analyse = (lines: string[]) => Pill[]
 
 /** One entry per line: what the scope endpoints parse. A leading `!` and
  *  a space after it belong to the entry, so whitespace cannot split. */
-export const BY_LINE = /\n/
+const BY_LINE = /\n/
 /** Newlines, commas, semicolons or spaces: what the enumerate endpoints
  *  parse, and what a list pasted out of a chat message looks like. */
 export const BY_ANY = /[\s,;]+/
@@ -477,24 +477,4 @@ function PillChip({ pill, accent, onDelete }: {
   // with something to say get one. The rest already show their kind.
   if (!say) return chip
   return <Tooltip placement="top" title={say}>{chip}</Tooltip>
-}
-
-/** Marks the second and later occurrence of an entry.
- *
- *  `identity` is what the server would store, not what was typed, because
- *  that is what it deduplicates on: `203.0.113.5/24` and `203.0.113.0/24`
- *  are one entry to `classify_many` and look like two here. Where an
- *  analyser has no canonical form to offer, the raw text is the identity
- *  and near-duplicates simply go unmarked — under-reporting a duplicate
- *  is a missing hint, over-reporting one is a lie about what will be
- *  stored.
- */
-export function markDuplicates(pills: Pill[], identity: (p: Pill, i: number) => string): Pill[] {
-  const seen = new Set<string>()
-  return pills.map((p, i) => {
-    const key = identity(p, i)
-    if (seen.has(key)) return { ...p, duplicate: true }
-    seen.add(key)
-    return p
-  })
 }

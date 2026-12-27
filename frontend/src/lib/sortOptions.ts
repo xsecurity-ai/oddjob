@@ -25,7 +25,7 @@ export function sorted<T>(items: T[], key: (x: T) => string): T[] {
 export const sortedStrings = (items: string[]): string[] => sorted(items, (x) => x)
 
 /** Option lists whose order carries meaning and must survive untouched. */
-export const RANKED = new Set([
+const RANKED = new Set([
   'critical', 'high', 'medium', 'low', 'info',   // severity
   'admin', 'user', 'readonly', 'viewer',         // role hierarchy
   'starttls', 'tls', 'none',                     // most-secure first

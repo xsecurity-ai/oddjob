@@ -34,7 +34,6 @@ import { filterRows, sortRows } from '../src/lib/tableOps'
 import { byWorstFirst, collapse } from '../src/components/VulnRollupPanel'
 import { maybeSorted, sortedStrings, isRanked } from '../src/lib/sortOptions'
 import { THEMES } from '../src/palettes'
-import { readChoice } from '../src/lib/useStoredChoice'
 import { coalesceDelay, touches } from '../src/lib/useLive'
 import { parse as parseRoute, build as buildRoute, isAlias, wireFilterOk,
          SCOPED_VIEWS, GLOBAL_VIEWS, switchView, switchProject, settleNext } from '../src/lib/route'
@@ -1201,28 +1200,6 @@ for (const [ms, short, long] of [
   check(`elapsed(${ms}) is ${short}`, elapsed(ms) === short)
   check(`elapsedLong(${ms}) is "${long}"`, elapsedLong(ms) === long)
 }
-
-
-console.log('\n== a remembered tab choice ==')
-// The Vulns tab survives a reload. The failure worth testing is not
-// "does it come back" but what happens when the stored value is one
-// the code no longer knows: a renamed or removed tab leaves its old
-// name in localStorage, and selecting it would render an empty view
-// that a reload cannot clear, because the bad value is what gets
-// read back every time.
-{
-  const TABS = ['all', 'secrets'] as const
-  check('a stored tab is restored',
-        readChoice('secrets', TABS, 'all') === 'secrets')
-  check('nothing stored yet falls back',
-        readChoice(null, TABS, 'all') === 'all')
-  check('a tab that no longer exists falls back rather than sticking',
-        readChoice('vulnerabilities', TABS, 'all') === 'all')
-  check('and so does junk',
-        readChoice('', TABS, 'all') === 'all'
-        && readChoice('__proto__', TABS, 'all') === 'all')
-}
-
 
 
 // --------------------------------------------- rollup detail ordering

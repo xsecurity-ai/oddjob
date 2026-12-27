@@ -77,7 +77,7 @@ export const blankCloudDraft = (provider: CloudProvider = 'aws'): CloudDraft => 
   autoscale_min: '1', autoscale_max: '',
 })
 
-export const draftFromAccount = (a: CloudAccount): CloudDraft => ({
+const draftFromAccount = (a: CloudAccount): CloudDraft => ({
   provider: a.provider as CloudProvider,
   tenant_id: a.tenant_id ?? '', subscription_id: a.subscription_id ?? '',
   gcp_project: a.gcp_project ?? '',
@@ -325,7 +325,7 @@ export function CloudAccountFields({ value, onChange, secretSet, disabled }: {
 
 /** A short list of common AWS regions to seed the autoscale-regions picker.
  *  It is freeSolo, so any region the account has enabled can still be typed. */
-export const COMMON_AWS_REGIONS = [
+const COMMON_AWS_REGIONS = [
   'us-east-1', 'us-east-2', 'us-west-1', 'us-west-2',
   'ca-central-1', 'eu-west-1', 'eu-west-2', 'eu-central-1',
   'ap-south-1', 'ap-southeast-1', 'ap-southeast-2', 'ap-northeast-1',
@@ -335,9 +335,9 @@ export const COMMON_AWS_REGIONS = [
 /** The least the key needs. The policy is lib/awsPolicy.json, and
  *  backend/tests/test_cloud_policy.py holds docs/cloud-permissions.md to
  *  the same one. */
-export const CLOUD_IAM_POLICY = JSON.stringify(awsPolicy, null, 2)
+const CLOUD_IAM_POLICY = JSON.stringify(awsPolicy, null, 2)
 /** On top of it, only while "Give new ghosts IPv6" is on. */
-export const CLOUD_IAM_POLICY_IPV6 = JSON.stringify(awsPolicyIpv6, null, 2)
+const CLOUD_IAM_POLICY_IPV6 = JSON.stringify(awsPolicyIpv6, null, 2)
 
 function AccessResult({ r }: { r: CloudAccessTest }) {
   return (

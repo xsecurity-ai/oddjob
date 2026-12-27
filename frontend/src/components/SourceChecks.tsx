@@ -194,7 +194,7 @@ function ChecksDialog({ project, onClose }: { project: string; onClose: () => vo
 }
 
 /** One check: read a built-in one, write or review one of the project's own. */
-export function CheckDialog({ project, slug, admin, onClose }: { project: string; slug: string; admin: boolean; onClose: () => void }) {
+function CheckDialog({ project, slug, admin, onClose }: { project: string; slug: string; admin: boolean; onClose: () => void }) {
   const q = useQuery({ queryKey: ['source-check', project, slug], queryFn: () => api.get(project, slug), enabled: !!slug, refetchOnWindowFocus: false })
   const [typed, setTyped] = useState<string | null>(slug ? null : NEW_CHECK)
   const text = typed ?? q.data?.definition ?? ''

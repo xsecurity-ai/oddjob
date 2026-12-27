@@ -6,7 +6,7 @@ import { api, type EntityKind } from './api'
  * creation — host and port are join keys, and bulk-rewriting them would
  * silently re-point child rows at a different asset.
  */
-export type FieldType = 'text' | 'number' | 'bool' | 'tristate' | 'select' | 'multiline'
+type FieldType = 'text' | 'number' | 'bool' | 'tristate' | 'select' | 'multiline'
 
 export interface FieldSpec {
   name: string

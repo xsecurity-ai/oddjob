@@ -87,7 +87,7 @@ export interface LineageOut {
 }
 
 /** An open direction, mirroring backend `schemas.FrontierIntent`. */
-export interface FrontierIntent {
+interface FrontierIntent {
   node_id: number
   title: string
   session_id: number | null
@@ -98,7 +98,7 @@ export interface FrontierIntent {
 }
 
 /** An in-scope host with no fact/finding yet (`schemas.FrontierAsset`). */
-export interface FrontierAsset {
+interface FrontierAsset {
   host: string
   target_id: number
   intents: number
@@ -107,7 +107,7 @@ export interface FrontierAsset {
 }
 
 /** A host whose only attempts were inconclusive (`schemas.FrontierFact`). */
-export interface FrontierFact {
+interface FrontierFact {
   host: string
   target_id: number
   inconclusive_facts: number

@@ -11,22 +11,22 @@ export interface ResearchArtifact {
   id: string; filename: string; description: string; content: string
   added_by: string; added_at: string
 }
-export interface Interpretation {
+interface Interpretation {
   matcher: string; knowledge: VersionKnowledge; confidence: number | null
   confidence_basis: string; reasoning: string
 }
-export interface VersionTemplate {
+interface VersionTemplate {
   id: string; name: string; revision: string; yaml: string
   description: string; source_url: string
   interpretations: Interpretation[]; validation: string
   submitted_by: string; submitted_at: string
 }
-export interface VersionRun {
+interface VersionRun {
   id: string; template_id: string; outcome: 'matched' | 'no_match' | 'could_not_test'
   matchers: string[]; extracted_values: string[]; output: string; conclusion: string
   ran_at: string; artifact_ids: string[]
 }
-export interface VersionAssessment {
+interface VersionAssessment {
   id: string; run_id: string; matcher: string; limitations: string
 }
 export interface RelatedLink {
@@ -42,10 +42,10 @@ export const DOCUMENTATION_LABELS = {
   documented: 'Documented', not_applicable: 'Not applicable',
 } as const
 export type DocumentationStatus = keyof typeof DOCUMENTATION_LABELS
-export interface Documentation {
+interface Documentation {
   status: DocumentationStatus; notes: string; updated_by: string; updated_at: string | null
 }
-export interface SoftwareEvidence {
+interface SoftwareEvidence {
   id: string; title: string; kind: 'observation' | 'inference' | 'operator_report'
   source: string; claim: string; detail: string; recorded_at: string
 }

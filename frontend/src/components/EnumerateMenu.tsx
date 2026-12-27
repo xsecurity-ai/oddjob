@@ -61,7 +61,7 @@ function Blocked({ label, why, icon }: {
  *  to say which: enrolling a scanner is a different job from starting
  *  one that already exists. "No agents" for both would send somebody to
  *  the wrong screen. */
-export function noAgentReason(live: number, enrolled: number): string {
+function noAgentReason(live: number, enrolled: number): string {
   if (live > 0) return ''
   if (!enrolled) {
     return 'No Ghost agent is enrolled on this project, so there is '

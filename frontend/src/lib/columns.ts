@@ -22,21 +22,21 @@
  */
 import type { ReactNode } from 'react'
 
-export type RowId = string | number
+type RowId = string | number
 
 /** How a row is keyed, when `id` will not do. */
 export type RowIdGetter<R = any> = (row: R) => RowId
 
-export type ColumnType =
+type ColumnType =
   | 'string' | 'number' | 'boolean' | 'singleSelect' | 'date' | 'dateTime'
 
-export type Align = 'left' | 'center' | 'right'
+type Align = 'left' | 'center' | 'right'
 
 /** Row height. The names are the ones already in saved view state. */
 export type Density = 'compact' | 'standard' | 'comfortable'
 
 /** What a column hands its `renderCell`. */
-export interface CellParams<R = any> {
+interface CellParams<R = any> {
   /** What the column shows, after `valueGetter` has had it. */
   value: any
   row: R
@@ -82,7 +82,7 @@ export interface ColumnDef<R = any> {
   headerAlign?: Align
 }
 
-export interface SortItem {
+interface SortItem {
   field: string
   sort?: 'asc' | 'desc' | null
 }
@@ -149,7 +149,7 @@ const PRESENCE: Operator[] = [
   { value: 'isNotEmpty', label: 'is not empty' },
 ]
 
-export const TEXT_OPERATORS: Operator[] = [
+const TEXT_OPERATORS: Operator[] = [
   { value: 'contains', label: 'contains', needsValue: true },
   { value: 'doesNotContain', label: 'does not contain', needsValue: true },
   { value: 'equals', label: 'equals', needsValue: true },
@@ -166,7 +166,7 @@ export const TEXT_OPERATORS: Operator[] = [
   { value: 'isAnyOf', label: 'is any of', needsValue: true, list: true },
 ]
 
-export const NUMBER_OPERATORS: Operator[] = [
+const NUMBER_OPERATORS: Operator[] = [
   { value: '=', label: '=', needsValue: true },
   { value: '!=', label: '≠', needsValue: true },
   { value: '>', label: '>', needsValue: true },
@@ -192,13 +192,13 @@ export const NUMBER_OPERATORS: Operator[] = [
  * `alive` — up, down, never probed — that is a genuinely different
  * answer from `false`.
  */
-export const BOOLEAN_OPERATORS: Operator[] = [
+const BOOLEAN_OPERATORS: Operator[] = [
   { value: 'is', label: 'is', needsValue: true },
   { value: 'not', label: 'is not', needsValue: true },
   ...PRESENCE,
 ]
 
-export const SELECT_OPERATORS: Operator[] = [
+const SELECT_OPERATORS: Operator[] = [
   { value: 'is', label: 'is', needsValue: true },
   { value: 'not', label: 'is not', needsValue: true },
   ...PRESENCE,

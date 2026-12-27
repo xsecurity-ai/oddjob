@@ -22,7 +22,7 @@ import { DEFAULT_THEME, byId, type ThemeDef } from './palettes'
 export const neon = { ...byId(DEFAULT_THEME).palette }
 
 /** The whole active theme definition, not just its colors. */
-export let active: ThemeDef = byId(DEFAULT_THEME)
+let active: ThemeDef = byId(DEFAULT_THEME)
 
 /** A module-level object built from the palette. Modules load before the saved
  *  theme is applied, so one written as a plain literal keeps the default

@@ -80,7 +80,7 @@ const subjectPills: Analyse = (lines) => {
 }
 
 /** Mirrors the server's own parsing: one per line, or comma separated. */
-export function parseSubjects(raw: string): string[] {
+function parseSubjects(raw: string): string[] {
   const out: string[] = []
   const seen = new Set<string>()
   for (const piece of (raw || '').split(/[\s,;]+/)) {

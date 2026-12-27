@@ -54,7 +54,7 @@ export interface TableState {
 export const MIN_WIDTH = 48
 export const MAX_WIDTH = 1200
 
-export function clampWidth(px: number): number {
+function clampWidth(px: number): number {
   return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(px)))
 }
 
@@ -65,7 +65,7 @@ export function clampWidth(px: number): number {
 const VERSION = 1
 const KEY = (id: string) => `oddjob.table.v${VERSION}.${id}`
 
-export function load(id: string): Partial<TableState> | null {
+function load(id: string): Partial<TableState> | null {
   try {
     const raw = window.localStorage.getItem(KEY(id))
     return raw ? (JSON.parse(raw) as Partial<TableState>) : null

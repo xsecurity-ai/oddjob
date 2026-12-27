@@ -20,7 +20,6 @@ import {
 import { fate, sayTrashed, useRetention } from '../lib/trash'
 import { neon, themed } from '../theme'
 import { iconSx, TYPE } from './reportStyles'
-import { SHARE } from './ReportsView'
 
 /**
  * The Reports view's parts: the row menu, the inline "new report" strip,
@@ -797,5 +796,3 @@ export function LoadError({ e }: { e: unknown }) {
     </Alert>
   )
 }
-
-export { SHARE }

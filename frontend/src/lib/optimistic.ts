@@ -56,7 +56,7 @@ export type Notify = (n: { severity: NoticeSeverity; message: string }) => void
  *  leave a control showing a value nobody has confirmed. The request
  *  may still land after this — the settle refetch is what then shows
  *  what actually happened. */
-export const DEFAULT_TIMEOUT_MS = 20_000
+const DEFAULT_TIMEOUT_MS = 20_000
 
 export interface RunOptions<V, R> {
   /** One control's identity. Two controls must never share one, and
@@ -149,7 +149,7 @@ export function failureReason(err: unknown): string {
   return String(err)
 }
 
-export class TimeoutError extends Error {
+class TimeoutError extends Error {
   constructor(ms: number) {
     super(`no answer after ${ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`}`)
     this.name = 'TimeoutError'
