@@ -144,7 +144,7 @@ async def overview(project: str | None = None,
         select(Target.id, Target.project_id, Target.host, Target.hacked,
                TargetAddress.id, TargetAddress.address,
                TargetAddress.geo_latitude, TargetAddress.geo_longitude,
-               TargetAddress.geo_country)
+               TargetAddress.geo_country, TargetAddress.geo_accuracy_km)
         .join(target_address_links, target_address_links.c.target_id == Target.id)
         .join(TargetAddress, TargetAddress.id == target_address_links.c.address_id)
         .where(TargetAddress.geo_latitude.is_not(None))).limit(20000))).all()
@@ -164,7 +164,7 @@ async def overview(project: str | None = None,
     reached: set[tuple[int, str]] = set()
     points: dict[tuple[float, float], dict] = {}
     counted: set[int] = set()
-    for tid, pid, host, hacked, aid, address, lat, lon, country in located:
+    for tid, pid, host, hacked, aid, address, lat, lon, country, off in located:
         found = bool(hacked) or tid in with_findings
         for member in (pid, *shares.get(tid, ())):
             for name in (host, address):
@@ -175,7 +175,11 @@ async def overview(project: str | None = None,
         if key not in points and len(points) >= MAX_POINTS:
             continue
         p = points.setdefault(key, {"lat": key[0], "lon": key[1], "country": country,
-                                    "hosts": [], "count": 0, "found": False})
+                                    "hosts": [], "count": 0, "found": False,
+                                    "accuracy_km": None})
+        if off:
+            # The least certain of them, and never closer than the rounding above.
+            p["accuracy_km"] = max(p["accuracy_km"] or 8, off)
         if aid not in counted:          # one address may carry many names
             counted.add(aid)
             p["count"] += 1
