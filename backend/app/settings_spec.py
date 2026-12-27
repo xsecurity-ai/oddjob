@@ -394,6 +394,19 @@ SPEC = [
      "help": "After this long the finding is published as 'could not "
              "validate: needs approval'."},
 
+    {"key": "agent.max_parallel_jobs", "group": "Agent",
+     "label": "Maximum parallel agent tasks", "type": "number", "default": 6,
+     "help": "AI jobs running at once, across every project and kind. One of "
+             "them is kept for chat. The rest wait in AI, Tasks."},
+    {"key": "agent.token_limit", "group": "Agent",
+     "label": "Token limit per 30 days, whole site (0 for none)",
+     "type": "number", "default": 0,
+     "help": "Once used, no more AI work starts until it is raised or time passes."},
+    {"key": "agent.cost_limit", "group": "Agent",
+     "label": "Cost limit per 30 days, whole site (0 for none)",
+     "type": "number", "default": 0,
+     "help": "Counted from the prices set on named model connections."},
+
     {"key": "agent.provider", "group": "Agent", "label": "Provider",
      "type": "select", "options": ["anthropic", "openai", "local"],
      "default": "anthropic",
@@ -713,6 +726,7 @@ BY_KEY = {s["key"]: s for s in SPEC}
 PERSON_ONLY = {"agent.allow_writes", "agent.egress_enforce",
                "slack.chat_write_projects", "audit.retain_days",
                "agent.poc_approval", "agent.poc_approval_days",
-               "trash.retention_days"}
+               "trash.retention_days", "agent.max_parallel_jobs",
+               "agent.token_limit", "agent.cost_limit"}
 SECRET_KEYS = {s["key"] for s in SPEC if s["type"] == "secret"}
 GROUPS = list(dict.fromkeys(s["group"] for s in SPEC))

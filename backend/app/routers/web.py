@@ -778,6 +778,33 @@ async def replay(web_id: int, body: ReplayIn,
                                store_port=orig.port)
 
 
+async def replay_never(session: AsyncSession, turn, project: Project, web_id,
+                       raw: str) -> str | None:
+    """Why an unattended turn may never send `raw` in place of this exchange.
+    Read before the call can wait for a person; `_queue_replay` asks again."""
+    row = (await session.execute(
+        select(WebAddress.scheme, Target).join(Target, Target.id == WebAddress.target_id)
+        .where(WebAddress.id == (web_id if isinstance(web_id, int) else 0),
+               in_project(project.id)))).first()
+    if row is None:
+        return f"no exchange {web_id} in this engagement"
+    scheme, target = row
+    header = re.search(r"(?im)^host:[ \t]*([^\r\n]*?)[ \t]*\r?$", raw)
+    named = _HOST_PORT.fullmatch(header.group(1) if header else target.host)
+    if named is None:
+        return "the Host header is not a bare host or host:port"
+    host = named.group("host").strip("[]")
+    port = named.group("port")
+    dial = int(port) if port else 443 if scheme == "https" else 80
+    if why := (missionctx.replay_forbidden(turn, target.host, None)
+               or missionctx.replay_forbidden(turn, host, dial)
+               or roe.refusal(project, "replay")):
+        return why
+    await assert_allowed(session, project.id, host, "replaying to",
+                         ip=target.ip_addresses)
+    return await loginguess.replay_refusal(session, project.id, host, raw)
+
+
 @router.post("/replay", response_model=ReplayOut)
 async def replay_url(body: ReplayUrlIn, project: str = Query(...),
                      pr: Project = Depends(require_project("user")),

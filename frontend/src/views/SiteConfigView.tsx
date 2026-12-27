@@ -10,6 +10,7 @@ import { api, type SettingSpec } from '../lib/api'
 import { PurgeWarning, RetentionField } from '../components/RetentionField'
 import { neon, glow } from '../theme'
 import { ConfigSections } from '../components/ConfigSections'
+import { ModelConnectionsCard } from '../components/ModelConnectionsCard'
 import { CloudAccountEditor } from '../components/CloudAccountPanel'
 import { AutoscalingPanel } from '../components/AutoscalingPanel'
 import { maybeSorted } from '../lib/sortOptions'
@@ -353,6 +354,7 @@ export function SiteConfigView() {
                            onChange={(e) => setTestTo(e.target.value)}
                            placeholder="your own address" />
               ))}
+              {g === 'Agent' && <ModelConnectionsCard />}
               {g === 'Agent' && <RemediationPanel />}
               {g === 'Slack' && <SlackBotPanel />}
               {g === 'Identity' && gateBar('google')}

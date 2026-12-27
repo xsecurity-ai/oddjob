@@ -257,7 +257,7 @@ async def _judge(pid: int, vid: int) -> str:
         "Its output:\n" + untrusted.frame(output),
     ])
     try:
-        reply, call = await _ask(b, system=JUDGE, body=body)
+        reply, call = await _ask(b, system=JUDGE, body=body, work="validation")
     except Exception as e:                       # noqa: BLE001
         await _model_failed(pid, vid, e, evidence=output)
         return "error"

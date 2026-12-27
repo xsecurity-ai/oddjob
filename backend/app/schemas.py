@@ -199,6 +199,12 @@ class ProjectUpdate(BaseModel):
     auto_source_checks: bool | None = None
     #: Whether sessions may also edit and delete recorded target data.
     agentic_auto_edit: bool | None = None
+    #: The named model connection this project is pinned to, and limits on
+    #: its AI work. Set by a person; null clears.
+    llm_connection_id: int | None = None
+    agent_max_jobs: int | None = Field(None, ge=0, le=1000)
+    agent_token_limit: int | None = Field(None, ge=0)
+    agent_cost_limit: float | None = Field(None, ge=0)
     #: Extra content-discovery paths, one per line. Appended to the
     #: agent's wordlist, never replacing it.
     url_wordlist: str | None = None
@@ -479,6 +485,10 @@ class ProjectOut(ProjectBase):
     auto_repo_scan: bool = False
     auto_source_checks: bool = False
     agentic_auto_edit: bool = False
+    llm_connection_id: int | None = None
+    agent_max_jobs: int | None = None
+    agent_token_limit: int | None = None
+    agent_cost_limit: float | None = None
     url_wordlist: str | None = None
     user_agent: str | None = None
     #: Reported so the checkbox shows the state the server holds. When

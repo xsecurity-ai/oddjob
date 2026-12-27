@@ -21,6 +21,7 @@ rather than a skill that silently never fires.
 """
 from __future__ import annotations
 
+import functools
 import pathlib
 from dataclasses import dataclass, field
 
@@ -56,7 +57,7 @@ class SkillRejected(ValueError):
     pass
 
 
-@dataclass
+@dataclass(frozen=True)
 class Skill:
     slug: str
     name: str
@@ -134,9 +135,19 @@ def load_one(path: pathlib.Path) -> Skill:
     return parse(path.parent.name, path.read_text(encoding="utf-8"))
 
 
+@functools.lru_cache(maxsize=4)
+def _parsed(files: tuple[tuple[pathlib.Path, int, int], ...]) -> tuple[Skill, ...]:
+    """Parsing them all takes long enough to hold up every other request."""
+    return tuple(load_one(p) for p, _, _ in files)
+
+
 def load_all(root: pathlib.Path | None = None) -> list[Skill]:
     """Every shipped skill, by slug. A malformed one fails the load loudly
     rather than being skipped -- a broken skill in the tree is a bug, and
     the skillstest suite is what keeps the tree parseable."""
     root = root or SKILLS_DIR
-    return [load_one(p) for p in sorted(root.glob("*/SKILL.md"))]
+    found = []
+    for p in sorted(root.glob("*/SKILL.md")):
+        st = p.stat()
+        found.append((p, st.st_mtime_ns, st.st_size))
+    return list(_parsed(tuple(found)))

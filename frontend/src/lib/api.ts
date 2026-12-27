@@ -153,6 +153,10 @@ export interface Project {
   slack_verbosity: string | null
   total_targets: number; total_services: number; total_vulns: number; total_pocs: number
   created_at: string; updated_at: string
+  llm_connection_id?: number | null
+  agent_max_jobs?: number | null
+  agent_token_limit?: number | null
+  agent_cost_limit?: number | null
 }
 
 /** The target color palette, and what each color means here. */
@@ -1541,9 +1545,85 @@ export interface LlmCall {
   duration_ms: number | null
   started_at: string | null
   created_at: string
+  connection: string | null
+  cost: number | null
 }
 
 /** A project's spend, totalled the way a budget reads it. */
+export interface JobGoal {
+  id: number
+  title: string
+  status: 'open' | 'met' | 'dropped'
+  evidence: string | null
+  set_by: string
+  met_by: string | null
+}
+
+export interface Job {
+  id: number
+  project_code: string
+  type: string
+  status: 'queued' | 'running' | 'sleeping' | 'waiting_approval' | 'paused'
+    | 'completed' | 'failed' | 'cancelled'
+  title: string
+  target: string | null
+  ghost: string | null
+  connection: string | null
+  model: string | null
+  waiting_for: string | null
+  wake_at: string | null
+  paused_by: string | null
+  tokens: number
+  cost: number
+  queued_at: string
+  started_at: string | null
+  finished_at: string | null
+  mission_id: number | null
+  goals_open: number
+  goals_met: number
+  leases: Array<{ target: string; expires_at: string }>
+}
+
+export interface JobDetail extends Job {
+  role: string | null
+  brief: Record<string, unknown> | null
+  result: Record<string, unknown> | null
+  steer: string | null
+  goals: JobGoal[]
+}
+
+export interface JobPage {
+  items: Job[]
+  total: number
+  counts: Record<string, number>
+  running: number
+  max_parallel: number
+}
+
+export interface LlmConnection {
+  id: number
+  name: string
+  provider: 'anthropic' | 'openai' | 'local'
+  model: string
+  enabled: boolean
+  base_url: string | null
+  token_set: boolean
+  price_in: number | null
+  price_out: number | null
+  projects_pinned: number
+}
+
+export interface LlmConnectionIn {
+  name: string
+  provider: LlmConnection['provider']
+  model: string
+  base_url?: string | null
+  token?: string
+  enabled?: boolean
+  price_in?: number | null
+  price_out?: number | null
+}
+
 export interface LlmUsagePart {
   role: string
   /** text | thinking | tool_call | tool_result | note */
@@ -3821,6 +3901,27 @@ export const api = {
               thread?: number) =>
     req<AgentReply>('/api/agent/chat' + qs({ project, thread }),
       { method: 'POST', body: JSON.stringify({ message, history }) }),
+  /** The queue of AI work, on one project or every one the caller can see. */
+  jobs: (params: { project?: string | null; status?: string; type?: string; limit?: number }) =>
+    req<JobPage>('/api/jobs' + qs({ ...params, project: params.project ?? undefined })),
+  job: (id: number) => req<JobDetail>(`/api/jobs/${id}`),
+  jobAction: (id: number, action: 'cancel' | 'pause' | 'resume' | 'retry') =>
+    req<JobDetail>(`/api/jobs/${id}/${action}`, { method: 'POST', body: '{}' }),
+  steerJob: (id: number, note: string) =>
+    req<JobDetail>(`/api/jobs/${id}/steer`, { method: 'POST', body: JSON.stringify({ note }) }),
+  addJobGoal: (id: number, title: string) =>
+    req<JobDetail>(`/api/jobs/${id}/goals`, { method: 'POST', body: JSON.stringify({ title }) }),
+  setJobGoal: (id: number, goal: number, status: JobGoal['status'], evidence?: string) =>
+    req<JobDetail>(`/api/jobs/${id}/goals/${goal}`,
+      { method: 'PATCH', body: JSON.stringify({ status, evidence }) }),
+  llmConnections: () => req<LlmConnection[]>('/api/llm-connections'),
+  addLlmConnection: (body: LlmConnectionIn) =>
+    req<LlmConnection>('/api/llm-connections', { method: 'POST', body: JSON.stringify(body) }),
+  editLlmConnection: (id: number, body: Partial<LlmConnectionIn>) =>
+    req<LlmConnection>(`/api/llm-connections/${id}`,
+      { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteLlmConnection: (id: number) =>
+    req<void>(`/api/llm-connections/${id}`, { method: 'DELETE' }),
   /** This project's recent agent missions, newest first. */
   missions: (project: string, limit?: number) =>
     req<Mission[]>('/api/agent/missions' + qs({ project, limit })),
@@ -4845,6 +4946,10 @@ export const api = {
     /** See Project.auto_version_confirm. */
     auto_version_confirm?: boolean
     auto_triage?: boolean
+    llm_connection_id?: number | null
+    agent_max_jobs?: number | null
+    agent_token_limit?: number | null
+    agent_cost_limit?: number | null
   }) =>
     req<Project>(`/api/projects/${encodeURIComponent(project)}`,
       { method: 'PATCH', body: JSON.stringify(body) }),

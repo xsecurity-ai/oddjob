@@ -29,6 +29,7 @@ from ..events import broker
 from ..models import (
     Agent,
     Credential,
+    LlmConnection,
     Poc,
     Project,
     ProjectACL,
@@ -1337,6 +1338,19 @@ async def update_project(project: str, body: ProjectUpdate, request: Request,
     if data.get("agentic_auto_approve") or data.get("agentic_auto_edit"):
         # It releases a model's calls without asking, so no model sets it.
         await require_person(request, user)
+    # Which model sees the engagement, and what its AI work may spend.
+    if any(k in data and data[k] != getattr(pr, k) for k in
+           ("llm_connection_id", "agent_max_jobs", "agent_token_limit",
+            "agent_cost_limit")):
+        await require_person(request, user)
+        if (data.get("llm_connection_id") is not None
+                and await session.get(LlmConnection, data["llm_connection_id"]) is None):
+            raise HTTPException(422, "no such model connection")
+        await audit.record(session, "ui", "project.agent_limits", user=user,
+                           project_code=pr.code,
+                           detail=", ".join(f"{k}={data[k]}" for k in (
+                               "llm_connection_id", "agent_max_jobs",
+                               "agent_token_limit", "agent_cost_limit") if k in data))
     # Closing a project empties its trash at the next purge.
     closing = (data.get("status") in ("complete", "archived")
                and was not in ("complete", "archived"))

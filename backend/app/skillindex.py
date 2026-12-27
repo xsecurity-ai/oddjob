@@ -47,6 +47,20 @@ def search(skills, query: str) -> list[Skill]:
                                   *s.triggers, *s.keywords)).lower() for w in words)]
 
 
+#: Fits an unattended turn's result limit with room for JSON escaping.
+PART_CHARS = 12_000
+
+
+def parts(text: str) -> list[str]:
+    """`text` in pieces of at most PART_CHARS, cut at line ends where it can."""
+    out = []
+    while len(text) > PART_CHARS:
+        cut = text.rfind("\n", 0, PART_CHARS) + 1 or PART_CHARS
+        out.append(text[:cut])
+        text = text[cut:]
+    return [*out, text]
+
+
 def pick(skills, slug: str) -> Skill | None:
     for s in skills:
         if s.slug == slug:

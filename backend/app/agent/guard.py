@@ -11,8 +11,9 @@ consulted where every tool call passes (`tools.run`):
                Part of Require Approval (`GateContext.guarded`): a site admin
                can switch it off per tool on the Tools page, one approval is
                one run, and a chat's auto-approve or an API key's switch
-               releases it. Agentic sessions have their own
-               (`sessions.holds`), missions a short list of tools.
+               releases it. Missions and agentic sessions are under it too. A
+               session also has holds of its own (`sessions.holds`), and where
+               its project auto-approves agentic testing no hold waits.
   * `refusal`  calls nobody can approve: a stored credential in an argument,
                and engagement data in a web search or in a call to an
                external MCP server. The same for MCP, asked

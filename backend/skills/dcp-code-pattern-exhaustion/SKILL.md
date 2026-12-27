@@ -2,9 +2,9 @@
 name: Repeated flaw search
 description: Turns one confirmed flaw into a search for the same root cause across the codebase. Use right after confirming any source-code vulnerability.
 category: Source code review
-keywords: [variant analysis]
+keywords: [variant analysis, root cause, opengrep rule, semgrep rule]
 roe_tier: operator-go
-version: "1.0.0"
+version: "1.1.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
@@ -25,9 +25,19 @@ Real-world examples:
 
 ## The Exhaustion Loop
 
+### 0. State the cause, then match it exactly
+
+1. Write why the code is wrong, not what it does: "this handler looks up a record by an identifier from the request and never compares its owner".
+2. List where the same mistake could hide: sibling functions, other types of record, another language's client, an older API version, jobs that skip the route layer.
+3. Search for the known case first. With the repository in Oddjob, `search_repository` finds exact text in any case. If your words do not find the flaw you already have, you have misread it. Stop and read again.
+4. Widen **one part at a time**: first the variable, then the function, then the module, then similar functions. Read every new hit before the next step.
+5. When more than half of the new hits are noise, go back one step. That is the widest useful search.
+
+Search the whole repository, not only the module where the first one was. Try the empty, missing and very large value on each candidate, not just the normal one.
+
 ### 1. Classify the root cause
 
-After confirming a vulnerability, classify its root cause pattern:
+Starting points for a person with a local copy. `search_repository` does not read patterns, so there search the plain words:
 
 | Root Cause | Search Pattern |
 |---|---|
@@ -42,12 +52,27 @@ After confirming a vulnerability, classify its root cause pattern:
 | Missing CSRF/state check | `grep -rn 'state=\|csrf\|nonce' --include='*.py' --include='*.ts' \| grep -v 'verify\|validate\|check'` |
 | Prototype pollution | `grep -rn 'Object\.assign\|merge(\|extend(\|deepMerge\|_.merge\|lodash' --include='*.js' --include='*.ts'` |
 
-For semgrep (when installed):
-```bash
-# Generic: user input reaching dangerous sink without sanitization
-semgrep --config auto --severity ERROR ./target/src/ --sarif -o ./exhaustion.sarif
-import_report
+When words are not enough, a person can write a rule. Oddjob runs opengrep with its own rules only, so this runs elsewhere and its result is imported:
+
+```yaml
+rules:
+  - id: order-lookup-without-owner
+    languages: [python]
+    severity: ERROR
+    message: Order is loaded by a request value with no owner check
+    patterns:
+      - pattern: Order.get($ID)
+      - pattern-not-inside: |
+          ...
+          require_owner(...)
+          ...
 ```
+
+```bash
+opengrep scan --config rule.yml --sarif -o variants.sarif ./src
+```
+
+Test a rule on two small files first: one with the flaw, which it must report, and one with the fix, which it must not. Use `mode: taint` with sources, sinks and sanitizers when the value travels through variables. Import the result with `import_report(content, fmt="sarif")`.
 
 ### 2. Enumerate all instances
 
@@ -56,14 +81,7 @@ Run the search. For EACH hit:
 2. Check: is there a mitigation the original instance lacked?
 3. Check: is this in test/fixture/example code? (reject if so)
 
-```
-# record this in Oddjob: add_finding or record_fact
-```
-
-Link to the original vulnerability:
-```
-# record this in Oddjob: add_finding or record_fact
-```
+Record each with `triage_findings` or `add_finding`, and name the original finding's number in the note.
 
 ### 3. Prioritize by impact
 
@@ -87,7 +105,4 @@ Stop the pattern search when:
 - The pattern no longer applies (different framework version, different code path)
 - You've hit 10+ findings from the same pattern (diminishing returns on signal)
 
-Record the exhaustion state:
-```
-# record this in Oddjob: add_finding or record_fact
-```
+Record with `record_fact`: the cause, each search you ran, how many hits it gave, how many were real, and what you did not search. The next person can then continue instead of starting over.

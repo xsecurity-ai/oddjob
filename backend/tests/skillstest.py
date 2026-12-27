@@ -7,6 +7,7 @@ skills), and a malformed skill is rejected with the offending field named.
 """
 import pathlib as _pathlib
 import sys as _sys
+import tempfile
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
@@ -102,6 +103,21 @@ rejects("triggers present but not a list", "x",
         "triggers")
 rejects("empty body", "x",
         "---\nname: X\ndescription: d\n---\n\n   ", "body")
+
+print("\n== the shipped skills are read once ==")
+with tempfile.TemporaryDirectory() as _d:
+    _f = _pathlib.Path(_d) / "one" / "SKILL.md"
+    _f.parent.mkdir()
+    _f.write_text("---\nname: One\ndescription: First.\n---\n\n# One\n\nBody.\n")
+    _a = skills.load_all(_pathlib.Path(_d))
+    check("a second load does not parse again",
+          skills.load_all(_pathlib.Path(_d))[0] is _a[0])
+    _a.clear()
+    check("emptying one caller's list leaves the next one's",
+          len(skills.load_all(_pathlib.Path(_d))) == 1)
+    _f.write_text("---\nname: Changed\ndescription: Second.\n---\n\n# One\n\nBody.\n")
+    check("a changed file is read again",
+          skills.load_all(_pathlib.Path(_d))[0].name == "Changed")
 
 print(f"\n{ok} passed, {fail} failed")
 raise SystemExit(1 if fail else 0)

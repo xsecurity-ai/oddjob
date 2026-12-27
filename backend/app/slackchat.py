@@ -47,6 +47,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from . import jobs, llmroute
 from .db import SessionLocal
 
 log = logging.getLogger("oddjob.slack.chat")
@@ -1002,7 +1003,7 @@ async def model_chat(session, project, system: str, tools, *, user=None):
     from .agent.tools import run as run_tool
     from .routers.agent import _resolve
 
-    provider, token, model, _src, base_url, cfg = await _resolve(session, project)
+    provider, token, model, src, base_url, cfg = await _resolve(session, project)
     if provider == "local" and not base_url:
         return None, ("No local model server is configured for this "
                       "engagement, so I cannot answer.")
@@ -1051,13 +1052,15 @@ async def model_chat(session, project, system: str, tools, *, user=None):
             session_id=None, turbo=False, guarded=True, agent="slack",
             user_id=user.id if user is not None else None)
         await _end()
-        with _gate.active(gate_ctx):
-            if provider == "anthropic":
-                r = await anthropic_chat(token, model, system, messages, tools,
-                                         run_tool_short, steps)
-            else:
-                r = await openai_chat(token, model, system, messages, tools,
-                                      run_tool_short, steps, base_url=base_url)
+        async with jobs.slot(project.id if project else None, "chat",
+                             "Question from Slack") as slot:
+            with _gate.active(gate_ctx):
+                if provider == "anthropic":
+                    r = await anthropic_chat(token, model, system, messages, tools,
+                                             run_tool_short, steps)
+                else:
+                    r = await openai_chat(token, model, system, messages, tools,
+                                          run_tool_short, steps, base_url=base_url)
         # The Slack path has no AgentSession and does not commit the
         # handling session, so the usage row lands on its own, in its
         # own short-lived session -- the spend is a project's either way.
@@ -1065,11 +1068,14 @@ async def model_chat(session, project, system: str, tools, *, user=None):
             from .agent.accounting import llm_call_from_reply
             from .agent.llmcontent import add_call
             async with SessionLocal() as acct:
-                await add_call(acct, llm_call_from_reply(
+                call = llm_call_from_reply(
                     r, provider=provider, model=model,
                     project_id=(project.id if project else None),
                     kind="slack", started_at=started,
-                    finished_at=datetime.now(UTC)))
+                    finished_at=datetime.now(UTC))
+                call.job_id = slot and slot.id
+                call.connection = llmroute.name_of(src) or None
+                await add_call(acct, call)
                 await acct.commit()
         except Exception:                            # noqa: BLE001
             log.warning("could not record Slack LLM usage", exc_info=True)

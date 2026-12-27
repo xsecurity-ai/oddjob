@@ -67,7 +67,21 @@ async def names_only_on_ipv6(session: AsyncSession, project_id: int) -> set[str]
     return {h.lower().rstrip(".") for h in rows}
 
 
-def _hosts(kind: str, args: dict | None) -> list[str]:
+def needs(kind: str, args: dict | str | None, names: set[str]) -> bool:
+    """Whether a task's targets are all on IPv6 only. `names` is what
+    `names_only_on_ipv6` gave."""
+    hosts = _hosts(kind, args)
+    families = [_family(h) for h in hosts]
+    return bool(hosts) and 4 not in families and all(
+        f == 6 or h in names for h, f in zip(hosts, families, strict=True))
+
+
+def _hosts(kind: str, args: dict | str | None) -> list[str]:
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return []
     if kind not in KINDS or not isinstance(args, dict):
         return []
     return [as_host(h) for h in task_hosts({k: args[k] for k in TARGET_KEYS if k in args})]
@@ -82,21 +96,11 @@ class Needs:
         self._names: set[str] | None = None
 
     async def __call__(self, kind: str, args: dict | str | None) -> bool:
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except ValueError:
-                return False
         hosts = _hosts(kind, args)
         families = [_family(h) for h in hosts]
-        if not hosts or 4 in families:
-            return False
-        if None in families:
-            if self._names is None:
-                self._names = await names_only_on_ipv6(self._session, self._project_id)
-            return all(f == 6 or h in self._names
-                       for h, f in zip(hosts, families, strict=True))
-        return True
+        if self._names is None and None in families and 4 not in families:
+            self._names = await names_only_on_ipv6(self._session, self._project_id)
+        return needs(kind, args, self._names or set())
 
 
 def visible(now: datetime):

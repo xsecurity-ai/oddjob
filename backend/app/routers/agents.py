@@ -7236,11 +7236,14 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
     # in line when the slot frees. (A session's replay is express, above.)
     scan_slots = max(1, allowed - 1)
 
+    def _ai(t: AgentTask) -> bool:
+        return t.mission_id is not None or t.job_id is not None
+
     def scans_full() -> bool:
-        running = sum(1 for h in held if h.mission_id is None
+        running = sum(1 for h in held if not _ai(h)
                       and h.status in ("claimed", "running")
                       and not _express(h))
-        running += sum(1 for c in chosen if c.mission_id is None
+        running += sum(1 for c in chosen if not _ai(c)
                        and c.id not in express_ids)
         return running >= scan_slots
 
@@ -7252,7 +7255,8 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         if not a.ipv6_ok:
             where = (*where, ipv6.visible(now))
         ai = (await session.execute(_next_up(
-            *where, AgentTask.mission_id.is_not(None)))).scalars().all()
+            *where, or_(AgentTask.mission_id.is_not(None),
+                       AgentTask.job_id.is_not(None))))).scalars().all()
         rest = (await session.execute(_next_up(*where))).scalars().all()
         seen = {t.id for t in ai}
         return [*ai, *(t for t in rest if t.id not in seen)]
@@ -7333,7 +7337,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
                        f"that has it, or to the project pool.")
             passed_over("refused")
             continue
-        if not exp and cand.mission_id is None and scans_full():
+        if not exp and not _ai(cand) and scans_full():
             # After the two refusals above: a task that can never run here
             # fails now rather than waiting for a slot to say so.
             passed_over("reserved_for_ai")
@@ -7404,7 +7408,7 @@ async def heartbeat(request: Request, body: HeartbeatIn | None = None,
         for cand in pool:
             if slots_used() >= free:
                 break
-            if cand.mission_id is None and scans_full():
+            if not _ai(cand) and scans_full():
                 passed_over("reserved_for_ai")
                 continue
             why = (await scope_refusal(cand)

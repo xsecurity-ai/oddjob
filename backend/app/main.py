@@ -49,6 +49,7 @@ from .routers import (
     health,
     identity_diff,
     intel,
+    llmconnections,
     logbook,
     magic,
     mcpservers,
@@ -84,6 +85,7 @@ from .routers import (
 )
 from .routers import enumerate as enumerate_routes
 from .routers import index as api_index
+from .routers import jobs as jobs_router
 
 # Timeouts for the three AWS-bound sections of the cloud-management loop
 # (_cloud_ip_rotation). Each section is a sequence of boto3 calls run via
@@ -962,6 +964,7 @@ for r in (auth.router, google.router, magic.router, projects.router, targets.rou
           # Before `agents`, whose `/tasks/{task_id}` would take "failures".
           taskbulk.router, agents.router, enumerate_routes.router,
           approvals.router, missions.router, sessions.router,
+          jobs_router.router, llmconnections.router,
           browser_sessions.router,
           c2.router,
           cloud.router, cloud.site_router,

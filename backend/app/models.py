@@ -424,6 +424,14 @@ class Project(Base, TimestampMixin):
     #: approved the same way. Its own decision, and off once the one above is.
     agentic_auto_edit: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false")
+    #: The one model connection this project's AI work runs on; null: in turn.
+    llm_connection_id: Mapped[int | None] = mapped_column(
+        ForeignKey("llm_connections.id", ondelete="SET NULL"), index=True)
+    #: Limits on this project's AI work, set by a person. Null or 0: none.
+    #: Tokens and cost are counted over the last 30 days.
+    agent_max_jobs: Mapped[int | None] = mapped_column(Integer)
+    agent_token_limit: Mapped[int | None] = mapped_column(BigInteger)
+    agent_cost_limit: Mapped[float | None] = mapped_column(Float)
     #: Who switched each on. Sessions act with the first one's rights, and
     #: an automatic approval is recorded against the second.
     agentic_by_id: Mapped[int | None] = mapped_column(
@@ -3361,6 +3369,12 @@ class LlmCall(Base, TimestampMixin):
     #: table a budget reads.
     user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"))
+    #: The AI job it was part of (app/jobs.py), the model connection that
+    #: served it, and what it cost at that connection's prices.
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="SET NULL"), index=True)
+    connection: Mapped[str | None] = mapped_column(String(128))
+    cost: Mapped[float | None] = mapped_column(Float)
 
     #: Which task the call served: chat | remediation | poc | slack.
     kind: Mapped[str] = mapped_column(
@@ -6379,6 +6393,131 @@ def _journal(_mapper, _connection, m: AgentMission) -> None:
     m.journal = json.dumps(rows)
 
 
+class LlmConnection(Base, TimestampMixin):
+    """A named model the site runs AI work on, beside the one Site Config names.
+
+    Work that no project setting or pin ties to a model takes these in turn
+    (app/jobs.py). The token is write-only: no route or tool returns it.
+    """
+    __tablename__ = "llm_connections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    #: anthropic | openai | local
+    provider: Mapped[str] = mapped_column(String(16))
+    model: Mapped[str] = mapped_column(String(128))
+    base_url: Mapped[str | None] = mapped_column(Text)
+    #: Plaintext only when no encryption key is configured (app/secretcrypto.py).
+    token: Mapped[str | None] = mapped_column(Text)
+    token_enc: Mapped[str | None] = mapped_column(Text)
+    enc_alg: Mapped[str | None] = mapped_column(String(32))
+    enc_key_id: Mapped[str | None] = mapped_column(String(64))
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="1", default=True)
+    #: USD per million tokens, for cost limits. Null counts as free.
+    price_in: Mapped[float | None] = mapped_column(Float)
+    price_out: Mapped[float | None] = mapped_column(Float)
+
+
+class AgentJob(Base, TimestampMixin):
+    """One piece of AI work: a chat turn, a task, a session, a proof, a triage.
+
+    The queue (app/jobs.py). A job holds a slot only while `status` is
+    `running`: waiting on a Ghost task, a person or the clock is `sleeping`
+    or `waiting_approval` and holds nothing.
+    """
+    __tablename__ = "agent_jobs"
+    __table_args__ = (
+        Index("ix_agent_jobs_status", "status", "priority", "queued_at"),
+        Index("ix_agent_jobs_project_id_id", "project_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    #: chat | mission | session | proof | validation | triage
+    kind: Mapped[str] = mapped_column(String(16))
+    #: queued | running | sleeping | waiting_approval | paused | completed |
+    #: failed | cancelled
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="queued", default="queued")
+    priority: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    title: Mapped[str] = mapped_column(String(300))
+    target_id: Mapped[int | None] = mapped_column(
+        ForeignKey("targets.id", ondelete="SET NULL"), index=True)
+    mission_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_missions.id", ondelete="CASCADE"), index=True)
+    #: The finding a proof, validation or triage job is about.
+    vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL"), index=True)
+    #: Whose rights the work runs with; null for the server's own workers.
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    #: The Ghost this work sticks to.
+    agent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="SET NULL"), index=True)
+    #: Which model served it: "site" or a connection's name, and the model.
+    connection: Mapped[str | None] = mapped_column(String(128))
+    model: Mapped[str | None] = mapped_column(String(128))
+    wait_reason: Mapped[str | None] = mapped_column(Text)
+    #: When to look again, whatever has happened.
+    wake_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Notes from a person, handed to the next turn once.
+    steer: Mapped[str | None] = mapped_column(Text)
+    paused_by: Mapped[str | None] = mapped_column(String(128))
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: While running: refreshed by whoever runs it. Past, the slot is free.
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0)
+    cost: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default="0", default=0.0)
+    # What a lead AI needs, so that adding one changes no table.
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str | None] = mapped_column(String(32))
+    model_reason: Mapped[str | None] = mapped_column(Text)
+    #: JSON: what the job was asked, and what came of it (findings, facts,
+    #: open questions, status), readable without the transcript.
+    brief: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[str | None] = mapped_column(Text)
+
+
+class JobGoal(Base, TimestampMixin):
+    """Something a job is to establish, closed with what shows it."""
+    __tablename__ = "job_goals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(500))
+    #: open | met | dropped
+    status: Mapped[str] = mapped_column(
+        String(8), nullable=False, server_default="open", default="open")
+    evidence: Mapped[str | None] = mapped_column(Text)
+    #: A username, or "agent".
+    set_by: Mapped[str] = mapped_column(String(128))
+    met_by: Mapped[str | None] = mapped_column(String(128))
+    met_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TargetLease(Base, TimestampMixin):
+    """One job testing one target at a time. Expires on its own."""
+    __tablename__ = "target_leases"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("targets.id", ondelete="CASCADE"), unique=True)
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AgentTask(Base, TimestampMixin):
     """One unit of work handed to an agent.
 
@@ -6426,6 +6565,10 @@ class AgentTask(Base, TimestampMixin):
     #: The mission that queued this, so it knows what it is waiting for.
     mission_id: Mapped[int | None] = mapped_column(
         ForeignKey("agent_missions.id", ondelete="SET NULL"), index=True)
+
+    #: The AI work (app/jobs.py) that queued this.
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("agent_jobs.id", ondelete="SET NULL"), index=True)
 
     #: For `geo` routing: which region this work must run from. Set by
     #: the operator, because the alternative is resolving the target's

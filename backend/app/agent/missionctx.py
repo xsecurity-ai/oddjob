@@ -16,11 +16,12 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import jobs
 from ..loginguess import nuclei_extra
-from ..models import MISSION_ORIGIN, AgentMission, AgentTask, Approval, Target
+from ..models import MISSION_ORIGIN, AgentJob, AgentMission, AgentTask, Approval, Target
 from ..scopegate import as_host, task_hosts
 from ..targetshare import in_project
 
@@ -137,6 +138,10 @@ def filing(mission_id: int | None) -> Iterator[None]:
         MISSION_ORIGIN.reset(token)
 
 
+def turn() -> Turn | None:
+    return _TURN.get()
+
+
 def current() -> int | None:
     """The mission this call belongs to, or None for everything else."""
     turn = _TURN.get()
@@ -167,6 +172,9 @@ async def halted(session: AsyncSession, turn: Turn, *, lock: bool = False) -> st
     now = datetime.now(UTC)
     if row is None or row.status not in ACTIVE:
         return "the mission was stopped"
+    if await session.scalar(select(AgentJob.paused_by).where(
+            AgentJob.mission_id == turn.mission_id).limit(1)):
+        return "a person paused this job"
     if row.lease_owner != turn.lease or row.lease_until is None or row.lease_until <= now:
         return "this worker no longer holds the mission"
     if now >= row.deadline:
@@ -183,6 +191,17 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
     turn = _TURN.get()
     if turn is None:
         return None
+    if why := forbidden(turn, kind, args):
+        return why
+    if why := await halted(session, turn, lock=True):
+        return f"not queued: {why}"
+    if why := await _leased(session, args or {}):
+        return f"not queued: {why}"
+    return None
+
+
+def forbidden(turn: Turn, kind: str, args: dict | None) -> str | None:
+    """Why this turn may never queue such a task, whatever anybody approves."""
     if turn.names is None:
         what, allowed = "a mission", TASK_KINDS
     elif turn.port is not None:
@@ -211,9 +230,26 @@ async def refusal(session: AsyncSession, kind: str, args: dict | None) -> str | 
             if ports and ports != str(turn.port):
                 return (f"this session is confined to port {turn.port}; "
                         f"`ports` must be left out or exactly {turn.port}")
-    if why := await halted(session, turn, lock=True):
-        return f"not queued: {why}"
     return None
+
+
+async def _leased(session: AsyncSession, args: dict) -> str | None:
+    """Take the lease on each recorded target the task names, or say who has
+    it (app/jobs.py): two jobs do not test one target at once."""
+    cur = jobs.CURRENT.get()
+    if cur is None:
+        return None
+    named = args.get("targets", [])
+    if isinstance(named, str):
+        named = re.split(r"[\s,]+", named)
+    hosts = {(as_host(t) or t).strip("[]").lower() for t in named if t}
+    mission = await session.get(AgentMission, _TURN.get().mission_id)
+    if not hosts or mission is None:
+        return None
+    ids = list((await session.execute(
+        select(Target.id).where(func.lower(Target.host).in_(hosts),
+                                in_project(mission.project_id)))).scalars())
+    return await jobs.take_leases(session, cur.job_id, ids)
 
 
 def _is_one_of(target: str, names: frozenset[str]) -> bool:
@@ -243,6 +279,15 @@ async def replay_refusal(session: AsyncSession, host: str,
     turn = _TURN.get()
     if turn is None:
         return None
+    if why := replay_forbidden(turn, host, port):
+        return why
+    if why := await halted(session, turn, lock=True):
+        return f"not queued: {why}"
+    return None
+
+
+def replay_forbidden(turn: Turn, host: str, port: int | None) -> str | None:
+    """The same for a hand-written request to `host`."""
     if turn.names is None:
         return "a mission may not replay requests"
     if host.strip("[]").lower() not in turn.names:
@@ -250,8 +295,6 @@ async def replay_refusal(session: AsyncSession, host: str,
     if turn.port is not None and port is not None and port != turn.port:
         return (f"this session is confined to port {turn.port}; "
                 f"{host}:{port} is not it")
-    if why := await halted(session, turn, lock=True):
-        return f"not queued: {why}"
     return None
 
 
@@ -261,8 +304,12 @@ def not_orphaned():
     return or_(AgentTask.mission_id.is_(None),
                exists().where(AgentMission.id == AgentTask.mission_id,
                               AgentMission.status.in_(ACTIVE),
+                              # Time asleep is not charged: what counts is
+                              # whether it had time left when it lay down.
                               or_(AgentMission.deadline > datetime.now(UTC),
-                                  AgentMission.blocked_since.is_not(None))))
+                                  and_(AgentMission.blocked_since < AgentMission.deadline,
+                                       AgentMission.created_at
+                                       > datetime.now(UTC) - jobs.MAX_AGE))))
 
 
 #: Automatic work that pushes on something rather than looking at it.

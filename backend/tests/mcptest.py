@@ -1776,8 +1776,10 @@ NEVER_EXPOSED = {
                 "and `step` is an operator's decision to let the engine act. "
                 "The first slice ships the endpoints and no MCP tool, so "
                 "there is nothing to reach yet",
+    "/llm-connections": "which model sees an engagement, and its key: a site "
+                        "admin signed in to the UI decides, never a model",
     **dict.fromkeys(("/categories", "/templates", "/browser-sessions",
-                     "/settings", "/users", "/groups", "/site", "/mcp-servers"),
+                     "/settings", "/users", "/groups", "/site", "/jobs", "/mcp-servers"),
                     "reached through POST /api/tools/run, which holds the list "
                     "in app/tooldefs.py; tests/toolcoverage.py accounts for "
                     "every one of its routes"),

@@ -226,6 +226,14 @@ SKILL = P("slug", desc="The skill's id", required=True, where="path")
 
 
 OPS: tuple[Op, ...] = (
+    # ------------------------------------------------------------- AI work
+    _read("list_ai_jobs", "List AI jobs",
+          "The queue of AI work: what is running, queued, asleep or ended, and "
+          "what each waits for. Only a person can stop, pause or steer one.",
+          "/api/jobs",
+          (P("status", where="query", desc="Comma-separated statuses"),
+           P("type", where="query", desc="Comma-separated job types"),
+           LIMIT, OFFSET)),
     # -------------------------------------------------------------- trash
     _read("list_trash", "List trash",
           "Deleted targets, findings and reports that can still be restored. "

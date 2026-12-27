@@ -226,6 +226,9 @@ SUITES = [
     # Server + DB: unattended missions, with the model faked in-process and
     # the server's own mission worker off so the suite drives it.
     "tests/missionstest.py",
+    # Server + DB: the AI work queue (limits, sleep and wake, leases, goals,
+    # named model connections); model faked in-process, worker off.
+    "tests/queuetest.py",
     # Server + DB: agentic testing sessions, the approvals queue and the
     # Ghost slot held for AI work; workers off, model faked in-process.
     "tests/agenticsessiontest.py",
@@ -392,6 +395,7 @@ SUITE_ENV = {
     # The suite runs the passes itself.
     "tests/trashtest.py": {"ODDJOB_TRASH_WORKER": "0"},
     "tests/missionstest.py": {"ODDJOB_MISSION_WORKER": "0"},
+    "tests/queuetest.py": {"ODDJOB_MISSION_WORKER": "0"},
     "tests/agenticsessiontest.py": {"ODDJOB_MISSION_WORKER": "0",
                                     "ODDJOB_STANDING_ORDERS": "0"},
     "tests/aisafetytest.py": {"ODDJOB_MISSION_WORKER": "0",
