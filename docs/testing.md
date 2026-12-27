@@ -22,7 +22,7 @@ cd frontend && npm ci && npm run build && cd ..
 cd backend
 uv run python runtests.py                    # every suite
 uv run python runtests.py mcptest webtest    # some, by name
-uv run python runtests.py --shard 1/4        # a quarter, as CI does
+uv run python runtests.py --shard 1/5        # a fifth, as CI does
 uv run ruff check .
 ```
 
