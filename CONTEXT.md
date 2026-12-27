@@ -68,6 +68,7 @@ flowchart LR
 | Software and CVEs | `software*.py`, `assetversions.py`, `fingerprints/`, `versionmatch.py`, `vulnfeed.py` |
 | Which target a name or address means | `targetlookup.py`, `hosts.py`, `addresses.py` |
 | Seen, but not being tested | `collateral.py` |
+| Which files a code finding is in | `fileidentity.py` |
 | Knowledge | `intel/`, `logbook.py`, `dossier.py`, `lineage.py` |
 | The AI | `agent/`: `tools.py`, `providers.py`, `missions.py`, `sessions.py` |
 | Slack | `slack.py`, `slackchat.py`, `slackcmd.py` |

@@ -3652,6 +3652,30 @@ class WebAssetFile(Base, TimestampMixin):
     asset: Mapped[WebAsset] = relationship()
 
 
+class FindingFile(Base):
+    """A file that a finding of a code rule was seen in (app/fileidentity.py)."""
+    __tablename__ = "finding_files"
+    __table_args__ = (
+        UniqueConstraint("vuln_id", "key", name="uq_finding_files_vuln_key"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vuln_id: Mapped[int] = mapped_column(ForeignKey("vulns.id", ondelete="CASCADE"))
+    #: sha256 of which file it is. Not of what is in it.
+    key: Mapped[str] = mapped_column(String(64))
+    #: NULL for a page. Gone with the asset.
+    asset_id: Mapped[int | None] = mapped_column(
+        ForeignKey("web_assets.id", ondelete="CASCADE"), index=True)
+    url: Mapped[str] = mapped_column(Text)
+    path: Mapped[str] = mapped_column(Text)
+    #: The file the finding's own location and evidence are about.
+    main: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    #: Hashes of the code matched, space separated. Empty: not known, for the
+    #: file of a finding from before this table.
+    code: Mapped[str] = mapped_column(Text, default="", server_default="")
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class WebAssetEndpoint(Base, TimestampMixin):
     """A route a bundle references, that nothing linked to.
 

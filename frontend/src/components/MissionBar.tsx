@@ -51,7 +51,8 @@ export function MissionBar({ project, thread, configured, onOpen }: {
           </Tooltip>
           <Typography sx={{ fontSize: 11, color: neon.muted }}>
             turn {shown.turns_used}/{shown.max_turns} ·{' '}
-            {shown.tokens_used.toLocaleString()}/{shown.max_tokens.toLocaleString()} tokens
+            {shown.tokens_used.toLocaleString()}{shown.max_tokens
+              ? `/${shown.max_tokens.toLocaleString()}` : ''} tokens
             {shown.reason ? ` · ${shown.reason}` : ''}
           </Typography>
         </>}

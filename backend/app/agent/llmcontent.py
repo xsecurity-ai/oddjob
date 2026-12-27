@@ -172,7 +172,10 @@ def _named_secrets(value: Any, found: set[str]) -> None:
 def _withhold(inbound: list[dict], outbound: list[dict], kind: str) -> None:
     """Whole values that are not stored, decided by where they came from."""
     from ..routers.agent import INTEL_TRACE_TOOLS, SECRET_TOOLS, WITHHELD, WITHHELD_TRACE
+    from .inteltools import LOCAL_INTEL_TOOLS
 
+    # An unattended turn's `get_host` leaves the file preview out.
+    intel = LOCAL_INTEL_TOOLS if kind == "mission" else INTEL_TRACE_TOOLS
     if kind == "signin_review":
         for p in inbound + outbound:
             p["text"] = RECORDING
@@ -187,7 +190,7 @@ def _withhold(inbound: list[dict], outbound: list[dict], kind: str) -> None:
                 later["text"] = (WITHHELD_TRACE if later["name"] == "get_test_recording"
                                  and later["type"] == "tool_result" else AFTER_TRACE)
             break
-    if any(p["name"] in INTEL_TRACE_TOOLS for p in outbound
+    if any(p["name"] in intel for p in outbound
            if p["type"] == "tool_call"):
         answer = next((p for p in reversed(outbound)
                        if p["type"] == "text" and p["role"] == "assistant"), None)
