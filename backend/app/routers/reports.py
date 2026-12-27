@@ -670,8 +670,8 @@ async def blob_storage(_: User = Depends(get_current_user)):
     """
     try:
         got = blobs.blob_key()
-    except RuntimeError as e:
-        return {"encrypted": False, "configured": False, "error": str(e)}
+    except blobs.BadKey as e:
+        return {"encrypted": False, "configured": False, "error": e.reason}
     return {
         "encrypted": got is not None,
         "configured": got is not None,
@@ -1447,10 +1447,13 @@ async def upgrade_pack(report_id: int, pack_revision_id: int = Query(...),
 
 
 # =================================================== reports: zip download
-@router.get("/{report_id}/pdf")
-async def download_pdf(report_id: int, revision: int | None = Query(None),
-                       user: User = Depends(get_current_user),
-                       session: AsyncSession = Depends(get_session)):
+async def export_pdf(session: AsyncSession, user: User, report_id: int,
+                     revision: int | None = None, *, to: str = "") -> tuple[str, bytes]:
+    """-> (file name, PDF) of one revision, recorded as a download.
+
+    The one way a PDF leaves: the page's button and Slack (`to`) both refuse a
+    revision with lint errors here.
+    """
     report, pr = await _project_for_report(session, user, "readonly", report_id)
     _legacy_guard(report)
     rev = await _revision_for_download(session, report, revision)
@@ -1468,11 +1471,22 @@ async def download_pdf(report_id: int, revision: int | None = Query(None),
     data = pdf.render(rev.title, rev.markdown, identity=identity, severity=rev.severity,
                       targets=labels, type_name=names.get(rev.pack_revision_id),
                       revision=rev.revision)
-    await _event(session, report, "download", user, revision=rev.revision, detail="pdf")
-    await _audit(session, user, "report.download", report, pr.code, f"revision {rev.revision}, pdf")
+    note = f"pdf, {to}" if to else "pdf"
+    await _event(session, report, "download", user, revision=rev.revision, detail=note)
+    await _audit(session, user, "report.download", report, pr.code,
+                 f"revision {rev.revision}, {note}")
+    name = f"{_slug_of(identity)}-r{rev.revision}.pdf"
     await session.commit()
+    return name, data
+
+
+@router.get("/{report_id}/pdf")
+async def download_pdf(report_id: int, revision: int | None = Query(None),
+                       user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_session)):
+    name, data = await export_pdf(session, user, report_id, revision)
     return Response(content=data, media_type="application/pdf", headers={
-        "Content-Disposition": f'attachment; filename="{_slug_of(identity)}-r{rev.revision}.pdf"'})
+        "Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/{report_id}/download")

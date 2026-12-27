@@ -50,7 +50,8 @@ dependencies = [
     # with the operator's own licence key and are not vendored, because
     # GeoLite2 may not be redistributed and this repository is public.
     "maxminddb>=2.6",
-    # Approval-rule regexes run on text a model or an API caller chose. RE2
+    # Approval-rule regexes run on text a model or an API caller chose, and
+    # the AI source checks' patterns on somebody else's code. RE2
     # never backtracks, so no pattern can hold the event loop the way `re`
     # can. BSD-3-Clause; wheels (0.6 MB) for both image platforms.
     "google-re2>=1.1.20261208",
@@ -74,6 +75,11 @@ dependencies = [
     "boto3>=1.35",
     "reportlab>=4.4",
     "markdown-it-py>=4.0",
+    # The git protocol and object formats, in Python. The distroless image
+    # has no git binary, and a library that never starts a process has no
+    # hook, filter, submodule or `ext::` helper to run on a hostile
+    # repository. Used under its Apache-2.0 option (it is also GPL-2.0+).
+    "dulwich>=1.2.22",
 ]
 
 # Tracing is opt-in and so are its dependencies: an install that never sets

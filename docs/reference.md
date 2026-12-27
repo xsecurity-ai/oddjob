@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | **Reference** · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | **Reference** · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -16,6 +16,7 @@ The data model, access rules and API. Other subjects have their own pages:
 
 - [Importing](reference-importing.md): formats, strict mode, web traffic
 - [Software and CVEs](reference-software.md)
+- [Repositories](repositories.md): pulling, browsing and scanning source code
 - [Agent and Slack](reference-agent.md)
 - [Web UI](reference-ui.md): reports, tables, themes, URLs
 
@@ -257,6 +258,89 @@ reason is withheld from read-only users and models.
 file. It continues where it stopped, backs off when asked to, and lists tasks
 that changed after they were read.
 
+### Reading many records
+
+`POST /api/bulk/read?project=` (tool `get_records`) does the same for the other
+records. It needs read access.
+
+```bash
+curl -s "$ODDJOB_URL/api/bulk/read?project=ACME" \
+  -H "Authorization: Bearer $ODDJOB_API_KEY" -H "Content-Type: application/json" \
+  -d '{"kind": "vulns", "where": {"severity": "critical"}, "limit": 1000}'
+```
+
+| In the body | |
+|---|---|
+| `kind` | `targets`, `services`, `vulns`, `pocs`, `credentials`, `web`, `reports`, `logbook`, `software` or `scope` |
+| `ids` | up to 5,000 |
+| `where` | conditions a row must all meet. Without `ids` or `where` you get every row |
+| `limit`, `cursor`, `max_bytes` | as above. Rows come in id order |
+| `max_chars` | the most of one long text, 16 KB by default. A row lists what was cut in `cut` |
+| `headers` | `web` only: each exchange's headers, with credential values withheld |
+
+| Kind | `where` takes, beside `updated_since` |
+|---|---|
+| `targets` | `host`, `host_contains`, `color`, `alive`, `hacked` |
+| `services` | `host`, `host_contains`, `port`, `state`, `name` |
+| `vulns` | `host`, `host_contains`, `title_contains`, `severity`, `status`, `triage`, `scanner`, `external_id`, `port` |
+| `pocs` | `host`, `host_contains`, `title_contains`, `status` |
+| `credentials` | `host`, `host_contains`, `validated`, `port` |
+| `web` | `host`, `host_contains`, `title_contains`, `status_code` |
+| `reports` | `title_contains` |
+| `logbook` | `host`, `host_contains`, `outcome`, `technique` |
+| `software` | `name` |
+| `scope` | `included` |
+
+Deleted records and findings held for validation are never returned; asked for
+by id they are `missing`. A target moved to Collateral Damage is returned by id
+only.
+
+The answer has the same shape as for tasks. A credential's value is never in it,
+for any role; `secret_set` says there is one. `reports` gives the current
+revision's text; review state, sharing and files are in `GET /api/reports`.
+
+### Changing many records
+
+`POST /api/bulk/patch` makes one change to many rows. Each row is checked and
+written the way its own route does it. Name rows by `ids` (up to 10,000), or by
+`where` with a `project` (up to 5,000).
+
+```json
+{"project": "ACME", "kind": "vulns", "where": {"scanner": "nuclei", "severity": "info"},
+ "fields": {"triage": "verified_benign", "triage_note": "expected on this estate"},
+ "dry_run": true}
+```
+
+| Kind | `fields` |
+|---|---|
+| `targets` | `alive`, `hacked`, `color`, `os`, `notes`, `tags` |
+| `services` | `state`, `name`, `product`, `version`, `banner`, `notes` |
+| `vulns` | `severity`, `severity_reason`, `status`, `triage`, `triage_note`, `description`, `remediation` |
+| `pocs` | `status`, `exit_code`, `path`, `notes` |
+| `credentials` | `kind`, `validated`, `source`, `service`, `port`, `notes` |
+| `web` | `notes` |
+| `logbook` | `outcome`, `technique`, `tags`, `hands_on_minutes`; the entry's author or a project admin |
+| `scope` | `included`, `include_subdomains`, `country`, `notes`; project admins |
+
+- **`dry_run`** changes nothing. It returns `matched`, `changed`, a `sample` and
+  what would become of each row.
+- **`confirm_count`** must equal the number a `where` matches when that is above
+  10, or the answer is `409` and nothing changes.
+- **`expected`** maps ids to the `updated_at` you last read. A row that has moved
+  on is a `conflict` and is left alone.
+- **`results`** has each row as `changed`, `unchanged`, `missing`, `refused` or
+  `conflict`. One that is refused does not stop the others. A row on a project
+  you cannot see is `missing`.
+- Sending the same change twice changes nothing the second time, so there is no
+  idempotency key.
+- The audit log gets one entry a project, with the first 50 ids.
+
+`PUT /api/credentials/targets?project=` takes `hosts` (up to 5,000) and
+`credential_ids`, and replaces what is assigned to each host.
+
+Tags on records are `POST /api/tags` and `/api/tags/remove`. Tasks have
+`/api/ghosts/tasks/retry`, `/cancel`, `/priority` and `/unpin`, each with `ids`.
+
 #### How fast you can go
 
 Send one request after another, with no pause, and 500 to 1,000 tasks a page.
@@ -334,7 +418,8 @@ answering is queued again by the usual rules. A Ghost that autoscaling
 terminates gives its work back. A queued task is never touched: it is listed
 under Waiting work, to cancel or to unpin
 (`POST /api/ghosts/tasks/{id}/unpin`, MCP `unpin_ghost_task`), which lets any
-Ghost on the project take it.
+Ghost on the project take it. Work whose targets are only on IPv6 is listed there
+too, while no Ghost that could take it has [working IPv6](ghosts.md#ipv6).
 
 **MaxMind** databases are downloaded again when one is a week old, while
 lookups are on and the account is set. A failed download is retried after an
@@ -349,7 +434,7 @@ Set any of these to `0` to stop that loop in one process:
 ## What a model can change
 
 The built-in agent and MCP clients have the same tools for records. A name
-marked \* waits for a person by default: see
+marked \* waits for a person by default, some of them for certain calls only: see
 [Require Approval](agentic.md#require-approval). `backend/tests/toolcoverage.py`
 holds this table and fails the suite for a route that changes something and is
 in neither half of it.
@@ -358,7 +443,7 @@ in neither half of it.
 
 | | List | Read | Create | Change | Delete |
 |---|---|---|---|---|---|
-| Projects | `list_projects` | `get_project`, `project_overview` | `create_project` | `edit_project`, `set_engagement_rules`\*, `clear_engagement_dates`\*, `set_standing_orders`\*, `set_ghost_startup_script`\*, `set_target_color_legend` | `delete_project`\* |
+| Projects | `list_projects` | `get_project`, `project_overview` | `create_project`\* | `edit_project`\*, `set_engagement_rules`\*, `clear_engagement_dates`\*, `set_standing_orders`\*, `set_ghost_startup_script`\*, `set_target_color_legend` | `delete_project`\* |
 | Project LLM and Slack | `list_project_llm_profiles` | `get_project_llm`, `get_project_slack` |  | `edit_project_llm`\*, `set_project_llm_profiles`\*, `clear_project_llm_token`\*, `edit_project_slack`\*, `clear_project_slack_token`\* |  |
 | Project access | `list_project_access` |  | `grant_project_access`\* | `grant_project_access`\* | `revoke_project_access`\* |
 | Users | `list_users` |  | `invite_user`\* | `edit_user`\*, `resend_invite`\* | `delete_users`\* |
@@ -366,35 +451,40 @@ in neither half of it.
 | API keys (your own) | `list_api_keys` |  |  |  | `revoke_api_keys`\* |
 | Site settings |  | `get_site_settings` |  | `edit_site_settings`\*, `test_site_settings`\* | `reset_site_settings`\* |
 | Cloud accounts |  | `get_cloud_account`, `get_site_cloud_account` | `set_cloud_account`\*, `set_site_cloud_account`\* | `set_cloud_account`\*, `set_site_cloud_account`\*, `test_cloud_account`, `test_site_cloud_account` | `delete_cloud_account`\*, `delete_site_cloud_account`\* |
-| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\*, `move_to_collateral`, `move_from_collateral` | `delete_scope_entries`\* |
-| Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
-| Trash | `list_trash` |  |  | `restore_from_trash` |  |
-| Services | `list_services` |  | `add_service` | `edit_service` | `delete_services`\* |
-| Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`, `set_finding_severity`, `reset_finding_severity`, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
+| Scope | `list_scope` |  | `add_scope`\* | `edit_scope_entry`\*, `update_scope_entries`\*, `move_to_collateral`\*, `move_from_collateral`\* | `delete_scope_entries`\* |
+| Targets | `list_targets` | `get_host` | `add_target` | `edit_target`, `update_targets`\*, `set_target_flags`, `merge_targets`\* | `delete_targets`\* |
+| Trash | `list_trash` |  |  | `restore_from_trash`\* |  |
+| Services | `list_services` |  | `add_service` | `edit_service`, `update_services`\* | `delete_services`\* |
+| Findings | `list_findings` | `get_finding` | `add_finding`, `add_secret_finding` | `edit_finding`\*, `update_findings`\*, `set_finding_severity`\*, `reset_finding_severity`\*, `triage_findings`\*, `set_finding_secret`\* | `delete_findings`\* |
 | PoCs | `list_pocs` | `get_poc` | `create_poc`, `request_poc` | `edit_poc`, `run_poc` | `delete_pocs`\* |
-| Timeline | `host_timeline`, `project_timeline` |  | `add_note` | `edit_timeline_entry` | `delete_timeline_entries`\* |
-| Log book | `list_logbook` |  | `add_logbook_entry` | `edit_logbook_entry` | `delete_logbook_entries`\* |
+| Timeline | `host_timeline`, `project_timeline` |  | `add_note` | `edit_timeline_entry`\* | `delete_timeline_entries`\* |
+| Log book | `list_logbook` |  | `add_logbook_entry` | `edit_logbook_entry`\*, `update_logbook_entries`\* | `delete_logbook_entries`\* |
 | Working memory | `read_facts` |  | `record_fact` | `edit_fact` | `delete_facts`\* |
-| Web pages | `list_web_addresses` | `get_web_packet` | `add_web_page` | `edit_web_page`, `mark_login_page` | `delete_web_pages`\* |
-| Takeovers | `list_takeovers` |  |  | `edit_takeover` |  |
+| Web pages | `list_web_addresses` | `get_web_packet` | `add_web_page` | `edit_web_page`, `update_web_pages`\*, `mark_login_page` | `delete_web_pages`\* |
+| Takeovers | `list_takeovers` |  |  | `edit_takeover`\* |  |
 | WAF observations | `get_waf_observations` |  | `add_waf_observation` | `edit_waf_observation` | `delete_waf_observation`\* |
-| Credentials | `list_credentials` |  | `add_credential` | `edit_credential`\*, `set_target_credentials`\* | `delete_credentials`\* |
+| Credentials | `list_credentials` |  | `add_credential`\* | `edit_credential`\*, `update_credentials`\*, `set_target_credentials`\* | `delete_credentials`\* |
 | Test accounts | `list_test_accounts` |  |  | `retire_test_account`\* | `delete_test_accounts`\* |
 | Known Software | `list_known_software` | `get_software_intel` | `register_software` | `update_software_intel` | `delete_software`\* |
+| Repositories | `list_repositories` | `get_repository`, `list_repository_files`, `read_repository_file`, `search_repository` | `add_repository` | `pull_repository`\*, `scan_repository`, `test_from_source`\* (MCP) | `delete_repository`\* |
+| AI source checks |  | `get_source_checks` | `estimate_source_checks` |  |  |
 | Target intel | `intel_ls` | `intel_read` | `intel_change` | `intel_change` | `delete_intel_files`\* |
 | Tags | `list_tags` | `tagged_items` | `tag_items` |  | `untag_items` |
-| Reports | `reports_list` | `report_read` | `report_create`, `report_push`, `report_bulk_create` | `report_save`, `archive_report`, `unarchive_report`, `restore_report_revision` | `delete_reports`\* |
+| Reports | `reports_list` | `report_read` | `report_create`, `report_push`, `report_bulk_create`\* | `report_save`, `archive_report`, `unarchive_report`, `restore_report_revision` | `delete_reports`\* |
 | Report files |  |  | `report_attach` |  | `delete_report_file`\* |
 | Report types | `pack_index` | `pack_read` | `pack_create` | `pack_edit` | `pack_delete`\* |
-| Contacts | `list_contacts` |  | `add_contact` | `edit_contact` | `delete_contacts`\* |
-| Categories | `list_categories` |  | `create_category` | `edit_category`, `set_project_categories` | `delete_categories`\* |
-| Engagement templates | `list_engagement_templates` |  | `create_engagement_template` | `edit_engagement_template` | `delete_engagement_templates`\* |
+| Contacts | `list_contacts` |  | `add_contact` | `edit_contact`\* | `delete_contacts`\* |
+| Categories | `list_categories` |  | `create_category` | `edit_category`\*, `set_project_categories` | `delete_categories`\* |
+| Engagement templates | `list_engagement_templates` |  | `create_engagement_template`\* | `edit_engagement_template`\* | `delete_engagement_templates`\* |
 | Skills | `list_skills` | `get_skill` | `create_skill`\* | `edit_skill`\*, `set_skill_visibility`\* | `delete_skill`\* |
-| Ghosts | `list_ghost` |  | `enroll_ghost`\*, `deploy_cloud_ghosts`\* | `edit_ghost`, `pause_ghost`, `resume_ghost`, `cycle_ghost_ip`, `kill_ghost`\*, `terminate_cloud_ghost`\* | `delete_ghosts`\* |
+| Ghosts | `list_ghost` |  | `enroll_ghost`\*, `deploy_cloud_ghosts`\* | `edit_ghost`\*, `pause_ghost`\*, `resume_ghost`, `cycle_ghost_ip`\*, `kill_ghost`\*, `terminate_cloud_ghost`\* | `delete_ghosts`\* |
 | Held imports |  |  |  | `resume_import` | `discard_held_import`\* |
 | Browser sessions | `list_browser_sessions` |  |  |  | `close_browser_sessions`\* |
-| Listeners and shells | `list_listeners`, `list_shell_sessions` |  |  | `edit_listener`, `label_shell_session`, `close_shell_session` | `delete_listeners`\* |
-| Missions, agentic sessions | `list_missions`, `list_agentic_sessions` | `get_mission`, `get_agentic_session` | `start_agentic_session` (MCP) | `stop_mission`, `stop_agentic_session` |  |
+| Listeners and shells | `list_listeners`, `list_shell_sessions` |  |  | `edit_listener`\*, `label_shell_session`, `close_shell_session`\* | `delete_listeners`\* |
+| Exploration graph | `list_untested_targets`, `get_exploration_graph` | `get_exploration_step` | `add_exploration_step`, `link_exploration_steps` |  |  |
+| External MCP servers | `list_mcp_servers` |  |  |  |  |
+| AI threads | `list_ai_threads` | `read_ai_threads` |  |  |  |
+| Missions, agentic sessions | `list_missions`, `list_agentic_sessions` | `get_mission`, `get_agentic_session` | `start_agentic_session`\* (MCP) | `stop_mission`, `stop_agentic_session` |  |
 
 No model has a tool for these routes:
 
@@ -402,6 +492,7 @@ No model has a tool for these routes:
 |---|---|
 | Releases a model's own calls, or decides which wait | `POST /api/approvals/{approval_id}/decide`, `POST /api/approvals/bulk`, `POST /api/approvals/turbo`, `POST /api/approval-rules`, `PATCH /api/approval-rules/{rule_id}`, `DELETE /api/approval-rules/{rule_id}`, `PATCH /api/tools/{name}`, `PATCH /api/auth/keys/{key_id}` |
 | Skips the wait between launches that failed, so a model could launch in a loop | `POST /api/ghosts/cloud/autoscale-try` |
+| Decides which outside servers a model may use, and what may be sent there | `POST /api/mcp-servers`, `PATCH /api/mcp-servers/{server_id}`, `DELETE /api/mcp-servers/{server_id}`, `POST /api/mcp-servers/{server_id}/check`, `PATCH /api/mcp-servers/{server_id}/tools/{name}`, `PUT /api/mcp-servers/{server_id}/allow` |
 | How the MCP server runs tools | `POST /api/tools/run`, `POST /api/tools/gate` |
 | A person's own sign-in and profile | `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `PATCH /api/auth/me`, `POST /api/auth/magic-link`, `POST /api/projects/{project}/slack/me`, `POST /api/projects/{project}/slack/me/adopt`, `POST /api/projects/{project}/slack/me/decline` |
 | Answers with a new secret | `POST /api/auth/keys`, `POST /api/ghosts/{agent_id}/reenroll`, `PUT /api/projects/{project}/decepticon` |
@@ -410,10 +501,14 @@ No model has a tool for these routes:
 | Shows one engagement's data to another | `POST /api/targets/{project}/{host}/share`, `POST /api/targets/{project}/{host}/unshare` |
 | Typing into a live shell or browser, which a person does | `POST /api/c2/sessions/{sid}/input`, `POST /api/c2/sessions/{sid}/resize`, `POST /api/c2/sessions/{sid}/target`, `POST /api/c2/ghosts/{agent_id}/shell`, `POST /api/c2/targets/{target_id}/shell`, `POST /api/c2/listeners`, `POST /api/browser-sessions`, `POST /api/credentials/accounts/record`, `POST /api/credentials/accounts/session/redeem`, `POST /api/ghosts/tasks/{task_id}/browser-session` |
 | The model's own conversation or run | `POST /api/agent/chat`, `POST /api/agent/session/new`, `POST /api/agent/session/{thread}/rename`, `POST /api/agent/session/{thread}/close`, `POST /api/agent/target-session`, `POST /api/agent/missions`, `POST /api/planner/plan`, `POST /api/planner/step` |
-| Called by a Ghost with its own credential | `POST /api/ghosts/enroll`, `POST /api/ghosts/register`, `POST /api/ghosts/retired`, `POST /api/ghosts/heartbeat`, `POST /api/ghosts/debug-lines`, `POST /api/ghosts/tasks/{task_id}/start`, `POST /api/ghosts/assets/held`, `POST /api/ghosts/callback/probe`, `POST /api/ghosts/tasks/{task_id}/result` |
+| Called by a Ghost with its own credential | `POST /api/ghosts/enroll`, `POST /api/ghosts/register`, `POST /api/ghosts/retired`, `POST /api/ghosts/heartbeat`, `POST /api/ghosts/debug-lines`, `POST /api/ghosts/tasks/{task_id}/start`, `POST /api/ghosts/assets/held`, `POST /api/ghosts/callback/probe`, `POST /api/ghosts/tasks/{task_id}/result`, `POST /api/ghosts/tasks/{task_id}/repository/part` |
 | Called by Slack or Decepticon with their own credential | `POST /api/slack/events`, `POST /api/slack/commands`, `POST /api/slack/interactive`, `POST /api/decepticon/ingest` |
+| Says which source code may be read, from where and with what credential | `PATCH /api/repositories/{repo_id}`, `POST /api/repositories/{repo_id}/authorize`, `POST /api/repositories/upload` |
+| Ties a repository to a host, which a person confirms from a suggestion | `POST /api/repositories/{repo_id}/leads/{lead_id}`, `POST /api/repositories/{repo_id}/links`, `DELETE /api/repositories/{repo_id}/links/{link_id}` |
+| Spends tokens on source code, or writes the instructions that do | `POST /api/source-checks`, `POST /api/source-checks/draft`, `PUT /api/source-checks/check/{slug}`, `DELETE /api/source-checks/check/{slug}`, `POST /api/source-checks/runs/{run_id}/start`, `POST /api/source-checks/runs/{run_id}/stop`, `POST /api/source-checks/runs/{run_id}/file/{candidate_id}` |
 | Turns certificate checks off for an account: a person's call | `PATCH /api/credentials/accounts/{account_id}/tls` |
-| Takes a whole table at once; the tools take lists of ids | `POST /api/bulk/delete`, `POST /api/bulk/patch`, `POST /api/projects/{project}/scope/apply`, `POST /api/projects/{project}/scope/conflicts/resolve` |
+| Takes a whole table at once; the tools take lists of ids | `POST /api/bulk/delete`, `POST /api/projects/{project}/scope/apply`, `POST /api/projects/{project}/scope/conflicts/resolve` |
+| Which credentials are tried on many hosts at once; `set_target_credentials` does one | `PUT /api/credentials/targets` |
 | A site admin's one-time repair, after reading what it would remove | `POST /api/software/cleanup`, `POST /api/software/cleanup/runs/{run}/restore` |
 | Picks one of several answers a person was asked about | `POST /api/enumerate/resolve` |
 | Upkeep Oddjob also runs by itself | `POST /api/enumerate/geolocate`, `POST /api/web/assets/fetch`, `POST /api/web/pages/scan`, `POST /api/web/assets/scan`, `POST /api/web/assets/recheck-locations`, `POST /api/web/takeovers/refresh`, `POST /api/domains/candidates/archived-urls`, `POST /api/domains/candidates/ct`, `POST /api/vulnfeeds/sync`, `POST /api/vulnfeeds/version-match`, `POST /api/settings/geoip/refresh`, `POST /api/projects/slack/refresh`, `POST /api/intel/{target_id}/backfill`, `POST /api/ghosts/{agent_id}/reach`, `POST /api/ghosts/{agent_id}/set-ip-hold`, `POST /api/ghosts/{agent_id}/clear-ip-hold` |
@@ -488,7 +583,7 @@ export or Slack message. A finding a person files or imports is not held.
 |---|---|
 | the proof needs a person's approval | held, shown as *waiting for approval* |
 | the proof reproduced it | published, `validated`, with the proof and output |
-| the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | not published; kept as a false positive with reason and evidence |
+| the proof exited 1, printed `DISPROVED:`, and the model agrees on reading it | a person approved the script: not published, kept as a false positive with reason and evidence. Nobody did: published, `could_not_validate`, saying that an unapproved proof disputes it |
 | anything else: unreachable, error, timeout, refusal, out of scope, no capable Ghost for 15 minutes, 24 hours queued | published, `could_not_validate`, with the reason |
 | no model or no capable Ghost when it arrived | published, `not_validated` |
 
@@ -503,7 +598,9 @@ keys and agents are refused. Work is paced, worst severity first, within the
 model token budget. Findings that already existed are not touched.
 
 A caller using an API key directly over HTTP counts as a person unless it
-sends `X-Oddjob-Origin: agent`, which the MCP server always does.
+sends `X-Oddjob-Origin: agent`, which the MCP server always does. Oddjob does not
+guess whether a model wrote the call. A client of your own that calls for a model
+should send the header; it only ever makes a request less trusted.
 
 `ODDJOB_VALIDATION_WORKER=0` stops the worker; `ODDJOB_FINDING_VALIDATION=0`
 turns holding off.
@@ -514,8 +611,8 @@ turns holding off.
 a model). Each new or newly published finding gets a verdict with a reason,
 from any source including hand-filed. `true_positive` needs a reproducing
 proof or a quote found in the recorded evidence; `false_positive` needs a
-proof that positively disproved it; anything else is `needs_investigating`. It
-never changes a person's or the validator's verdict and never deletes.
+proof a person approved that positively disproved it;
+anything else is `needs_investigating`. It never changes a person's or the validator's verdict and never deletes.
 Findings that existed already are queued only by *Triage untriaged*
 (`POST /api/validation/triage`). Credential findings are left to the secret
 validators. `ODDJOB_AI_TRIAGE=0` stops the worker.

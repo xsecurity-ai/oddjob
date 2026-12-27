@@ -112,6 +112,10 @@ export interface Route {
   /** The report editor and its selected pane, on the Reports page. */
   report?: number
   pane?: string
+  /** The file open in a repository's browser, and the line to show. Only
+   *  on the Repositories page, where `expand` names the repository. */
+  repoFile?: string
+  repoLine?: number
   /** A Ghost whose own-box terminal is open, by agent id. The same shape
    *  as `finding` — presence is the whole signal — and the same reason: a
    *  terminal is something open ON TOP of the Ghosts view, not an asset
@@ -168,7 +172,7 @@ export const GLOBAL_VIEWS = ['projects', 'config', 'users', 'profile',
  *  screen and is global: `/projects/ACME/config` would read as a
  *  per-project copy of the deployment settings, and `/config` is already
  *  that page. */
-export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 'services', 'web', 'software', 'vulns',
+export const SCOPED_VIEWS = ['overview', 'skills', 'tools', 'targets', 'intel', 'services', 'web', 'software', 'repositories', 'vulns',
                              // The exploration coverage ledger: which
                              // in-scope hosts have been looked at. Scoped,
                              // because the denominator is one engagement's
@@ -312,6 +316,12 @@ export function parse(pathname: string, search?: string): Route {
   if (Number.isInteger(jail) && jail > 0) r.jail = jail
   const sessionId = Number(q.get('session'))
   if (Number.isInteger(sessionId) && sessionId > 0) r.session = sessionId
+  if (r.view === 'repositories' && r.expand) {
+    const file = q.get('repoFile')
+    const line = Number(q.get('repoLine'))
+    if (file) r.repoFile = file
+    if (file && Number.isSafeInteger(line) && line > 0) r.repoLine = line
+  }
   // Each belongs to one page, so it does not outlive leaving it.
   const agenticSession = Number(q.get('agenticSession'))
   if (r.view === 'sessions' && Number.isSafeInteger(agenticSession)
@@ -521,6 +531,10 @@ function query(r: Route, base?: string): string {
   else q.delete('jail')
   if (r.session) q.set('session', String(r.session))
   else q.delete('session')
+  for (const key of ['repoFile', 'repoLine'] as const) {
+    if (r.view === 'repositories' && r.expand && r.repoFile && r[key]) q.set(key, String(r[key]))
+    else q.delete(key)
+  }
   if (r.view === 'sessions' && r.agenticSession) q.set('agenticSession', String(r.agenticSession))
   else q.delete('agenticSession')
   if (r.view === 'aitasks' && r.aitask) q.set('aitask', String(r.aitask))
@@ -754,7 +768,8 @@ export function useRouteFinding(): number | null {
 export function useRouteParam(
   key: 'tab' | 'expand' | 'packet' | 'replay' | 'section' | 'shell'
     | 'jail' | 'session' | 'pane' | 'intelTarget' | 'intelFile' | 'intelLine'
-    | 'poc' | 'secret' | 'filter' | 'logic' | 'agenticSession' | 'aitask',
+    | 'poc' | 'secret' | 'filter' | 'logic' | 'agenticSession' | 'aitask'
+      | 'repoFile' | 'repoLine',
 ): string | null {
   const read = useCallback(() => {
     const v = parse(window.location.pathname, window.location.search)[key]

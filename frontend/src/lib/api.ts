@@ -72,6 +72,8 @@ export interface Project {
   agentic_testing: boolean
   /** Standing order: approve what those sessions would wait for. */
   agentic_auto_approve: boolean
+  auto_repo_scan: boolean
+  auto_source_checks: boolean
   agentic_auto_edit: boolean
   /** "off", or the lowest severity worth proving — the value is a
    *  floor, so "medium" covers medium, high and critical. */
@@ -80,6 +82,13 @@ export interface Project {
   auto_vhost: boolean
   /** Probe every URL the project knows. */
   auto_httpx: boolean
+  /** The Ghost's own checks. Not part of `kitchen_sink`. */
+  auto_params: boolean
+  auto_graphql: boolean
+  auto_shares: boolean
+  auto_xss: boolean
+  /** 'off' | 'passive' (sends nothing) | 'active'. */
+  auto_jwt: string
   /** Everything on, at its most thorough. Resolved by the server when
    *  the policies are read rather than copied into the fields above,
    *  so turning it off returns the project to whatever was set
@@ -438,6 +447,9 @@ export interface Vuln {
   port: number | null; protocol: string | null
   /** Source location for code findings (SAST/SCA). null for network. */
   file_path: string | null; line_number: number | null
+  /** The repository a source code finding is in, the commit it was read
+   *  at, and the commit whose changes put its verdict in doubt. */
+  repository_id?: number | null; repo_commit?: string | null; recheck_commit?: string | null; code_confirmed_commit?: string | null
   description: string | null; remediation: string | null
   external_id: string | null
   created_at: string; updated_at: string
@@ -877,6 +889,8 @@ export interface VulnDetail extends Vuln {
   cvss_pending?: string | null
   has_secret?: boolean
   secret_validation_detail?: SecretValidationDetail | null
+  /** An exposed `.git` this finding names, which a person may pull. */
+  exposed_git_url?: string | null
   occurrences: VulnOccurrence[]
   /** Whether the hosts were grouped by identifier or by title. */
   grouped_by: string
@@ -1896,6 +1910,11 @@ export interface GhostAgent {
   }>
   /** The agent's own answer for its internet-facing address. */
   outbound_ip: string | null
+  /** Whether its IPv6 works, proven by a connection. Null from a Ghost too
+   *  old to say; it gets no IPv6-only work either. */
+  ipv6_ok: boolean | null
+  outbound_ipv6: string | null
+  ipv6_note: string | null
   /** How it got there: public-service, host-route,
    *  container-host-netns, container-internal, interface, unknown.
    *  Null from a Ghost too old to say. The six are not
@@ -2144,6 +2163,7 @@ export interface CloudAccount {
   ghost_insecure: boolean
   /** A scoped watchtower keeps each provisioned ghost on the newest image. */
   ghost_auto_update: boolean
+  ghost_ipv6: boolean
   ghost_memory_limit_mib: number | null
   max_instances: number
   /** Minutes between scheduled IP rotations; 0 = off. */
@@ -2183,6 +2203,7 @@ export interface CloudAccountIn {
   server_url?: string | null
   ghost_insecure?: boolean
   ghost_auto_update?: boolean
+  ghost_ipv6?: boolean
   ghost_memory_limit_mib?: number | null
   max_instances?: number
   rotate_minutes?: number
@@ -3355,6 +3376,12 @@ export const api = {
     req<Credential[]>(
       `/api/credentials/targets/${encodeURIComponent(project)}/${encodeURIComponent(host)}`,
       { method: 'PUT', body: JSON.stringify({ credential_ids: credentialIds }) }),
+
+  /** The same set of credentials for many targets, in one request. */
+  assignManyTargetCredentials: (project: string, hosts: string[], credentialIds: number[]) =>
+    req<{ changed: number; results: { host: string; result: string; error?: string | null }[] }>(
+      `/api/credentials/targets?project=${encodeURIComponent(project)}`,
+      { method: 'PUT', body: JSON.stringify({ hosts, credential_ids: credentialIds }) }),
 
   createTarget: (project: string, body: Record<string, unknown>) =>
     req<Target>('/api/targets' + qs({ project }), { method: 'POST', body: JSON.stringify(body) }),
@@ -4794,6 +4821,8 @@ export const api = {
     auto_nuclei?: string
     auto_poc?: string
     auto_vhost?: boolean; auto_httpx?: boolean; kitchen_sink?: boolean
+    auto_params?: boolean; auto_graphql?: boolean; auto_shares?: boolean
+    auto_xss?: boolean; auto_jwt?: string
     url_wordlist?: string | null; user_agent?: string | null
     user_agent_random?: boolean
     /** Bash run as root on each AWS Ghost's EC2 host at provision.

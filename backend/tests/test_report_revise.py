@@ -4,8 +4,11 @@ Run with ODDJOB_DATABASE_URL set and `uv run pytest tests/test_report_revise.py`
 """
 import json
 import os
+from datetime import UTC, datetime
+from urllib.parse import parse_qsl
 from uuid import uuid4
 
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
@@ -23,6 +26,7 @@ from app.models import (
     Project,
     ProjectACL,
     Report,
+    ReportEvent,
     ReportPack,
     ReportPackRevision,
     Target,
@@ -163,7 +167,7 @@ async def test_revise_refuses_readonly_and_unusable_output(setup, monkeypatch):
 
 
 async def test_thread_routing(setup, monkeypatch):
-    from app import slackchat, slackcmd
+    from app import slack, slackchat, slackcmd
     from app.models import SlackReportThread
     from app.slackchat import Authz, Incoming
     client, make_session, _, project, user, _, _, revision, _, finding, _ = setup
@@ -186,6 +190,10 @@ async def test_thread_routing(setup, monkeypatch):
         got.append((rid, text))
         return "saved"
 
+    async def owned(*args):
+        return True
+
+    monkeypatch.setattr(slack, "owns_channel", owned)
     monkeypatch.setattr(slackchat, "authorise", authorise)
     monkeypatch.setattr(slackchat, "channel_name", channel_name)
     monkeypatch.setattr(slackcmd, "report_thread_reply", reply)
@@ -293,3 +301,159 @@ async def test_edit_reply_is_routed_when_history_fetch_fails(monkeypatch):
                               "thread_ts": "1.0", "user": "U1", "text": "<@UBOT> shorter"},
                              "xoxb-t", "UBOT", {})
     assert seen == ["<@UBOT> shorter", "posted"]
+
+
+class FakeSlack:
+    """Slack's Web API and its upload host, one level below httpx."""
+
+    def __init__(self, scopes):
+        self.scopes, self.calls, self.files, self.shared = scopes, [], [], []
+        self.upload_url = "https://files.slack.com/upload/v1/abc"
+        self.channel = "eng-draft"
+
+    def __call__(self, request):
+        url = str(request.url)
+        if not url.startswith("https://slack.com/api/"):
+            assert url == self.upload_url and "authorization" not in request.headers
+            self.files.append(request.content)
+            return httpx.Response(200, text="OK")
+        method = url.rsplit("/", 1)[1]
+        self.calls.append(method)
+        if method.startswith("files.") and "files:write" not in self.scopes:
+            return httpx.Response(200, json={"ok": False, "error": "missing_scope",
+                                             "needed": "files:write"})
+        if method == "files.getUploadURLExternal":
+            form = dict(parse_qsl(request.content.decode()))
+            assert form["filename"].endswith(".pdf") and int(form["length"]) > 500
+            return httpx.Response(200, json={"ok": True, "file_id": "F1",
+                                             "upload_url": self.upload_url})
+        body = json.loads(request.content)
+        if method == "conversations.info":
+            return httpx.Response(200, json={"ok": True, "channel": {"name": self.channel}})
+        if method == "files.completeUploadExternal":
+            self.shared.append(body)
+        if method == "chat.postMessage":
+            self.shared.append(body)
+        return httpx.Response(200, json={"ok": True, "ts": "50.1", "channel": "C9"})
+
+
+@pytest.fixture
+async def slack_side(setup, monkeypatch):
+    """The setup above, with Slack configured and reached through httpx."""
+    from app import slack, slackchat, slackcmd
+    from app.models import Setting, UserSlackIdentity
+    client, make_session, _, project, user, _, pack, _, _, finding, _ = setup
+    async with make_session() as s:
+        p = await s.get(Project, project.id)
+        p.slack_channel, p.slack_channel_id = "eng-draft", "C9"
+        s.add(Setting(key="slack.bot_token", value="xoxb-t"))
+        s.add(UserSlackIdentity(user_id=user.id, slack_user_id="U1",
+                                workspace_key=slack.workspace_key("xoxb-t"),
+                                confirmed_at=datetime.now(UTC)))
+        (await s.get(Vuln, finding.id)).triage = "true_positive"
+        await s.commit()
+    said = []
+
+    async def respond(url, text, *, in_channel=False):
+        said.append(text)
+
+    async def model(token, model, system, messages, tools, runner, max_steps):
+        return providers.Reply("## Summary\n\nRetention policy review is pending.", turns=1)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(providers, "anthropic_chat", model)
+    monkeypatch.setattr(slackcmd, "_respond", respond)
+    monkeypatch.setattr(slackcmd, "SessionLocal", make_session)
+    monkeypatch.setattr(slackchat, "SessionLocal", make_session)
+    monkeypatch.setattr(slackchat, "budget", slackchat.Budget())
+    monkeypatch.setattr(slack, "API", "https://slack.com/api")
+
+    def use(scopes):
+        fake = FakeSlack(scopes)
+        monkeypatch.setattr(slack.httpx, "AsyncClient", lambda **kw: real(
+            transport=httpx.MockTransport(fake), **kw))
+        return fake
+
+    async def command(text):
+        await slackcmd.on_command(
+            {"text": text, "channel_id": "C9", "channel_name": "privategroup",
+             "user_id": "U1", "response_url": "https://hook"}, "xoxb-t", "UBOT", {})
+
+    async def reply(text, ts):
+        await slackchat.on_event(
+            {"type": "app_mention", "channel": "C9", "ts": ts, "thread_ts": "50.1",
+             "user": "U1", "text": f"<@UBOT> {text}"}, "xoxb-t", "UBOT", {})
+
+    return use, command, reply, said, make_session, project
+
+
+async def test_slack_from_command_to_final(slack_side):
+    use, command, reply, said, make_session, project = slack_side
+    fake = use({"chat:write", "files:write"})
+    await command("report status")
+    assert said == [], said
+    start, first = fake.shared
+    assert "is drafting a" in start["text"] and "from 1 finding" in start["text"]
+    assert (first["channel_id"], first["thread_ts"]) == ("C9", "50.1")
+    assert "*Draft ready:*" in first["initial_comment"]
+    assert first["files"][0]["title"].endswith("-r1.pdf") and fake.files[0][:5] == b"%PDF-"
+
+    await reply("make it shorter", "51.0")
+    second = fake.shared[-1]
+    assert second["files"][0]["title"].endswith("-r2.pdf")
+    assert "*Revision 2 saved*" in second["initial_comment"]
+    assert second["thread_ts"] == "50.1" and len(fake.files) == 2
+
+    await reply("final", "52.0")
+    assert "marked for review" in fake.shared[-1]["text"] and len(fake.files) == 2
+    await reply("file", "53.0")
+    assert fake.shared[-1]["files"][0]["title"].endswith("-r2.pdf")
+    await command("report file 1")
+    assert "thread_ts" not in fake.shared[-1] and len(fake.files) == 4
+    async with make_session() as s:
+        kinds = list((await s.execute(select(ReportEvent.kind, ReportEvent.detail)
+                                      .order_by(ReportEvent.id))).all())
+    assert ("review_requested", None) in kinds
+    assert ("download", "pdf, to the project's Slack channel") in kinds
+    assert not any(k == "approve" for k, _ in kinds)
+
+
+async def test_slack_without_the_scope_says_what_to_do(slack_side):
+    use, command, reply, said, _, _ = slack_side
+    fake = use({"chat:write"})
+    await command("report status")
+    assert fake.files == [] and "`files:write`" in fake.shared[-1]["text"]
+    assert "*Draft ready:*" in fake.shared[-1]["text"]
+    await reply("make it shorter", "51.0")
+    assert "*Revision 2 saved*" in fake.shared[-1]["text"]
+    assert "reinstalls it" in fake.shared[-1]["text"]
+
+
+@pytest.mark.parametrize("change", ["moved", "off", "elsewhere"])
+async def test_no_file_leaves_once_the_channel_is_not_ours(slack_side, change):
+    use, command, reply, said, make_session, project = slack_side
+    fake = use({"files:write"})
+    await command("report status")
+    assert len(fake.files) == 1
+    async with make_session() as s:
+        p = await s.get(Project, project.id)
+        if change == "moved":
+            p.slack_channel, p.slack_channel_id = "eng-new", "C10"
+        elif change == "off":
+            p.slack_disabled = True
+        else:
+            p.slack_delivery, p.slack_token = "override", "xoxb-theirs"
+        await s.commit()
+    if change == "moved":
+        fake.channel = "somebody-elses"
+    await reply("file", "51.0")
+    await command("report file 1")
+    assert len(fake.files) == 1
+
+
+async def test_upload_only_to_slack(slack_side):
+    use, command, _, _, _, _ = slack_side
+    fake = use({"files:write"})
+    fake.upload_url = "https://files.slack.com.attacker.example/x"
+    await command("report status")
+    assert fake.files == [] and "not Slack's" in fake.shared[-1]["text"]

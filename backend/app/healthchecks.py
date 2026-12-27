@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import load_only
 
+from . import ipv6
 from .models import (
     Agent,
     AgentMission,
@@ -211,9 +212,11 @@ async def stuck(session, now: datetime) -> dict:
 async def waiting(session, now: datetime) -> dict:
     """Queued tasks that wait for a Ghost that will not come.
 
-    Two shapes: addressed to a Ghost that is disabled or lost, and queued on a
-    project with no Ghost switched on. The second can be deliberate, so it is
-    never the fleet's fault; both stay until a person decides.
+    Three shapes: addressed to a Ghost that is disabled or lost, queued on a
+    project with no Ghost switched on, and passed over because its targets are
+    on IPv6 only and no Ghost that could take it has IPv6. The second can be
+    deliberate, so it is never the fleet's fault; all stay until a person
+    decides.
     """
     from .routers.agents import LOST_AFTER, PINNED_KINDS
     hour = now - timedelta(hours=1)
@@ -221,14 +224,22 @@ async def waiting(session, now: datetime) -> dict:
         select(Agent.project_id).distinct()
         .where(Agent.status != "disabled"))).scalars())
     gone = (Agent.status == "disabled") | (Agent.last_seen < now - LOST_AFTER)
+    with_ipv6 = set((await session.execute(
+        select(Agent.project_id).distinct()
+        .where(Agent.status != "disabled", Agent.ipv6_ok.is_(True),
+               Agent.last_seen >= now - LOST_AFTER))).scalars())
+    # An outer join: no Agent row is a task in the pool.
+    no_ipv6 = ipv6.waiting() & case(
+        (AgentTask.agent_id.is_(None), AgentTask.project_id.not_in(with_ipv6)),
+        else_=Agent.ipv6_ok.is_not(True))
     where = (AgentTask.status == "queued", AgentTask.created_at < hour,
-             gone | AgentTask.project_id.not_in(staffed))
+             gone | AgentTask.project_id.not_in(staffed) | no_ipv6)
     total = int((await session.execute(
         select(func.count()).select_from(AgentTask)
         .outerjoin(Agent, Agent.id == AgentTask.agent_id).where(*where))).scalar_one())
     rows, projects = [], set()
-    for t, code, name, status in (await session.execute(
-            select(AgentTask, Project.code, Agent.name, Agent.status)
+    for t, code, name, status, v6 in (await session.execute(
+            select(AgentTask, Project.code, Agent.name, Agent.status, no_ipv6)
             .options(load_only(AgentTask.id, AgentTask.kind, AgentTask.project_id,
                                AgentTask.created_at, AgentTask.agent_id))
             .join(Project, Project.id == AgentTask.project_id)
@@ -237,6 +248,9 @@ async def waiting(session, now: datetime) -> dict:
         projects.add(code)
         if t.project_id not in staffed:
             why = "the project has no Ghost switched on"
+        elif v6:
+            why = (ipv6.WAIT_REASON if t.agent_id is None else
+                   "its Ghost has no working IPv6, and its targets have no IPv4 address")
         else:
             why = ("it is addressed to a Ghost that is "
                    + ("disabled" if status == "disabled" else "not answering"))

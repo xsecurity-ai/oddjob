@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strconv"
@@ -104,6 +105,7 @@ type httpxSettings struct {
 	maxBody int
 	budget  int
 	ports   []string
+	filter  httpxFilter
 }
 
 // httpxOptions builds the runner options for a task.
@@ -246,6 +248,38 @@ func applyHTTPXExtra(o *runner.Options, set *httpxSettings, extra []string) erro
 		}
 		return n, nil
 	}
+	// httpx's own filters drop an answer without a word -- see
+	// httpxresult.go.
+	ranges := func(i *int, flag string) ([][2]int, error) {
+		v, err := val(i, flag)
+		if err != nil {
+			return nil, err
+		}
+		r, err := intRanges(v)
+		if err != nil {
+			return nil, fmt.Errorf("httpx %s: %w", flag, err)
+		}
+		return r, nil
+	}
+	words := func(i *int, flag string, into *[]string) error {
+		v, err := val(i, flag)
+		if err == nil {
+			*into = append(*into, strings.Split(v, ",")...)
+		}
+		return err
+	}
+	regex := func(i *int, flag string, into *[]*regexp.Regexp) error {
+		v, err := val(i, flag)
+		if err != nil {
+			return err
+		}
+		re, err := regexp.Compile(v)
+		if err != nil {
+			return fmt.Errorf("httpx %s: %w", flag, err)
+		}
+		*into = append(*into, re)
+		return nil
+	}
 	for i := 0; i < len(extra); i++ {
 		flag := extra[i]
 		name := strings.TrimLeft(flag, "-")
@@ -266,7 +300,9 @@ func applyHTTPXExtra(o *runner.Options, set *httpxSettings, extra []string) erro
 			"method", "location", "tls-grab", "favicon", "jarm", "nc",
 			"no-color", "include-chain", "efqdn", "extract-fqdn", "cpe",
 			"wp", "wordpress", "ws", "websocket", "fhr",
-			"follow-host-redirects", "http2":
+			"follow-host-redirects", "http2", "probe", "irh",
+			"include-response-header", "v", "verbose", "stats",
+			"no-stdin", "s", "stream":
 			if name == "http2" {
 				o.HTTP2Probe = true
 			}
@@ -284,13 +320,21 @@ func applyHTTPXExtra(o *runner.Options, set *httpxSettings, extra []string) erro
 		case "x":
 			o.Methods, err = val(&i, flag)
 		case "mc", "match-code":
-			o.OutputMatchStatusCode, err = val(&i, flag)
+			set.filter.matchCode, err = ranges(&i, flag)
 		case "fc", "filter-code":
-			o.OutputFilterStatusCode, err = val(&i, flag)
+			set.filter.dropCode, err = ranges(&i, flag)
 		case "ml", "match-length":
-			o.OutputMatchContentLength, err = val(&i, flag)
+			set.filter.matchLen, err = ranges(&i, flag)
 		case "fl", "filter-length":
-			o.OutputFilterContentLength, err = val(&i, flag)
+			set.filter.dropLen, err = ranges(&i, flag)
+		case "ms", "match-string":
+			err = words(&i, flag, &set.filter.matchText)
+		case "fs", "filter-string":
+			err = words(&i, flag, &set.filter.dropText)
+		case "mr", "match-regex":
+			err = regex(&i, flag, &set.filter.matchRe)
+		case "fe", "filter-regex":
+			err = regex(&i, flag, &set.filter.dropRe)
 		case "er", "extract-regex":
 			if s, err = val(&i, flag); err == nil {
 				o.OutputExtractRegexs = append(o.OutputExtractRegexs, s)
@@ -314,6 +358,10 @@ func applyHTTPXExtra(o *runner.Options, set *httpxSettings, extra []string) erro
 			o.MaxRedirects, err = num(&i, flag)
 		case "fr", "follow-redirects":
 			o.FollowRedirects, o.FollowHostRedirects = true, false
+		case "maxhr", "max-host-error":
+			o.HostMaxErrors, err = num(&i, flag)
+		case "ldp", "leave-default-ports":
+			o.LeaveDefaultPorts = true
 		case "nf", "no-fallback":
 			o.NoFallback = true
 		case "nfs", "no-fallback-scheme":
@@ -333,7 +381,8 @@ func applyHTTPXExtra(o *runner.Options, set *httpxSettings, extra []string) erro
 		case "asn":
 			o.Asn = true
 		default:
-			return fmt.Errorf("httpx flag %q is not supported by the linked runner", flag)
+			return fmt.Errorf("httpx flag %q is not supported by the linked runner%s",
+				flag, httpxFlagHint(name))
 		}
 		if err != nil {
 			return err
@@ -342,12 +391,32 @@ func applyHTTPXExtra(o *runner.Options, set *httpxSettings, extra []string) erro
 	return nil
 }
 
+// httpxFlagHint says what to use instead, for the refused flags people
+// send most.
+func httpxFlagHint(name string) string {
+	switch name {
+	case "H", "header":
+		return ": send headers in the task's `headers`"
+	case "l", "list", "u", "target":
+		return ": the task's `targets` are the list"
+	case "o", "output", "oa", "sr", "srd", "store-response":
+		return ": the task's result is the output"
+	case "ss", "screenshot":
+		return ": use a screenshot task"
+	case "proxy", "http-proxy", "random-agent":
+		return ": the project decides how its traffic is sent"
+	}
+	return ""
+}
+
 // URLs are taken out of a reason: they repeat the target and can carry a
 // token. Relative ones too (a bad Location header), so this goes by shape:
 // anything quoted (url.Error uses %q, escapes and all), anything with a
 // scheme, a bare path, and anything with a query.
 var urlInError = regexp.MustCompile(
 	`"(?:\\.|[^"\\])*"|[a-z]+://\S+|\B/\S+|\S*\?\S*`)
+
+var asNumber = regexp.MustCompile(`(?i)^AS\d+$`)
 
 // httpxReason is a failure fit for the task summary.
 func httpxReason(err error) string {
@@ -498,9 +567,16 @@ func runHTTPX(ctx context.Context, args map[string]any, _ string) Result {
 	if len(tg) == 0 {
 		return failed("httpx needs `targets`")
 	}
+	tg, unread := httpxTargets(ctx, tg)
 	opts, set, err := httpxOptions(args, tg)
 	if err != nil {
 		return failed("%v", err)
+	}
+	if len(tg) == 0 {
+		return failed("httpx: no target could be read: %s", httpxFailures(unread))
+	}
+	if err := tempWritable(); err != nil {
+		return failed("httpx needs a writable temp folder on this Ghost: %v", err)
 	}
 	if opts.TechDetect || opts.CPEDetect {
 		w, err := sharedWappalyzer()
@@ -517,14 +593,23 @@ func runHTTPX(ctx context.Context, args map[string]any, _ string) Result {
 		bad   int
 		why   = map[string]int{}
 		lost  int
+		// Answers the task's own filters removed.
+		filtered int
+		// Every input something came back for.
+		heard = map[string]bool{}
 	)
 	bud := &httpxBudget{maxBody: set.maxBody, left: set.budget}
 	opts.OnResult = func(r runner.Result) {
 		mu.Lock()
 		defer mu.Unlock()
+		heard[r.Input] = true
 		if r.Err != nil {
 			why[httpxReason(r.Err)]++
 			lost++
+			return
+		}
+		if set.filter.drops(r) {
+			filtered++
 			return
 		}
 		js, err := json.Marshal(toHTTPXLine(r, bud))
@@ -596,12 +681,31 @@ func runHTTPX(ctx context.Context, args map[string]any, _ string) Result {
 	}
 	if lost > 0 {
 		sum += fmt.Sprintf(", %d gave no answer: %s", lost, httpxFailures(why))
-	} else if alive == 0 && bad == 0 {
-		// Nothing at all came back, which says nothing about the target.
-		sum += ", no result for any of them (not evidence that they are down)"
+	}
+	if filtered > 0 {
+		sum += fmt.Sprintf(", %d answered and were left out by the task's match or filter flags", filtered)
+	}
+	if len(unread) > 0 {
+		sum += ", not probed: " + httpxFailures(unread)
+	}
+	silent := 0
+	for _, t := range tg {
+		_, err := netip.ParsePrefix(t)
+		// A range or a network number is reported under its addresses.
+		if !heard[t] && err != nil && !asNumber.MatchString(t) {
+			silent++
+		}
+	}
+	if silent > 0 && stopped == "" {
+		sum += fmt.Sprintf(", %s: %d target(s) httpx returned nothing for", noIPv6Mark, silent)
 	}
 	if bad > 0 {
 		sum += fmt.Sprintf(", %d result(s) could not be encoded", bad)
+	}
+	if alive+lost+filtered+bad == 0 {
+		// Not one answer and not one error: the probe did not happen, and
+		// "done" would say that it did.
+		return failed("%s%s: nothing is known about the target(s)", sum, stopped)
 	}
 	return Result{Status: "done", Output: out, Summary: sum + stopped}
 }

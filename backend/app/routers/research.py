@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit, websearch
+from .. import audit, holding, websearch
 from ..db import get_session
 from ..models import User
 from ..security import get_current_user
@@ -77,6 +77,11 @@ async def web_search(body: WebSearchIn,
     """
     if not body.query.strip():
         raise HTTPException(422, "give a query")
+    if holding.ORIGIN.get() == "agent":
+        from ..agent import guard
+        if why := await guard.mcp_refusal(session, user.id, "web_research",
+                                          {"query": body.query}):
+            raise HTTPException(403, why)
     cfg = await load_all(session)
     try:
         found = await websearch.search(cfg, body.query, body.count)

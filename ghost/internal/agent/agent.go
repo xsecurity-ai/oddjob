@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xsecurity-ai/oddjob/ghost/internal/blockwatch"
@@ -129,6 +130,9 @@ type Agent struct {
 	// block tracker re-baselines against it. Guarded by mu.
 	outboundIP string
 
+	// ipv6 is the last recon.CheckIPv6 answer, nil before the first.
+	ipv6 atomic.Pointer[recon.IPv6]
+
 	// dbg holds this agent's own recent log so the server can be
 	// told what it has been doing. Enabled from Oddjob, per agent,
 	// and off until it is -- see internal/debuglog.
@@ -206,6 +210,10 @@ func New(cfg *config.Config) *Agent {
 	// safe answer, which `runPoc` reads as "could not test".
 	tasks.TaskSecret = a.cli.TaskSecret
 	tasks.ValidationSecret = a.cli.ValidationSecret
+	// A repository's address and credential, and the way its objects go
+	// home: the same rule, for the same reason.
+	tasks.RepoSource = a.cli.RepoSource
+	tasks.RepoPart = a.cli.RepoPart
 	// And a recorded sign-in, whose steps are fetched the same way for
 	// the same reason: its values must not sit in `agent_tasks.args`,
 	// which the tasks list renders in full. Each reply is bound to the
@@ -283,6 +291,55 @@ func (a *Agent) Status() map[string]any {
 	}
 }
 
+// ipv6Every is how often a running agent asks again.
+const ipv6Every = 15 * time.Minute
+
+// checkIPv6 finds out whether this host's IPv6 works and tells the
+// runners, which leave IPv6 targets untested when it does not.
+func (a *Agent) checkIPv6(ctx context.Context) {
+	ask := func() recon.IPv6 {
+		return recon.CheckIPv6(ctx, a.cfg.IPv6, a.cfg.PublicIPURL, a.cfg.Server)
+	}
+	v := ask()
+	if last := a.ipv6.Load(); !v.OK && last != nil && last.OK {
+		// It worked last time. One lost packet must not hold back every
+		// IPv6 task until the next check.
+		select {
+		case <-ctx.Done():
+		case <-time.After(20 * time.Second):
+			v = ask()
+		}
+	}
+	if ctx.Err() != nil {
+		return // cut short: not an answer
+	}
+	if was := a.ipv6.Swap(&v); was == nil || *was != v {
+		log.Printf("ipv6: %s", v)
+	}
+	tasks.SetIPv6(v)
+}
+
+func (a *Agent) watchIPv6(ctx context.Context) {
+	t := time.NewTicker(ipv6Every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			a.checkIPv6(ctx)
+		}
+	}
+}
+
+func (a *Agent) ipv6Report() client.IPv6 {
+	v := a.ipv6.Load()
+	if v == nil {
+		return client.IPv6{}
+	}
+	return client.IPv6{OK: &v.OK, Outbound: v.Outbound, Note: v.Note}
+}
+
 // Register announces the agent, installing the baseline tools first so
 // the inventory it reports is the one it will actually have.
 func (a *Agent) Register(ctx context.Context) error {
@@ -299,6 +356,7 @@ func (a *Agent) Register(ctx context.Context) error {
 	log.Printf("host: %s — %s", hp, hp.HostWhy)
 	addr := recon.OutboundAddress(ctx, a.cfg.PublicIPURL)
 	log.Printf("address: %s", addr)
+	a.checkIPv6(ctx)
 
 	announce := func(note string) error {
 		a.mu.Lock()
@@ -329,6 +387,7 @@ func (a *Agent) Register(ctx context.Context) error {
 			OutboundIP:       addr.IP,
 			OutboundIPSource: addr.Source,
 			OutboundIPNote:   addr.Note,
+			IPv6:             a.ipv6Report(),
 			// What that address is CALLED, asked of a public
 			// resolver rather than the host's. The host's answer is
 			// about its own network -- an internal name, or an AWS
@@ -614,6 +673,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}()
 
+	go a.watchIPv6(ctx)
+
 	// Periodic janitor: removes orphaned temp files older than an hour.
 	go a.janitor(ctx)
 
@@ -877,6 +938,7 @@ func (a *Agent) beat(ctx context.Context) (*client.HeartbeatResp, error) {
 		// box: the operator's switch AND whether this build can, so the
 		// server only offers the terminal where it will actually open.
 		HostShell: a.cfg.HostShell && shell.HostShellSupported(),
+		IPv6:      a.ipv6Report(),
 	})
 	if err == nil {
 		// Heard: drop exactly what was sent. An id acked while this
@@ -1547,7 +1609,7 @@ func (a *Agent) execute(ctx, run context.Context, t *client.Task) {
 		// server about the task it is running -- see TaskSecret.
 		targs := tasks.Decode(t.Args)
 		targs[tasks.TaskIDKey] = t.ID
-		return tasks.Run(run, runner, targs, a.cfg.WorkDir)
+		return tasks.RunKind(run, t.Kind, runner, targs, a.cfg.WorkDir)
 	}()
 
 	log.Printf("task %d: %s in %s — %s", t.ID, res.Status,

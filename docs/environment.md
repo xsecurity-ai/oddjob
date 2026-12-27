@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · [Advanced Ghost configuration](ghosts.md) · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -25,6 +25,7 @@ A Ghost's variables are in
 | `ODDJOB_SECRET` | generated | Signs sessions and seals cloud credentials. |
 | `ODDJOB_SECRET_FILE` | `backend/.secret` | Where a generated secret is kept. In the image, `/app/backend/data/.secret`. |
 | `ODDJOB_REPORT_KEY` | none | [Encryption key](configuration.md#encryption-keys). `ODDJOB_REPORT_KEY_VERSION` (`1`) numbers it. |
+| `ODDJOB_MCP_NETWORKS` | none | Internal networks, as CIDRs separated by commas, where an [external MCP server](reference-agent.md#external-mcp-servers) may be. |
 | `ODDJOB_SECRET_ENC_KEY` | none | [Encryption key](configuration.md#encryption-keys). |
 | `ODDJOB_TOKEN_TTL_HOURS` | `12` | How long a sign-in lasts. |
 | `ODDJOB_CORS` | the Vite dev server | Allowed browser origins, comma-separated. |

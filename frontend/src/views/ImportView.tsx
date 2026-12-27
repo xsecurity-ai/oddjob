@@ -66,6 +66,7 @@ const BLURB: Record<string, string> = {
   nessus: 'Nessus → Export → .nessus',
   metasploit: 'msfconsole: db_export -f xml out.xml',
   burp: 'Burp → Scanner → Report issues → XML',
+  bbot: 'bbot -om json (output.json)',
   nuclei: 'nuclei -jsonl',
   httpx: 'httpx -json (also reads naabu)',
   sarif: 'semgrep --sarif, CodeQL --sarif, grype --output sarif, osv-scanner --format=sarif',

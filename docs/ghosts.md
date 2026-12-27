@@ -8,7 +8,7 @@
 | **Ghosts** | [What a Ghost is](../ghost/README.md) · **Advanced Ghost configuration** · [Scanners and tools](ghost-tools.md) · [Browse through a Ghost](ghost-proxy.md) · [Ghost traffic](ghost-traffic.md) · [Cloud permissions (AWS, GCP, Azure, DigitalOcean)](cloud-permissions.md) · [Cloud Ghosts](cloud-ghosts.md) |
 | **AI** | [Agentic usage](agentic.md) · [MCP setup and usage](mcp.md) |
 | **Develop** | [Local development](development.md) · [Unit tests](testing.md) · [Agent evals](../backend/evals/README.md) · [Bugs and feature requests](CONTRIBUTING.md) |
-| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
+| **Reference** | [Reference](reference.md) · [Importing](reference-importing.md) · [Software and CVEs](reference-software.md) · [Repositories](repositories.md) · [Agent and Slack](reference-agent.md) · [Web UI](reference-ui.md) · [Trash](trash.md) · [Test accounts](credentials-recorder.md) · [Recorder contract](credentials-desktop-contract.md) · [Observability](observability.md) · [Performance](performance.md) |
 
 <!-- /toc -->
 
@@ -30,6 +30,7 @@ installed and how to deploy it.
 | `--max-silence` | `GHOST_MAX_SILENCE` | After this long without reaching Oddjob, uninstall and stop. Default `12h`; `0` never does. |
 | `--proxy` | `GHOST_PROXY=1` | Agree to carry [proxy traffic](ghost-proxy.md). Off by default. |
 | `--public-ip-url` | `GHOST_PUBLIC_IP_URL` | Who to ask for this host's public address. `off` asks nobody. |
+| | `GHOST_IPV6` | `auto`, the default, tests [IPv6](#ipv6). `on` says it works without a test, `off` says it does not. |
 | `--insecure` | `GHOST_INSECURE=1` | Skip TLS verification. |
 | `--allow-plaintext` | | Allow `http://` to a server that is not this host. |
 | `--listen`, `--advertise`, `--call-in-key` | `GHOST_ADVERTISE`, `GHOST_CALL_IN_KEY` | [Call-in mode](#how-it-reaches-oddjob). |
@@ -104,8 +105,9 @@ counts. The Ghosts page shows the number and the reason for it.
 
 ## Memory
 
-katana, httpx, gobuster, vhost, amass and dnsx run inside the Ghost's process. To
-avoid being killed by the kernel, it sets itself a soft limit at startup:
+katana, httpx, gobuster, vhost, amass, dnsx and
+[Oddjob's own checks](ghost-tools.md#oddjobs-own-checks) run inside the Ghost's
+process. To avoid being killed by the kernel, it sets itself a soft limit at startup:
 
 | Situation | Limit |
 |---|---|
@@ -133,6 +135,23 @@ Scanning, crawling and reporting still work.
 The cost is that `NET_ADMIN` then applies to the host's own network stack. Use a
 host dedicated to the engagement. Docker Desktop on macOS and Windows does not
 give a container the machine's real network, so run Ghosts on Linux.
+
+### IPv6
+
+A Ghost tests its IPv6 when it starts and every 15 minutes: it needs a route and
+an answered connection, to the public address service or else to Oddjob. An
+address on an interface is not enough. The Ghosts page shows the result, and
+the address it sends from, beside the IPv4 one.
+
+- **A target with only an IPv6 address** goes only to a Ghost whose IPv6 works.
+  With none, the task waits. The reply to queueing it says so at once, and
+  **Site health → Waiting work** does after an hour.
+- **A target with both** goes to any Ghost. On one without IPv6 the result says
+  `NOT TESTED` for the IPv6 side.
+- **A Ghost too old to test its IPv6** counts as one without it.
+- On a network with IPv6 but no way to the internet, set `GHOST_IPV6=on`.
+
+Without `--network host`, a container normally has no IPv6.
 
 ### Capabilities
 

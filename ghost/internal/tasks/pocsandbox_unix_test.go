@@ -127,6 +127,43 @@ echo "ok=$ok"; [ "$ok" -le 40 ] && [ "$ok" -ge 5 ] && exit 0; exit 1`}, work)
 	}
 }
 
+// The same cage over IPv6: the target's address and port, and nothing else
+// in either family. Runs where TestRealSandbox does.
+func TestRealSandboxIPv6(t *testing.T) {
+	ctx := context.Background()
+	if why := sandboxUnavailable(ctx); why != "" {
+		t.Skip(why)
+	}
+	cageLoopbackOK = true
+	t.Cleanup(func() { cageLoopbackOK = false })
+	serve := func(addr string) string {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Skip(err)
+		}
+		srv := &http.Server{ReadHeaderTimeout: time.Second,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("target"))
+			})}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		return "http://" + l.Addr().String()
+	}
+	target, port6, port4 := serve("[::1]:0"), serve("[::1]:0"), serve("127.0.0.1:0")
+	r := runPoc(ctx, map[string]any{"language": "bash", "unattended": true, "url": target,
+		"template": `[ "$POC_HOST" = ::1 ] || exit 11
+[ "$(curl -s -m 5 "$POC_URL")" = target ] || exit 12
+curl -s -m 5 -o /dev/null "` + port6 + `/" && exit 13
+curl -s -m 5 -o /dev/null "` + port4 + `/" && exit 14
+exit 0`}, t.TempDir())
+	if r.ExitCode != PocReproduced {
+		t.Fatalf("exit %d: %s", r.ExitCode, r.Output)
+	}
+	if rules, _ := execOutput("ip6tables", "-S"); strings.Contains(rules, "GHOSTPOC") {
+		t.Errorf("the cage was left behind:\n%s", rules)
+	}
+}
+
 func execOutput(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).CombinedOutput() // #nosec G204 -- argv built here
 	return string(out), err
