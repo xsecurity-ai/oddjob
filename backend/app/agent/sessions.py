@@ -267,6 +267,26 @@ async def _web_targets(session: AsyncSession, pid: int) -> set[int]:
     return served
 
 
+async def reachable(session: AsyncSession, pid: int,
+                    only: int | None = None) -> set[int]:
+    """Hosts with something to test: an open service, or a page seen on it."""
+    q = (select(Service.target_id).join(Target, Target.id == Service.target_id)
+         .where(targetshare.in_project(pid), Service.state == "open"))
+    w = (select(WebAddress.target_id).join(Target, Target.id == WebAddress.target_id)
+         .where(targetshare.in_project(pid)))
+    if only is not None:
+        q, w = q.where(Service.target_id == only), w.where(WebAddress.target_id == only)
+    return (set((await session.execute(q.distinct())).scalars())
+            | set((await session.execute(w.distinct())).scalars()))
+
+
+#: The note on the start of a session somebody asked for.
+BY_HAND = "asked for by hand"
+
+#: How a session nobody asked for by hand ends when the scans found nothing.
+NOTHING_OPEN = "nothing on this host is open, so there is nothing to test"
+
+
 class _Seen:
     __slots__ = ("busy", "gen", "last", "nuclei", "web")
 
@@ -351,12 +371,13 @@ async def ready(session: AsyncSession, pr: Project,
     held = await missionctx.hold(session, pr.id)
     settled = _now() - SETTLE
 
+    live = await reachable(session, pr.id) if only is None else set()
     out: list[tuple[int, str, int]] = []
     names_of: dict[str, int] = {}
     for tid, host, hostnames in targets:
         await slicer.tick()
         if (tid, only_service) in going or host.lower() in held.found \
-                or only not in (None, tid):
+                or only not in (None, tid) or (only is None and tid not in live):
             continue
         names = _names(host, hostnames)
         state = _Seen()
@@ -398,9 +419,10 @@ async def ready(session: AsyncSession, pr: Project,
                 owed.add(names_of[host])
     out = [row for row in out if row[0] not in owed]
     # A host that has had a (host-wide) try waits for those that have had
-    # none.
-    out.sort(key=lambda row: (row[0], None) in again
-             and again[(row[0], None)].turns_used > 0)
+    # none, and one with no web service for those with one.
+    out.sort(key=lambda row: ((row[0], None) in again
+                              and again[(row[0], None)].turns_used > 0,
+                              row[0] not in web))
     return out[:limit]
 
 
@@ -487,8 +509,8 @@ async def is_shared(session: AsyncSession, target_id: int) -> bool:
 async def auto_approver(session: AsyncSession, project_id: int,
                         target_id: int | None, *, edits: bool = False) -> int | None:
     """The user an automatic approval is recorded against, or None when a
-    person must decide: the switch is off, whoever set it has lost the role
-    that may approve, or another engagement also has this host. `edits` asks
+    person must decide: the switch is off, or whoever set it has lost the
+    role that may approve. `edits` asks
     for changing and deleting records, which has a switch of its own."""
     row = (await session.execute(
         select(Project.agentic_testing, Project.agentic_auto_approve,
@@ -498,7 +520,7 @@ async def auto_approver(session: AsyncSession, project_id: int,
             or row.agentic_auto_by_id is None
             or (edits and not row.agentic_auto_edit)):
         return None
-    if target_id is None or await is_shared(session, target_id):
+    if target_id is None:
         return None
     user = await session.get(User, row.agentic_auto_by_id)
     if user is None or not user.is_active:
@@ -571,7 +593,8 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
                 before: Ended | None = None, *,
                 service_id: int | None = None,
                 service: str | None = None,
-                repo: tuple[int, str] | None = None) -> int | None:
+                repo: tuple[int, str] | None = None,
+                note: str | None = None) -> int | None:
     """One session and the approval for its start. Commits. None when
     another pass got there first. `before` is the unfinished session it
     takes the generation over from. `service_id`/`service` narrow it to one
@@ -618,7 +641,7 @@ async def _open(session: AsyncSession, pid: int, target_id: int, host: str,
         session.add(m)
         session.add(Approval(
             project_id=pid, session_id=thread.id, tool_name=START_TOOL,
-            subject=subject, rule_id=rule.id if rule else None,
+            subject=subject, note=note, rule_id=rule.id if rule else None,
             subject_key=gate.subject_key(thread.id, START_TOOL, subject),
             status="denied" if deny else "approved" if approver else "pending",
             decided_by="rule" if deny else "auto" if approver else None,
@@ -681,7 +704,7 @@ async def start_by_hand(session: AsyncSession, pr: Project, target: Target,
                        None if used else generation, user.id,
                        service_id=service.id if service else None,
                        service=service_label(service) if service else None,
-                       repo=repo)
+                       repo=repo, note=BY_HAND)
     if made is None:
         raise ValueError(
             f"{host} already has a session open" +
@@ -804,6 +827,9 @@ async def sweep(session: AsyncSession) -> None:
             await end(session, m, *over)
         elif a is None:
             await end(session, m, "stopped", "its approval record is gone")
+        elif (a.decided_by != "human" and a.note != BY_HAND
+              and not await reachable(session, pr.id, m.target_id)):
+            await end(session, m, "stopped", NOTHING_OPEN)
         elif m.status == "proposed":
             if a.status == "denied":
                 await end(session, m, "denied", "starting it was denied")

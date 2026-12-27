@@ -120,9 +120,8 @@ async def _one(project_id: int, severities: tuple[str, ...]) -> str:
 
         poc = await _poc_for(session, vuln)
         if poc is None or not pocscript.approved(poc) or (
-                poc.auto_approved and pocapproval.why_held(
-                    poc.language, poc.template, poc.needs_secret,
-                    await pocapproval.mode(session))):
+                poc.auto_approved
+                and (await pocapproval.ruling(session, poc, project_id))[0]):
             return "skipped"
 
         # Queue a retest task. The Ghost runs it and the verdict comes home.

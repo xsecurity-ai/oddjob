@@ -364,7 +364,9 @@ async def _build_and_run(pid: int, vid: int) -> str:
                               f"no proof could be written: {e}")
         else:
             poc, task = await _store(session, b, language, script, held=True)
-            if task is None:
+            if task is None and not await pocapproval.pending(session, poc.id):
+                await out.publish(session, v, holding.COULD_NOT, poc.verdict)
+            elif task is None:
                 v.validation_state = holding.AWAITING
                 v.validation_reason = poc.verdict
                 v.validation_poc_id = poc.id
@@ -451,6 +453,7 @@ async def project_cycle(pid: int, now: datetime | None = None) -> dict:
         model = await session.run_sync(holding.model_ready, project)
         ghost = (await session.execute(holding.ghost_query(pid))).first() is not None
         flying, judge = await _settle_runs(session, pid, ghost, out, now)
+        await pocapproval.release_waiting(session, pid, out)
         await pocapproval.expire(session, pid, out, now)
 
         mine = (select(Vuln).join(Target, Target.id == Vuln.target_id)
