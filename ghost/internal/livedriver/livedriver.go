@@ -1,34 +1,17 @@
-// Package livedriver drives a real browser for a person, and records what
-// they did in it.
+// Package livedriver replays a recorded browser flow in a real browser.
 //
 // # What this is for
 //
 // An engagement routinely gets test accounts on a client's own
-// application, and the account that matters is usually the one a SIGNUP
-// created: the application issued it, and it will still work next week.
-// Getting that account into Oddjob without a hand-written script means
-// watching somebody actually do it.
+// application. A person records signing in once, in the desktop recorder
+// (`internal/desktop`), and the server derives a flow of steps from what
+// that browser observed. Play runs the flow in a fresh browser, types the
+// values the server hands it one at a time, and reports what the page was
+// afterwards: status, whether it still shows a credential field, whether
+// the browser holds a cookie for the origin.
 //
-// So this package does two things, and they are deliberately the same
-// browser code:
-//
-//   - Recorder runs Chromium and keeps the OPERATOR at the wheel: it
-//     forwards their clicks and keystrokes, sends back a screencast, and
-//     turns the DevTools input events the browser fired into a flow of
-//     steps. A step is only ever written because an event happened on an
-//     element this code could see in the DOM -- there is no way to state
-//     a step that the page did not produce. That is the difference
-//     between a recording and a recipe.
-//
-//   - Player runs the recorded flow in a fresh browser, types the values
-//     the server hands it one at a time, and reports what the page was
-//     afterwards: status, whether it still shows a credential field,
-//     whether the browser holds a cookie for the origin.
-//
-// Capture-phase listeners in a named isolated world report only trusted
-// click/input events. Coordinates and commands drive the page but cannot
-// produce a recorded click/fill without the corresponding browser event.
-// The page's selectors are resolved from event.target, not a guessed point.
+// The origin scoping, request gate and selector builder live here because
+// the recorder needs exactly the same ones.
 //
 // # Why this runs on the Ghost
 //
@@ -236,82 +219,6 @@ func startWithCapture(parent context.Context, o Options, capture func(args []str
 		closeProxy()
 	}
 	return browserCtx, closeAll, nil
-}
-
-// Screencast forwards frames of the live tab, JPEG, base64, as the page
-// sends them. Every frame is scaled so a 1280x800 viewport costs a few
-// tens of kilobytes rather than hundreds -- this travels to an operator's
-// dialog, not to a report.
-type screencast struct {
-	mu      sync.Mutex
-	last    []byte
-	quality int
-}
-
-func (s *screencast) frame(data string) {
-	s.mu.Lock()
-	s.last = []byte(data)
-	s.mu.Unlock()
-}
-
-// Start asks the page for a stream of JPEG frames. Bounded to ~5fps:
-// this is to watch a person click, not to watch a video, and every frame
-// crosses the operator's link and the client's network.
-func (s *screencast) start(ctx context.Context, w, h int) error {
-	s.mu.Lock()
-	if s.quality == 0 {
-		s.quality = 55
-	}
-	q := s.quality
-	s.mu.Unlock()
-	// The With* builders, which this cdproto revision does have (they take
-	// a value receiver). A STRUCT LITERAL here silently sent `quality: 0`
-	// and no format, which Chromium accepts and then renders into
-	// nothing: the dialog got a URL and a title and no picture, and
-	// nothing reported an error. Found by a probe against the real
-	// browser, and now by the test that waits for a frame.
-	// No `EveryNthFrame`. It was there to bound the rate, and it drops
-	// the picture entirely: a page that repaints once -- a static sign-in
-	// form, which is exactly what a recording starts on -- never reaches
-	// the 4th frame, so `startScreencast` succeeds and no frame is ever
-	// delivered. The rate is bounded where it belongs, in `streamCast`,
-	// which sends at most five frames a second whatever Chromium offers.
-	p := page.StartScreencast().
-		WithFormat(page.ScreencastFormatJpeg).
-		WithQuality(int64(q)).
-		WithMaxWidth(int64(w)).
-		WithMaxHeight(int64(h))
-	// Through `Run`, which puts the executor on the context: `p.Do(ctx)`
-	// on a bare context is "invalid context", which is a second way this
-	// can look like "the page renders nothing".
-	return chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		return p.Do(ctx)
-	}))
-}
-
-func (s *screencast) latest() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.last == nil {
-		return ""
-	}
-	return string(s.last)
-}
-
-// Event is one thing the browser did, as the server's wire format.
-type Event struct {
-	T          string           `json:"t"`
-	URL        string           `json:"url,omitempty"`
-	Title      string           `json:"title,omitempty"`
-	Status     int              `json:"status,omitempty"`
-	Screenshot string           `json:"screenshot,omitempty"`
-	Step       any              `json:"step,omitempty"`
-	Why        string           `json:"why,omitempty"`
-	Detail     string           `json:"detail,omitempty"`
-	Selector   string           `json:"selector,omitempty"`
-	Name       string           `json:"name,omitempty"`
-	Facts      *pageFacts       `json:"facts,omitempty"`
-	Cookies    []map[string]any `json:"cookies,omitempty"`
 }
 
 // Step is one recorded action, in the vocabulary `app/credsession.py`
@@ -632,18 +539,6 @@ func clickPoint(ctx context.Context, x, y float64) error {
 	}))
 }
 
-// typeText sends keystrokes into whatever has focus.
-//
-// `Input.insertText` would be one event for the whole string, which is
-// faster and looks nothing like a person: a page that reacts to `keyup`
-// (validation, a disabled submit button) never sees it. So this is
-// per-character key events, and a value that a page accepted when a
-// person typed it is a value it will accept from a replay for the same
-// reason.
-func typeText(ctx context.Context, text string) error {
-	return typeTextWith(ctx, 0, text)
-}
-
 // typeTextWith is `typeText` with a per-character deadline's parent.
 //
 // `d` bounds the WHOLE string, not each character: a value that cannot be
@@ -709,11 +604,6 @@ var namedKey = map[string]struct{ code, key string }{
 	"ArrowDown": {"ArrowDown", "ArrowDown"},
 }
 
-// pressKey sends one named key down and up.
-func pressKey(ctx context.Context, name string) error {
-	return pressKeyWith(ctx, 0, name)
-}
-
 // pressKeyWith is `pressKey` under a deadline.
 func pressKeyWith(parent context.Context, d time.Duration, name string) error {
 	ctx := parent
@@ -744,15 +634,6 @@ func pressKeyWith(parent context.Context, d time.Duration, name string) error {
 	}))
 }
 
-// Title reads the tab's title, for the running page frame.
-func Title(ctx context.Context) string {
-	var t string
-	if err := chromedp.Run(ctx, chromedp.Title(&t)); err != nil {
-		return ""
-	}
-	return t
-}
-
 // Location reads the tab's URL, for the running page frame.
 func Location(ctx context.Context) string {
 	var l string
@@ -765,13 +646,6 @@ func Location(ctx context.Context) string {
 // viewport sets the tab's size for this session.
 func viewport(ctx context.Context, w, h int) error {
 	return chromedp.Run(ctx, chromedp.EmulateViewport(int64(w), int64(h)))
-}
-
-// finalURL is where the tab actually is. `Location` reports the frame's
-// own URL, which is what a judgement needs -- a redirect chain's end, not
-// the URL anybody typed.
-func finalURL(ctx context.Context) string {
-	return Location(ctx)
 }
 
 // networkOn enables the network domain, which is what makes response

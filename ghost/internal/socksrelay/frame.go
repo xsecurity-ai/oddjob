@@ -202,16 +202,6 @@ func HostShellPayload(sessionID int, reason string) []byte {
 	return b
 }
 
-// EncodeHostShell announces a login-shell PTY that opened for a
-// pending session, or refuses one. An empty reason means it is up and
-// this stream carries it; a reason means it is not, and says why.
-func EncodeHostShell(stream uint32, sessionID int, reason string) ([]byte, error) {
-	if sessionID < 0 || sessionID > int(^uint32(0)) {
-		return nil, fmt.Errorf("%w: session id out of range", ErrFrame)
-	}
-	return Encode(HOSTSHELL, stream, HostShellPayload(sessionID, reason))
-}
-
 // DecodeHostShell reads the session id and reason out of a HOSTSHELL.
 func DecodeHostShell(f Frame) (int, string, error) {
 	if f.Kind != HOSTSHELL {
