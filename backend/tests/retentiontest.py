@@ -22,11 +22,11 @@ from datetime import UTC, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import func, select
 
-from app import retention  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app import retention
+from app.db import SessionLocal
+from app.models import (
     Agent,
     AgentDebugLog,
     AgentTask,
@@ -36,7 +36,7 @@ from app.models import (  # noqa: E402
     Target,
     TaskResourceSample,
 )
-from app.tasking import prune_task_output  # noqa: E402
+from app.tasking import prune_task_output
 
 ok = fail = 0
 

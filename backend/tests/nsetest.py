@@ -337,7 +337,7 @@ check("...and so is the installed-software inventory",
 # the ghost asked for. The judge could never once have fired. A
 # reader with nothing to read is the same bug as data with no
 # reader, seen from the other side.
-import pathlib as _pl2  # noqa: E402
+import pathlib as _pl2
 
 _GO = (_pl2.Path(__file__).resolve().parents[2]
        / "ghost" / "internal" / "tasks" / "tasks.go").read_text()
@@ -479,15 +479,15 @@ check("...and found nothing new, because the import already had it",
 # pair the index would now refuse, drop the index inside this
 # transaction (Postgres DDL is transactional) and roll the whole thing
 # back, which restores it.
-from datetime import UTC as _UTC  # noqa: E402
+from datetime import UTC as _UTC
 from datetime import datetime as _dt
 
-from sqlalchemy import select as _sa_select  # noqa: E402
+from sqlalchemy import select as _sa_select
 from sqlalchemy import text as _sa_text
 
-from app.models import Target as _Target  # noqa: E402
+from app.models import Target as _Target
 from app.models import Vuln as _Vuln
-from app.vulnquery import existing_vuln as _existing_vuln  # noqa: E402
+from app.vulnquery import existing_vuln as _existing_vuln
 
 
 async def _dup_tolerance():

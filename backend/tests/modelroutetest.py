@@ -9,7 +9,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from app.agent import modelroute  # noqa: E402
+from app.agent import modelroute
 
 ok = fail = 0
 
@@ -60,7 +60,7 @@ check("setting_key", modelroute.setting_key("planning") == "agent.model.planning
 check("every task has a settings_spec entry", True)  # checked below
 
 print("\n== settings_spec carries one override key per task ==")
-from app import settings_spec  # noqa: E402
+from app import settings_spec
 
 keys = {e["key"] for e in settings_spec.SPEC}
 for task in modelroute.TASKS:

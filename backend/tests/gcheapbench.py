@@ -30,11 +30,11 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import gc  # noqa: E402
-import json  # noqa: E402
-import statistics  # noqa: E402
-import time  # noqa: E402
-from datetime import UTC, datetime, timedelta  # noqa: E402
+import gc
+import json
+import statistics
+import time
+from datetime import UTC, datetime, timedelta
 
 N = int(_sys.argv[1]) if len(_sys.argv) > 1 else 1_000_000
 FREEZE = "freeze" in _sys.argv[2:]

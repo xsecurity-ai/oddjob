@@ -23,16 +23,16 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import func, select  # noqa: E402
-from sqlalchemy.exc import IntegrityError  # noqa: E402
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app.db import SessionLocal
+from app.models import (
     Project,
     Target,
     Vuln,
 )
-from app.vulnquery import upsert_vuln  # noqa: E402
+from app.vulnquery import upsert_vuln
 
 ok = fail = 0
 

@@ -15,12 +15,12 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app import katanaargs, logbook, redact  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import Target  # noqa: E402
-from app.routers.agents import TaskOut  # noqa: E402
+from app import katanaargs, logbook, redact
+from app.db import SessionLocal
+from app.models import Target
+from app.routers.agents import TaskOut
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ok = fail = 0

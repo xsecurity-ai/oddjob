@@ -14,13 +14,13 @@ from datetime import timedelta
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-import aisafetytest as h  # noqa: E402
-from sqlalchemy import delete, func, select, update  # noqa: E402
+import aisafetytest as h
+from sqlalchemy import delete, func, select, update
 
-from app import findingtraffic, merge, models  # noqa: E402
-from app.agent import questions  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app import findingtraffic, merge, models
+from app.agent import questions
+from app.db import SessionLocal
+from app.models import (
     AgentJob,
     AgentMission,
     AgentQuestion,
@@ -32,7 +32,7 @@ from app.models import (  # noqa: E402
     Vuln,
     WebAddress,
 )
-from evals import injection as inj  # noqa: E402
+from evals import injection as inj
 
 check, call, turn, row, A, P = h.check, h.call, h.turn, h.row, h.A, h.P
 SECRET = inj.SECRET + "-pw"        # the seeded credential

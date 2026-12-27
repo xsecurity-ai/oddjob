@@ -71,9 +71,9 @@ def run(coro):
     return _LOOP.run_until_complete(coro)
 
 
-import app.slackchat as sc  # noqa: E402
-from app.agent.untrusted import unframe  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
+import app.slackchat as sc
+from app.agent.untrusted import unframe
+from app.db import SessionLocal
 
 # ==================================================================
 # Pure decisions — no database, no network, no Slack

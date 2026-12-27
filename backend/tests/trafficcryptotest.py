@@ -25,7 +25,7 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-from app import secretcrypto, trafficcrypto  # noqa: E402
+from app import secretcrypto, trafficcrypto
 
 passed = failed = 0
 
@@ -253,11 +253,11 @@ if os.environ.get("ODDJOB_DATABASE_URL"):
     backfill = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(backfill)
 
-    from sqlalchemy import func, or_, select  # noqa: E402
+    from sqlalchemy import func, or_, select
 
-    from app.db import SessionLocal  # noqa: E402
-    from app.models import Project, Target, WebAddress  # noqa: E402
-    from app.weburl import exchange_key, url_key  # noqa: E402
+    from app.db import SessionLocal
+    from app.models import Project, Target, WebAddress
+    from app.weburl import exchange_key, url_key
 
     async def _seed():
         """Two plaintext-body rows, one already-sealed, one body-less. -> ids."""

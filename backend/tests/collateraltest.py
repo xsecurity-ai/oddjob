@@ -76,17 +76,17 @@ call("/api/projects", "POST",
       "scope": ["*.acme.example", "!*.evil.example", "!203.0.113.0/24"]},
      token=admin)
 
-from sqlalchemy import select as _sel  # noqa: E402
+from sqlalchemy import select as _sel
 
-from app import collateral as _coll  # noqa: E402
-from app.agent.tools import build as _build  # noqa: E402
-from app.db import SessionLocal as _SL  # noqa: E402
-from app.models import AgentTask as _AT  # noqa: E402
-from app.models import DiscoveredAsset as _DA  # noqa: E402
-from app.models import Project as _P  # noqa: E402
-from app.models import User as _U  # noqa: E402
-from app.models import WebAsset as _WA  # noqa: E402
-from app.models import WebAssetFile as _WF  # noqa: E402
+from app import collateral as _coll
+from app.agent.tools import build as _build
+from app.db import SessionLocal as _SL
+from app.models import AgentTask as _AT
+from app.models import DiscoveredAsset as _DA
+from app.models import Project as _P
+from app.models import User as _U
+from app.models import WebAsset as _WA
+from app.models import WebAssetFile as _WF
 
 
 async def _pid(code="COLL"):

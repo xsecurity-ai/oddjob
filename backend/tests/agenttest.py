@@ -955,7 +955,7 @@ check("a named task that is not failed is reported, not touched",
 call(f"/api/ghosts/tasks/{IT}?project=AGENT", "DELETE", token=admin)
 
 print("-- manual retry cannot bypass the Credentials renewal gate --")
-from _pg import connect as _pgconnect  # noqa: E402
+from _pg import connect as _pgconnect
 
 call("/api/projects", "POST", {"code": "BRRETRY", "name": "Browser retry"}, token=admin)
 with _pgconnect() as _db:
@@ -1823,7 +1823,7 @@ print("\n== a credential never lands in a shared transcript ==")
 # with an audit entry naming who asked. A thread readable by
 # everyone on the project -- readonly included, which exists to be
 # handed out more freely -- would be a way around both.
-from app.routers import agent as _ag  # noqa: E402
+from app.routers import agent as _ag
 
 
 class _Step:
@@ -1858,13 +1858,13 @@ print("== read-only tools are available in read-only mode ==")
 # exploit. Registering them after the allow_writes gate left every one
 # of them unreachable in the mode the agent runs in by default, which
 # is the mode nearly every deployment uses.
-import asyncio as _aio  # noqa: E402
+import asyncio as _aio
 
-from sqlalchemy import select as _sel  # noqa: E402
+from sqlalchemy import select as _sel
 
-from app.agent.tools import build as _build  # noqa: E402
-from app.db import SessionLocal as _SL  # noqa: E402
-from app.models import Project as _P  # noqa: E402
+from app.agent.tools import build as _build
+from app.db import SessionLocal as _SL
+from app.models import Project as _P
 from app.models import User as _U
 
 _READ_ONLY = ["rank_targets", "find_by_technology", "exploit_leads",
@@ -1993,9 +1993,9 @@ print("== the assistant can task enumeration, but previews first ==")
 # returns a plan and queues nothing until it is called again with
 # confirm=true. The preview is also the only guard on a project whose
 # scope index is not loaded, where every host passes the scope gate.
-from sqlalchemy import func as _func  # noqa: E402
+from sqlalchemy import func as _func
 
-from app.models import AgentTask as _AT  # noqa: E402
+from app.models import AgentTask as _AT
 
 _HOSTS = "alpha-one.example.com alpha-two.example.com"
 
@@ -2625,7 +2625,7 @@ print("\n== heavy tasks are capped below the slot count ==")
 # now linked INTO the agent rather than forked, so several at once
 # share one process and one memory limit. An agent sized at six slots
 # was handed six amass tasks.
-from app.routers.agents import heavy_allowance  # noqa: E402
+from app.routers.agents import heavy_allowance
 
 check("half the slots, rounded down", heavy_allowance(6) == 3,
       heavy_allowance(6))
@@ -3148,13 +3148,13 @@ check("a port scan is not subject to this and can be repeated",
 # doing the holding.
 print("\n== a ghost that stops answering ==")
 
-import asyncio as _aio  # noqa: E402
+import asyncio as _aio
 
-from app.db import SessionLocal as _Session  # noqa: E402
-from app.models import Agent as _Ag  # noqa: E402
-from app.models import AgentTask as _Tk  # noqa: E402
-from app.models import Project as _Pr  # noqa: E402
-from app.routers.agents import _next_up, _stale, reap_lost  # noqa: E402
+from app.db import SessionLocal as _Session
+from app.models import Agent as _Ag
+from app.models import AgentTask as _Tk
+from app.models import Project as _Pr
+from app.routers.agents import _next_up, _stale, reap_lost
 
 
 def _quiet_for(minutes, status="online"):
@@ -3625,7 +3625,7 @@ check("while an admin still reads it", st == 200,
 # anonymous read whether or not the middleware already did, so a test
 # that only checks the status code passes with the read wrongly made
 # public and proves nothing about which layer stopped it.
-from app.gatekeeper import is_public as _is_public  # noqa: E402
+from app.gatekeeper import is_public as _is_public
 
 check("the ghost's own path is public to the gatekeeper, as it must be",
       _is_public("/api/ghosts/debug-lines"))
@@ -3677,7 +3677,7 @@ check("...and its description says the values are stored",
 
 # Routed through the same endpoint the UI calls, so the role check and
 # the audit entry are not reimplemented here and cannot drift.
-import inspect as _inspect  # noqa: E402
+import inspect as _inspect
 
 from app.agent.tools import _build as _impl  # noqa: E402  (`build` only wraps it)
 
@@ -3848,7 +3848,7 @@ print("\n== the agent is told things it cannot know ==")
 # months out -- because nothing in the prompt said otherwise and a
 # model answers from its weights when it has nothing else.
 # `_dt` is already imported further up this file.
-from app.routers.agent import SYSTEM, _today  # noqa: E402
+from app.routers.agent import SYSTEM, _today
 
 _t = _today()
 check("the prompt carries today's date",
@@ -3881,9 +3881,9 @@ print("\n== a stored thread goes back to the provider as messages ==")
 #
 # It was reported against a local model and is not local: the same
 # thread breaks on any provider.
-import json as _json  # noqa: E402
+import json as _json
 
-from app.routers.agent import thread_messages  # noqa: E402
+from app.routers.agent import thread_messages
 
 # The two shapes exactly as they are found in a real thread.
 _turns = [
@@ -3921,8 +3921,8 @@ print("\n== dialling a port an agent says it is holding ==")
 # An out-of-band test binds a port on the Ghost and points a payload
 # at it. Silence then means either "not vulnerable" or "a security
 # group dropped it", and this is what tells them apart.
-import socket as _sock  # noqa: E402
-import threading as _thr  # noqa: E402
+import socket as _sock
+import threading as _thr
 
 _st, _cg = call("/api/ghosts?project=AGENT", "POST",
                 {"name": "cb-ghost"}, token=admin)
@@ -4190,7 +4190,7 @@ print("\n== giving freed memory back to the OS ==")
 # CPython frees to glibc and glibc mostly does not free to the kernel,
 # so a burst of allocation becomes a permanent high-water mark. This
 # is what the asset worker calls after every cycle.
-from app.heap import rss_mb, trim  # noqa: E402
+from app.heap import rss_mb, trim
 
 _base = rss_mb()
 check("rss is readable, or honestly reports that it is not",
@@ -4202,7 +4202,7 @@ check("rss is readable, or honestly reports that it is not",
 _rows = [("x" * 2048) + str(i) for i in range(120000)]
 _held = rss_mb()
 del _rows
-import gc as _gc  # noqa: E402
+import gc as _gc
 
 _gc.collect()
 _freed = rss_mb()
@@ -4514,7 +4514,7 @@ st, _ = call("/api/agent/target-session?project=BRAVO&target=bravo-1.example",
 check("a project the caller cannot read is 404", st == 404, f"status={st}")
 
 print("\n== a target session's Ghost tasking is bound to that machine ==")
-from app.agent import Focus as _Focus  # noqa: E402
+from app.agent import Focus as _Focus
 
 _f = _Focus(target_id=1, host="alpha-1.example",
             names=frozenset({"alpha-1.example", "198.51.100.40"}))
@@ -4613,9 +4613,9 @@ print("\n== an old queue being worked through is a backlog, not a stall ==")
 # has taken them" for any old task, while the ghosts were finishing
 # hundreds an hour. A project that is MOVING has a backlog; only one
 # where nothing has started or finished recently has stalled.
-from datetime import UTC as _UTC  # noqa: E402
-from datetime import datetime as _dt  # noqa: E402
-from datetime import timedelta as _td  # noqa: E402
+from datetime import UTC as _UTC
+from datetime import datetime as _dt
+from datetime import timedelta as _td
 
 for code in ("STALL", "BUSY"):
     call("/api/projects", "POST", {"code": code, "name": code}, token=admin)
@@ -4681,7 +4681,7 @@ check("cloud_loop.autoscale exposes last_started/finished/result/error",
 # directly (deterministic, no sleeps) and confirm the snapshot surfaces it --
 # this is exactly what the loop writes when asyncio.wait_for bounds a hung
 # autoscale sweep.
-from app.cloud_loop_health import CloudLoopHealth as _CLH  # noqa: E402
+from app.cloud_loop_health import CloudLoopHealth as _CLH
 
 _rec = _CLH()
 check("a fresh record snapshots with null heartbeat and no error",
@@ -4705,7 +4705,7 @@ check("a finished sweep records its result dict verbatim",
 # cancel it and leave the error recorded (not last_finished) -- the same path
 # the loop runs. No sleeps that could race: the Event never completes, so the
 # timeout always fires.
-import asyncio as _aio  # noqa: E402
+import asyncio as _aio
 
 
 async def _hung_sweep_is_bounded():
@@ -4727,8 +4727,8 @@ check("a hung autoscale sweep is bounded by wait_for and recorded as an error",
 
 # The reason itself is a pure function of the dispatcher's own predicates,
 # so the geo / no-tool branches are tested without standing up a fleet.
-from app.models import Agent as _HAgent  # noqa: E402
-from app.routers.health import _stall_reason as _sr  # noqa: E402
+from app.models import Agent as _HAgent
+from app.routers.health import _stall_reason as _sr
 
 check("_stall_reason: nothing eligible is no_ghost",
       _sr("mesh", [], [("nuclei", None)])[0] == "no_ghost")
@@ -4990,7 +4990,7 @@ check("critical first, then high, then normal, then low -- regardless of age",
 # "Launch now" (#319) sits above every band: the express lane hands it
 # over past full slots, and the shared ranking has to put it first too,
 # or a launched task would be handed over only after every critical one.
-from app import taskqueue as _tq  # noqa: E402
+from app import taskqueue as _tq
 
 check("launch ranks above critical, and is not a band an operator picks",
       _tq.PRIORITY_LAUNCH > _tq.PRIORITY_CRITICAL
@@ -5198,7 +5198,7 @@ check("protocol prefixes survive, each group tidied on its own",
       st == 201 and (j.get("args") or {}).get("ports") == "T:80,443,U:53,161",
       f"{st} {str(j)[:200]}")
 
-from app import portargs as _ps  # noqa: E402
+from app import portargs as _ps
 
 for _bad in ("70000", "80,a", "1-2-3", "80 -O -A"):
     try:
@@ -5770,7 +5770,7 @@ call(f"/api/ghosts/tasks/{R6}/result", "POST",
       "error": "cancelled by operator after 1s"}, key=CXK)
 
 print("-- a stopped scan still counts as sent --")
-from app.tasking import tasked_subjects as _ts  # noqa: E402
+from app.tasking import tasked_subjects as _ts
 
 
 async def _cx_tasked():
@@ -5808,7 +5808,7 @@ check("three test Ghosts enrolled",
 # one field the kill path keys on. No account is attached, so nothing here can
 # reach AWS -- which is the point: the SELECTION is under test, not the
 # terminate, and `all` must never even offer a cloud Ghost up to be destroyed.
-from app.models import Agent as _Ag  # noqa: E402
+from app.models import Agent as _Ag
 
 
 async def _make_cloud(aid):
@@ -6057,14 +6057,14 @@ print("\n== a subdomain takeover is proved by the decoy page, and holds the IP =
 # IP so a rotation cannot move it out from under the finding. DNS and the
 # HTTP fetch are stubbed: the logic under test is what Oddjob does with
 # the answers, not that the network gives them.
-from datetime import UTC as _UTC  # noqa: E402
+from datetime import UTC as _UTC
 from datetime import datetime as _dt
 from datetime import timedelta as _td
 
-from app import cloudaws as _cloudaws  # noqa: E402
-from app import decoy as _decoy  # noqa: E402
-from app.models import DiscoveredAsset as _DA  # noqa: E402
-from app.models import Target as _Target  # noqa: E402
+from app import cloudaws as _cloudaws
+from app import decoy as _decoy
+from app.models import DiscoveredAsset as _DA
+from app.models import Target as _Target
 
 # A clean Ghost so nothing else interferes with its hold state.
 _st, _tk = call("/api/ghosts?project=AGENT", "POST",
@@ -6235,7 +6235,7 @@ check("a decoy that does not answer with our page is not a takeover",
 # -------------------------------------------------------------------
 # The manual IP hold, and the live hold a C2 listener computes. The hold
 # is false here (the takeover hold was cleared above), so this starts clean.
-from app.models import ShellSession as _ShellSession  # noqa: E402
+from app.models import ShellSession as _ShellSession
 
 
 async def _agent_pid():

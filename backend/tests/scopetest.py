@@ -675,7 +675,7 @@ print("\n== scope travels between a name and the address it was seen at ==")
 # to. This repository is public; an engagement's scope is the client's
 # information and does not stop being so because it is in a comment
 # rather than a fixture.
-from app.scope import ScopeIndex  # noqa: E402
+from app.scope import ScopeIndex
 
 
 def _idx(entries, links=()):
@@ -727,7 +727,7 @@ print("\n== the index expands an FQDN+subdomains, and only that ==")
 # Below the HTTP layer, because these are claims about the matcher
 # itself: an entry that covers a zone is the same two lookups a name
 # and a wildcard would have been, and nothing else acquired one.
-from app.scope import Entry, entry_label  # noqa: E402
+from app.scope import Entry, entry_label
 
 
 def _sidx(*entries):
@@ -826,7 +826,7 @@ check("the label says so where a person reads it back",
 #         out.append(row)
 #     p.write_text(json.dumps(out, indent=0) + "\n")
 #     EOF
-from app.scope import classify  # noqa: E402
+from app.scope import classify
 
 _fixture = (_pathlib.Path(__file__).resolve().parents[2]
             / "frontend" / "test" / "scope-cases.json")
@@ -1029,7 +1029,7 @@ check("no allowlist: check_zone agrees with check",
 # So the permission is one DNS lookup of a name an in-scope host
 # already points at. The tests that matter are the ones about what
 # it will NOT do.
-from app import scopegate as _sg  # noqa: E402
+from app import scopegate as _sg
 
 print("\n== a DNS lookup of a hop an in-scope host points at ==")
 _hops = {"d111111abcdef8.cloudfront.net",
@@ -1082,9 +1082,9 @@ print("\n== the carve-out has to hold at BOTH gates ==")
 # lookups queued cleanly and then every one failed with "refused by
 # the project's scope at dispatch". Two gates, one patched, which is
 # a gate.
-import inspect as _inspect  # noqa: E402
+import inspect as _inspect
 
-from app.routers import agents as _ag  # noqa: E402
+from app.routers import agents as _ag
 
 _hb = _inspect.getsource(_ag.heartbeat)
 check("the dispatch gate knows about the carve-out at all",
@@ -1115,8 +1115,8 @@ check("both gates read the kind list from scopegate, not a local copy",
 # somebody else's network with every gate reporting "in scope".
 
 print("\n== what the task gate looks at ==")
-from app.scope import classify as _cl  # noqa: E402
-from app.scopegate import (  # noqa: E402
+from app.scope import classify as _cl
+from app.scopegate import (
     TARGET_KEYS,
     _probes,
     as_host,

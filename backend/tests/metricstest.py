@@ -21,7 +21,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-import app.metrics as M  # noqa: E402
+import app.metrics as M
 
 passed = 0
 

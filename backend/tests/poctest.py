@@ -11,8 +11,8 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from app.models import Poc  # noqa: E402
-from app.pocwork import (  # noqa: E402
+from app.models import Poc
+from app.pocwork import (
     CONFIRMED,
     NOT_AVAILABLE,
     UNCONFIRMED,
@@ -92,9 +92,9 @@ print("\n== every status a run can write can be read back ==")
 # A run that exits 1 writes `not_reproduced`; the response model only
 # allowed confirmed/unconfirmed, so one such PoC made the host detail
 # and list_pocs answer 500 for its whole host.
-import typing  # noqa: E402
+import typing
 
-from app.schemas import PocOut, PocStatus  # noqa: E402
+from app.schemas import PocOut, PocStatus
 
 _allowed = set(typing.get_args(PocStatus))
 for code in (0, 1, 2):
@@ -181,11 +181,11 @@ check("a row that does not exist is None, not an error",
                                999, payload(0))) is None)
 
 print("\n== the worker picks the worst finding with no proof ==")
-from app.agent.pocworker import PRIORITY, _url_for  # noqa: E402
+from app.agent.pocworker import PRIORITY, _url_for
 
 # Worst first, so a worker switched off after twenty findings proved
 # the twenty that mattered.
-from app.models import SEVERITIES  # noqa: E402
+from app.models import SEVERITIES
 
 check("severity order is worst first",
       SEVERITIES[0] == "critical" and SEVERITIES[-1] == "info",
@@ -226,9 +226,9 @@ for port, want in [(443, "https://h.acme.example"),
 # excluded and filled in. That is not hypothetical: it is what these
 # three fields did, and only an unrelated import test noticed.
 print("\n== the state reaches the client, from both places ==")
-import os  # noqa: E402
-import urllib.error  # noqa: E402
-import urllib.request  # noqa: E402
+import os
+import urllib.error
+import urllib.request
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8035")
 
@@ -298,12 +298,12 @@ async def attach(template):
         return row_.id
 
 
-import asyncio as _asyncio  # noqa: E402
+import asyncio as _asyncio
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import func, select
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project, Target  # noqa: E402
+from app.db import SessionLocal
+from app.models import Project, Target
 
 PID = _asyncio.run(attach(TEMPLATE))
 

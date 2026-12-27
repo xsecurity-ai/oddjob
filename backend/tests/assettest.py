@@ -120,13 +120,13 @@ call("/api/projects", "POST", {"code": "ASSET", "name": "ASSET"}, token=admin)
 call("/api/projects/ASSET/scope", "POST", {"lines": ["127.0.0.1"]}, token=admin)
 call("/api/targets?project=ASSET", "POST", {"host": "127.0.0.1"}, token=admin)
 
-import asyncio  # noqa: E402
-import hashlib  # noqa: E402
+import asyncio
+import hashlib
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app.db import SessionLocal
+from app.models import (
     Project,
     Target,
     TargetOrigin,
@@ -136,9 +136,9 @@ from app.models import (  # noqa: E402
     WebAssetFile,
     WebAssetRef,
 )
-from app.routers.web import DEFAULT_UA  # noqa: E402
-from app.version import VERSION  # noqa: E402
-from app.weburl import url_key  # noqa: E402
+from app.routers.web import DEFAULT_UA
+from app.version import VERSION
+from app.weburl import url_key
 
 # The fallback User-Agent -- what an asset fetch sends when the project
 # set none -- names THIS build's version, not a frozen "1.0", so a
@@ -270,8 +270,8 @@ print("\n== it runs automatically ==")
 # called -- and "it runs automatically" resting on one unchecked
 # line in main.py is exactly the drift that put ghost-debug behind
 # a URL nothing routed to.
-from app import assetwork as _aw  # noqa: E402
-from app import main as _main  # noqa: E402
+from app import assetwork as _aw
+from app import main as _main
 
 src = pathlib.Path(_main.__file__).read_text()
 check("the asset worker is started at boot",
@@ -340,8 +340,8 @@ print("\n== a finding knows which file it came from ==")
 # back with an empty path, failed to map back to a file, and was
 # dropped: the scanners ran, found things, and the sweep recorded
 # nothing. 0 findings looked exactly like a clean estate.
-from app import assetscan as _asx  # noqa: E402
-from app import assetwork as _asw  # noqa: E402
+from app import assetscan as _asx
+from app import assetwork as _asw
 
 _og = ('{"results":[{"check_id":"js.eval","path":"/tmp/d/7__a.js",'
        '"extra":{"severity":"ERROR","message":"m"},"start":{"line":3}}]}')
@@ -446,7 +446,7 @@ print("\n== endpoints out of JavaScript ==")
 # the estate -- the first version of this returned 2,732 hits over
 # 400 files, nearly all of it rubbish, and each filter here is one
 # category of that.
-from app import assetlinks as _al  # noqa: E402
+from app import assetlinks as _al
 
 _js = """
   var a = "/api/v2/widgets/status";
@@ -504,7 +504,7 @@ check("hosts are reported separately from paths",
 # GIL while it backtracks -- so one bad string does not hang one
 # task, it hangs the worker. CodeQL caught `^/(?:\\d+/?)+$` here
 # (py/redos): 0.005s at 18 digits, 0.292s at 24.
-import time as _time  # noqa: E402
+import time as _time
 
 # TWO segments, and no final match. The first version of this
 # guard used one segment -- which `_QUOTED_PATH` never matches, so
@@ -567,7 +567,7 @@ print("\n== a scanner that fails does not retire the files ==")
 # `scanned_at` anyway. 50 files were recorded as examined when
 # nothing had looked at them -- and a stamped file is never picked
 # up again, so the gap is permanent and silent.
-from app import assetscan as _as  # noqa: E402
+from app import assetscan as _as
 
 _real_run = _as._run
 
@@ -650,8 +650,8 @@ print("\n== secret precision ==")
 # first production run produced 60 secret findings and an operator
 # checked them: all false positives. These rules were derived from
 # those 60 and remove 59 of them.
-from app.assetscan import implausible_secret as _imp  # noqa: E402
-from app.assetscan import shannon as _sh  # noqa: E402
+from app.assetscan import implausible_secret as _imp
+from app.assetscan import shannon as _sh
 
 for val, det, why in [
     # 43 of the 60: 20-character lowercase hex from one Microsoft
@@ -783,7 +783,7 @@ print("\n== the credential behind a finding ==")
 # cannot verify, rotate or hand to the client. The handling is
 # what makes that safe -- out of the description, behind a role,
 # and written to the audit log before it is returned.
-from app.models import FindingSecret as _FS  # noqa: E402
+from app.models import FindingSecret as _FS
 
 #: Distinctive, and deliberately NOT credential-shaped. A literal
 #: that looks like a real key trips scripts/check-secrets.sh --
@@ -1461,7 +1461,7 @@ print("\n== cloud resources named in a bundle ==")
 # finds: it is on the provider's address space so no CIDR scan
 # reaches it, and no page links to it so no crawl does either.
 
-from app.assetlinks import cloud_resources  # noqa: E402
+from app.assetlinks import cloud_resources
 
 _BODY = """
 var a='https://acme-assets.s3.eu-west-1.amazonaws.com/img/logo.png';
@@ -1508,8 +1508,8 @@ check("a file naming no cloud resource yields nothing",
 # belongs to somebody else -- a CDN, an analytics vendor, a font
 # host -- and auto-creating targets for those would put a third
 # party's infrastructure into an engagement.
-from app.assetwork import _record_cloud  # noqa: E402
-from app.scopegate import index_for  # noqa: E402
+from app.assetwork import _record_cloud
+from app.scopegate import index_for
 
 # A REAL asset and a REAL file, not a stub with a body on it. The
 # file is the whole provenance now -- a bucket's only account of
@@ -1715,7 +1715,7 @@ print("\n== a bot filter's refusal is not the application's answer ==")
 # meets this on the client's estate and the server meets it fetching
 # assets; two copies of a table that must agree should be tested
 # against the same vectors, as the tunnel codec is.
-from app import blocked as _bl  # noqa: E402
+from app import blocked as _bl
 
 _CF_HDR = {"CF-Ray": "8a1b2c3d4e5f6789-LHR"}
 for _name, _st, _h, _body, _want in [
@@ -2126,7 +2126,7 @@ async def _endpoints_in_scope():
         await s.commit()
         return await _aw.record_endpoint_urls(s, pid)
 
-from app.models import WebAssetEndpoint  # noqa: E402
+from app.models import WebAssetEndpoint
 
 _res = asyncio.run(_endpoints_in_scope())
 if _res is not None:
@@ -2176,7 +2176,7 @@ print("\n== dependency manifests served to the world ==")
 # SHIPS. This is the other half: the manifests that say what went
 # INTO the build, which turn up on web servers more often than
 # anybody intends.
-from app import lockfiles as _lk  # noqa: E402
+from app import lockfiles as _lk
 
 check("a lockfile is recognised by its basename, wherever it is served",
       _lk.format_of("/static/vendor/package-lock.json") == "npm"
@@ -2591,7 +2591,7 @@ check("availability reports trufflehog either way",
 # RLIMIT_AS bounds ADDRESS SPACE; a Go runtime reserves a huge virtual
 # arena it never makes resident. opengrep is unaffected -- OCaml does
 # not reserve that way.
-import inspect as _inspect  # noqa: E402
+import inspect as _inspect
 
 _src = _inspect.getsource(_asw.scan_batch)
 _th = _src[_src.index("TRUFFLEHOG"):] if "TRUFFLEHOG" in _src else ""
@@ -2628,8 +2628,8 @@ print("\n== a filename is not a product (#472) ==")
 # unrelated vendor advisories on a CSS icon font. Two faults, two
 # gates: the name is a placeholder, and the CVE never named the
 # product at all.
-from app import vulnfeed as _vf  # noqa: E402
-from app.models import CveRecord  # noqa: E402
+from app import vulnfeed as _vf
+from app.models import CveRecord
 
 for _n in ("all", "main", "index", "bundle", "app", "styles", "vendor",
            "vendors", "common", "core", "chunk", "runtime", "polyfills",
@@ -2746,8 +2746,8 @@ print("\n== attribution follows the asset's origin, not the page ==")
 # provider's hosted bundle. The page authorises FETCHING it; it does
 # not make the provider's code the client's. Every name here is
 # synthetic -- the vendor CDN hosts are public, named in the code.
-from app import assetorigin as _ao  # noqa: E402
-from app.scope import ScopeIndex as _SI  # noqa: E402
+from app import assetorigin as _ao
+from app.scope import ScopeIndex as _SI
 
 # --- pure rules, no database
 check("a vendor sign-in CDN is on the denylist",

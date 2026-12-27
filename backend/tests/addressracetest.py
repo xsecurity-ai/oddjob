@@ -28,11 +28,11 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
-import json  # noqa: E402
-import os  # noqa: E402
-import urllib.error  # noqa: E402
-import urllib.request  # noqa: E402
+import asyncio
+import json
+import os
+import urllib.error
+import urllib.request
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ok = fail = 0
@@ -70,11 +70,11 @@ st, _ = call("/api/projects", "POST",
              token=admin)
 check("project created with two host targets", st == 201, str(st))
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import func, select
 
-from app import addresses  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project, Target, TargetAddress, target_address_links  # noqa: E402
+from app import addresses
+from app.db import SessionLocal
+from app.models import Project, Target, TargetAddress, target_address_links
 
 ADDR = "203.0.113.7"
 

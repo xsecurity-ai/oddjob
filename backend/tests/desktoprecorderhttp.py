@@ -19,26 +19,26 @@ What it establishes, in the order a person would hit it:
 
 Run through `runtests.py`, which supplies the database and the server.
 """
-import asyncio  # noqa: E402
-import json  # noqa: E402
-import os  # noqa: E402
-import pathlib  # noqa: E402
-import sys  # noqa: E402
-import urllib.error  # noqa: E402
-import urllib.request  # noqa: E402
-from types import SimpleNamespace  # noqa: E402
+import asyncio
+import json
+import os
+import pathlib
+import sys
+import urllib.error
+import urllib.request
+from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from mcp import ClientSession  # noqa: E402
-from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client  # noqa: E402
-from sqlalchemy import select  # noqa: E402
+from mcp import ClientSession
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+from sqlalchemy import select
 
-from app import agentcrypto, credseal, livebrowser, livedrive, proxytunnel  # noqa: E402
-from app.agent.tools import build  # noqa: E402
-from app.agent.untrusted import unframe  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app import agentcrypto, credseal, livebrowser, livedrive, proxytunnel
+from app.agent.tools import build
+from app.agent.untrusted import unframe
+from app.db import SessionLocal
+from app.models import (
     Agent,
     AgentTask,
     AuditEvent,
@@ -48,8 +48,8 @@ from app.models import (  # noqa: E402
     TestAccountSecret,
     User,
 )
-from app.routers.accounts import browser_session, replay_plan  # noqa: E402
-from app.routers.agents import ResultIn, submit_result  # noqa: E402
+from app.routers.accounts import browser_session, replay_plan
+from app.routers.agents import ResultIn, submit_result
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 MCP_URL = BASE + "/mcp"

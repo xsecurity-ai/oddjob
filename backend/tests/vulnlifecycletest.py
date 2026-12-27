@@ -60,12 +60,12 @@ call("/api/projects", "POST", {"code": "LIFE", "name": "Lifecycle"},
 call("/api/targets?project=LIFE", "POST",
      {"host": "one.acme.example"}, token=admin)
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app import pocwork  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.lifecycle import verdict_for  # noqa: E402
-from app.models import FindingSweep, Project, Target, Vuln  # noqa: E402
+from app import pocwork
+from app.db import SessionLocal
+from app.lifecycle import verdict_for
+from app.models import FindingSweep, Project, Target, Vuln
 
 NOW = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
 AGO = NOW - timedelta(days=7)
@@ -178,9 +178,9 @@ print("\n--- every column the grid offers to sort, the server can sort ---")
 # mismatch was a 400 the moment somebody clicked the header. It will
 # happen again the next time a column is added, unless something
 # compares the two lists — which is what this does.
-import re  # noqa: E402
+import re
 
-from app.routers.findings import SORTABLE  # noqa: E402
+from app.routers.findings import SORTABLE
 
 GRID = (_pathlib.Path(__file__).resolve().parents[2]
         / "frontend" / "src" / "views" / "VulnsView.tsx")
@@ -215,7 +215,7 @@ print("\n--- a column is SORTED by a rank and FILTERED by its value ---")
 # `poc_state` are sorted by an integer CASE — alphabetical would put
 # `critical` before `high` by luck. Filtering inherited the rank and
 # then compared it against the label the UI sends.
-from app.routers.findings import FILTERABLE, SORTABLE  # noqa: E402
+from app.routers.findings import FILTERABLE, SORTABLE
 
 
 def sql(expr):

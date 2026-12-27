@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from app.pocsafety import why_not  # noqa: E402
+from app.pocsafety import why_not
 
 passed = failed = 0
 

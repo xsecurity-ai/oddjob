@@ -26,21 +26,21 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
-import os  # noqa: E402
-import time  # noqa: E402
-from types import SimpleNamespace  # noqa: E402
+import asyncio
+import os
+import time
+from types import SimpleNamespace
 
-from _pg import emptied_engine  # noqa: E402
-from fastapi import HTTPException  # noqa: E402
-from sqlalchemy import select, text, update  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
+from _pg import emptied_engine
+from fastapi import HTTPException
+from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app import dossiercache as dc  # noqa: E402
-from app import software as sw  # noqa: E402
-from app.models import KnownSoftware, Project, ProjectACL, User, utcnow  # noqa: E402
-from app.routers import software as rs  # noqa: E402
-from app.security import visible_project_ids  # noqa: E402
+from app import dossiercache as dc
+from app import software as sw
+from app.models import KnownSoftware, Project, ProjectACL, User, utcnow
+from app.routers import software as rs
+from app.security import visible_project_ids
 
 ok = fail = 0
 

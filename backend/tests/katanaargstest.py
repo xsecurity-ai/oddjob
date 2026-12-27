@@ -10,8 +10,8 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-from app import katanaargs, scopegate  # noqa: E402
-from app.katanaargs import DEFAULTS, KatanaArgError, prepare  # noqa: E402
+from app import katanaargs, scopegate
+from app.katanaargs import DEFAULTS, KatanaArgError, prepare
 
 passed = failed = 0
 
@@ -84,7 +84,7 @@ check("only the target is a host to check", hosts == ["https://www.acme.example/
       hosts)
 
 print("\n== the engagement decides validate_secrets ==")
-from types import SimpleNamespace as _NS  # noqa: E402
+from types import SimpleNamespace as _NS
 
 _on, _off = _NS(validate_secrets=True), _NS(validate_secrets=False)
 check("ROE on + asked: permitted",

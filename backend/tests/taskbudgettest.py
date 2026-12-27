@@ -59,7 +59,7 @@ def call(p, m="GET", b=None, token=None):
 
 # =============================================================== part 1
 # The budget's decisions, from two numbers and the caps.
-from app.agent.taskbudget import Budget  # noqa: E402
+from app.agent.taskbudget import Budget
 
 check("no caps configured is an inactive budget",
       not Budget.from_config({}).active)
@@ -117,7 +117,7 @@ check("a negative cap reads as no limit",
 # =============================================================== part 2
 # The noise profiles: words to numbers, back-off, and the governor's
 # throttle feedback.
-from app import noise  # noqa: E402
+from app import noise
 
 check("quiet is one request at a time",
       noise.pacing_for("quiet").in_flight == 1)
@@ -269,9 +269,9 @@ check("an unspent project is not blocked by the budget",
 
 # The same decision in process, read straight from the committed rows --
 # the accounting feat-08 records, which is why spend survives a restart.
-from app.agent.accounting import usage_totals  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.routers.settings import load_all  # noqa: E402
+from app.agent.accounting import usage_totals
+from app.db import SessionLocal
+from app.routers.settings import load_all
 
 
 async def _decide():

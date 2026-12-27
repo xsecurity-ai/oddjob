@@ -11,7 +11,7 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-from app.credauth import build_from_credentials, host_of  # noqa: E402
+from app.credauth import build_from_credentials, host_of
 
 passed = failed = 0
 

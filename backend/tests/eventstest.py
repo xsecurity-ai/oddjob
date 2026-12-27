@@ -140,9 +140,9 @@ check("no waiver names a call site that has gone away", not stale, "; ".join(sta
 
 # `project` must stay keyword-only, or it can arrive by accident in **data
 # and the filter reads a value nobody meant to set.
-import inspect  # noqa: E402
+import inspect
 
-from app.events import Broker, Sub  # noqa: E402
+from app.events import Broker, Sub
 
 p = inspect.signature(Broker.publish).parameters
 check("project is keyword-only on publish",
@@ -301,7 +301,7 @@ check("...and never saw its hostname",
 # are held open, with the server otherwise quiet.
 print("\n--- an open event stream holds no transaction ---")
 
-from _pg import connect  # noqa: E402
+from _pg import connect
 
 HOLD = 4.0
 
@@ -335,7 +335,7 @@ with connect() as con:
     # shape is ended by Postgres and logged rather than pinning the horizon.
     # Read off a live backend of the SERVER under test, not computed from
     # our own configuration.
-    from app import db as _db  # noqa: E402
+    from app import db as _db
 
     async def _setting():
         from sqlalchemy import text

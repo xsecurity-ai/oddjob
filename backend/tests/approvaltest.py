@@ -66,11 +66,11 @@ def run(coro):
     return _LOOP.run_until_complete(coro)
 
 
-from app.agent import gate  # noqa: E402
-from app.agent.tools import Tool  # noqa: E402
-from app.agent.tools import run as run_tool  # noqa: E402
-from app.agent.untrusted import unframe  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
+from app.agent import gate
+from app.agent.tools import Tool
+from app.agent.tools import run as run_tool
+from app.agent.untrusted import unframe
+from app.db import SessionLocal
 
 # ------------------------------------------------------------------ setup
 print("== setup ==")

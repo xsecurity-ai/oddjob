@@ -48,13 +48,13 @@ def call(p, m="GET", b=None, token=None):
         except Exception: return e.code, raw[:300]
 
 
-from sqlalchemy import select, text  # noqa: E402
+from sqlalchemy import select, text
 
-from app import autoscale, cloudaws, cloudcrypto, cloudsplit, fleets, fleetscale  # noqa: E402
-from app import autoscale_policy as policies  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.fleets import prices  # noqa: E402
-from app.models import (  # noqa: E402
+from app import autoscale, cloudaws, cloudcrypto, cloudsplit, fleets, fleetscale
+from app import autoscale_policy as policies
+from app.db import SessionLocal
+from app.fleets import prices
+from app.models import (
     Agent,
     AgentTask,
     AutoscaleLease,

@@ -52,7 +52,7 @@ def call(p, m="GET", b=None, token=None, key=None):
             return e.code, raw[:300]
 
 
-from app import geoip  # noqa: E402
+from app import geoip
 
 # =====================================================================
 # Part 1 — the edition list
@@ -145,13 +145,13 @@ print("\n--- tagged onto the address, not the name ---")
 # download. What is asserted without them: that a lookup still stamps
 # `geo_at`, so "nothing known" is distinguishable from "never asked"
 # and a private range is not re-queried on every pass for ever.
-import asyncio  # noqa: E402
+import asyncio
 
-from sqlalchemy import select as _sel  # noqa: E402
+from sqlalchemy import select as _sel
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project as _P  # noqa: E402
-from app.models import TargetAddress as _A  # noqa: E402
+from app.db import SessionLocal
+from app.models import Project as _P
+from app.models import TargetAddress as _A
 
 call("/api/projects", "POST", {"code": "GEO", "name": "GEO"}, token=admin)
 call("/api/projects/GEO/scope", "POST", {"lines": ["geo.example"]}, token=admin)
@@ -214,7 +214,7 @@ check("...and carries a geo field, null until a database is installed",
 
 # A private address is never located, database or not, and that is
 # not an error -- it is what RFC1918 means.
-from app import geoip as _g  # noqa: E402
+from app import geoip as _g
 
 check("a private address is not located",
       _g.lookup("10.0.0.1").known is False)
@@ -222,9 +222,9 @@ check("a private address is not located",
 # The standing-order cycle is where target addresses get tagged. With
 # geolocation off it must do nothing at all rather than looking up
 # every address on every pass.
-import asyncio as _a  # noqa: E402
+import asyncio as _a
 
-from app.db import SessionLocal as _S  # noqa: E402
+from app.db import SessionLocal as _S
 
 
 async def _off():
@@ -314,7 +314,7 @@ check("asking twice changed nothing",
 # public -- so every lookup comes back knowing nothing. That is the
 # case worth asserting anyway: it proves "asked and nothing known" is
 # recorded AS asked, which is the whole reason `geo_at` exists.
-import os as _os  # noqa: E402
+import os as _os
 
 _dir = pathlib.Path(_os.environ.get("ODDJOB_GEOIP_DIR",
                                     "/tmp/ms-geoip-unset"))
@@ -392,7 +392,7 @@ check("...and a rejected key says so in words",
 check("the licence key is not echoed in the result",
       "not-a-real-key" not in json.dumps(r or {}), "LEAKED")
 
-from app.models import AuditEvent as _AE  # noqa: E402
+from app.models import AuditEvent as _AE
 
 
 async def _audit_rows():
@@ -551,7 +551,7 @@ check("...and the image creates it owned by the uid that writes to it",
 # ================================================== netblock expansion
 # Both assertions below exist because the first version of this code
 # got them wrong against the real engagement, not in theory.
-from app.geoip import ENUMERABLE_V4_PREFIX, Netblock  # noqa: E402
+from app.geoip import ENUMERABLE_V4_PREFIX, Netblock
 
 print("\n== IPv6 prefixes are never 'enumerable' ==")
 v6 = Netblock(network="2001:db8::/32", asn=64500, organisation="ACME",

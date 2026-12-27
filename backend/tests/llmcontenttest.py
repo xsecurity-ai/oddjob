@@ -132,14 +132,14 @@ with connect() as con:
         (pid, STORED))
 
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app import retention  # noqa: E402
-from app.agent import llmcontent  # noqa: E402
-from app.agent.accounting import llm_call_from_reply  # noqa: E402
-from app.agent.providers import Reply, openai_chat  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import LlmCall, Setting  # noqa: E402
+from app import retention
+from app.agent import llmcontent
+from app.agent.accounting import llm_call_from_reply
+from app.agent.providers import Reply, openai_chat
+from app.db import SessionLocal
+from app.models import LlmCall, Setting
 
 RESULTS = {
     "get_finding_secret": json.dumps({"value": RELEASED}),

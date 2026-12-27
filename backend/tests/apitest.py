@@ -195,7 +195,7 @@ print("\n== a trailing slash on an api path is SERVED, not redirected ==")
 # pointing at each other, which is ERR_TOO_MANY_REDIRECTS and reaches
 # a fetch() as "Failed to fetch". Serving the path leaves nothing to
 # loop against.
-import urllib.request as _ur  # noqa: E402
+import urllib.request as _ur
 
 _noredir = _ur.build_opener(type("NoRedirect", (_ur.HTTPRedirectHandler,), {
     "redirect_request": lambda *a, **k: None})())
@@ -241,8 +241,8 @@ print("\n== the frontend calls routes the server actually serves ==")
 # Nothing short of comparing the two could have caught it, so this
 # compares them: every `/api/<thing>` the frontend calls must be a
 # prefix the server really serves.
-import pathlib as _pl  # noqa: E402
-import re as _re  # noqa: E402
+import pathlib as _pl
+import re as _re
 
 _api_ts = (_pl.Path(__file__).resolve().parents[2]
            / "frontend" / "src" / "lib" / "api.ts")
@@ -470,14 +470,14 @@ check("an unknown project is a 404",
 # Parity: the in-process agent tool and the endpoint are one rule, so
 # they must produce the same order. This is the drift the old
 # AGENT_ONLY waiver warned about, asserted rather than promised.
-import asyncio as _aio  # noqa: E402
+import asyncio as _aio
 
-from sqlalchemy import select as _sel  # noqa: E402
+from sqlalchemy import select as _sel
 
-from app.agent.tools import build as _build  # noqa: E402
-from app.db import SessionLocal as _SL  # noqa: E402
-from app.models import Project as _P  # noqa: E402
-from app.models import User as _U  # noqa: E402
+from app.agent.tools import build as _build
+from app.db import SessionLocal as _SL
+from app.models import Project as _P
+from app.models import User as _U
 
 
 async def _agent_rank(kind):

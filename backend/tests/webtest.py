@@ -357,7 +357,7 @@ check("a search applies to the grouped listing too", (g2 or {}).get("total") == 
 # rather than about a mock: the bytes under test really do go over TCP
 # and really do come back off it.
 print("\n== replay ==")
-import socket as _socket  # noqa: E402
+import socket as _socket
 
 _hostport = BASE.split("//", 1)[1]
 _h, _, _p = _hostport.partition(":")
@@ -582,8 +582,8 @@ check("an edited request is a new row",
 # make a header-only change invisible, which in this tool is frequently
 # the whole finding.
 print("-- what counts as the same answer --")
-from app.weburl import exchange_key as _xk  # noqa: E402
-from app.weburl import stable_response as _sr  # noqa: E402
+from app.weburl import exchange_key as _xk
+from app.weburl import stable_response as _sr
 
 
 def _resp(*headers, body="hello"):
@@ -921,7 +921,7 @@ check("and nothing was sent from the server instead — the seed row and "
 
 # The one transformation `wire_form` makes, and the one it does not.
 print("-- what goes on the wire --")
-from app.routers.web import wire_form as _wf  # noqa: E402
+from app.routers.web import wire_form as _wf
 
 check("bare LF line endings become CRLF, because a textarea cannot type one",
       _wf("GET / HTTP/1.1\nHost: a.acme.example\n\n")
@@ -964,7 +964,7 @@ check("a CR doubled before a line ending is not left in a header value",
 #   host whatever it looks like -- and `/report/a,b` is a path, not a
 #   request to send something to `b`
 print("-- what the scope gate sees of a replay --")
-from app.scopegate import task_hosts as _th  # noqa: E402
+from app.scopegate import task_hosts as _th
 
 st, _comma = call(f"/api/web/{seed['id']}/replay", "POST",
                   {"raw": f"GET /api/auth/methods?x=a,b HTTP/1.1\r\n"
@@ -1337,7 +1337,7 @@ check("omitting it shows everything",
 # ================================================= subdomain takeovers
 # The matching is a pure function, so most of this is about the three
 # verdicts being three different claims rather than degrees of one.
-from app import takeover as _tk  # noqa: E402
+from app import takeover as _tk
 
 print("\n== which provider a CNAME lands on ==")
 check("an S3 bucket is recognised",
@@ -1985,8 +1985,8 @@ print("== a ghost's screenshot lands, and can be read back ==")
 # contains NUL bytes, which Postgres refuses in text outright. So the
 # round trip worth testing is: base64 in, bytes out, served as an
 # image.
-import struct as _struct  # noqa: E402
-import zlib as _zlib  # noqa: E402
+import struct as _struct
+import zlib as _zlib
 
 # `_b64` is already imported further up this file, where the exchange
 # capture needed it.
@@ -2104,7 +2104,7 @@ check("something that is not a PNG is refused, with a reason",
 
 # An operator reading the task afterwards must still be able to see
 # what it did -- but not a second copy of every image.
-from app.importers import screenshot as _shotmod  # noqa: E402
+from app.importers import screenshot as _shotmod
 
 _stripped = json.loads(_shotmod.without_images(SHOT))
 check("the stored result keeps everything but the payload",
@@ -2124,8 +2124,8 @@ check("stripping something that is not a screenshot result changes nothing",
 # import percent-DEcoded `%08%09` into the path. And there was no way to
 # ask for "URLs with a query string", which is what DAST is fed.
 print("\n== control characters are refused at the boundary ==")
-from app import archived as _arch  # noqa: E402
-from app import weburl as _wu  # noqa: E402
+from app import archived as _arch
+from app import weburl as _wu
 
 for _bad in ("http://api.acme.example/OOPU\b\t**IS",
              "http://api.acme.example/a\tb",      # urlsplit would DELETE the tab
@@ -2174,7 +2174,7 @@ for _u, _m in (("https://api.acme.example/", "GET"),
 
 # A row stored before the check existed. Written straight into the
 # table, because no route will write one any more -- which is the point.
-from _pg import connect as _pgconnect  # noqa: E402
+from _pg import connect as _pgconnect
 
 _junk = "http://api.acme.example/OOPU\b\t**IS"
 with _pgconnect() as _con:
@@ -2240,7 +2240,7 @@ check("search for `_` is literal, not a wildcard",
 
 
 print("\n== login-form detection ==")
-from app.loginforms import looks_like_login  # noqa: E402
+from app.loginforms import looks_like_login
 
 check("a password input is a login form",
       looks_like_login("<html><form><input type='password'></form></html>") is True)
@@ -2331,9 +2331,9 @@ check("marking a URL the project does not have is a 404", st == 404, str(st))
 # The single-row packet and replay paths deliberately do NOT defer, so the
 # count is exactly three; a fourth would mean a body-serving path lost its
 # bytes, a second-to-none would mean a listing started detoasting again.
-import inspect as _pyinspect  # noqa: E402
+import inspect as _pyinspect
 
-from app.routers import web as _webmod  # noqa: E402
+from app.routers import web as _webmod
 
 _websrc = _pyinspect.getsource(_webmod)
 check("exactly the three URL listings defer the bodies",

@@ -31,18 +31,18 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
-import hashlib  # noqa: E402
-import re  # noqa: E402
-import time  # noqa: E402
+import asyncio
+import hashlib
+import re
+import time
 
-from _pg import connect, emptied_engine, sync_url  # noqa: E402
-from sqlalchemy import func, select, text  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
-from sqlalchemy.pool import NullPool  # noqa: E402
+from _pg import connect, emptied_engine, sync_url
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
-from app import assetfetch, assetwork  # noqa: E402
-from app.models import (  # noqa: E402
+from app import assetfetch, assetwork
+from app.models import (
     ASSET_UNFETCHED_SQL,
     PAGE_BACKLOG_SQL,
     Project,
@@ -52,7 +52,7 @@ from app.models import (  # noqa: E402
     WebAsset,
     WebAssetFile,
 )
-from app.targetshare import in_project  # noqa: E402
+from app.targetshare import in_project
 
 ok = fail = 0
 

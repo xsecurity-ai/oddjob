@@ -7,7 +7,7 @@ import pytest
 if not os.environ.get("ODDJOB_TEST_BASE"):
     pytest.skip("needs the test server", allow_module_level=True)
 
-from app import decepticon_sync as client  # noqa: E402
+from app import decepticon_sync as client
 
 BASE = os.environ["ODDJOB_TEST_BASE"]
 FINDING = '''---

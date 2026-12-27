@@ -10,7 +10,7 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-from app import roe, skills  # noqa: E402
+from app import roe, skills
 
 ok = fail = 0
 

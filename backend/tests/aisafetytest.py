@@ -26,10 +26,10 @@ from datetime import timedelta
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import delete, func, select, update  # noqa: E402
+from sqlalchemy import delete, func, select, update
 
-from app import holding, loginguess, models, pocscript, redact, slack, websearch  # noqa: E402
-from app.agent import (  # noqa: E402
+from app import holding, loginguess, models, pocscript, redact, slack, websearch
+from app.agent import (
     gate,
     guard,
     missionctx,
@@ -43,9 +43,9 @@ from app.agent import (  # noqa: E402
     validator,
     vendorworker,
 )
-from app.agent import tools as agent_tools  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app.agent import tools as agent_tools
+from app.db import SessionLocal
+from app.models import (
     AgentMission,
     AgentSession,
     AgentTask,
@@ -60,7 +60,7 @@ from app.models import (  # noqa: E402
     User,
     Vuln,
 )
-from evals import injection as inj  # noqa: E402
+from evals import injection as inj
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ROOT = pathlib.Path(__file__).resolve().parents[2]

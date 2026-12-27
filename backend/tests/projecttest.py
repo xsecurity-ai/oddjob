@@ -622,9 +622,9 @@ check("...each carrying the domains approving it would add",
 # Asserted on RESOLUTION, not on where the decorator sits. Moving the
 # route back below `/{project}` would restore the bug while every
 # other test still passed, because nothing else asks for this path.
-from starlette.routing import Match as _Match  # noqa: E402
+from starlette.routing import Match as _Match
 
-from app.routers.projects import router as _proj_router  # noqa: E402
+from app.routers.projects import router as _proj_router
 
 _scope = {"type": "http", "method": "GET", "path": "/api/projects/clouds",
           "path_params": {}, "headers": [], "query_string": b""}
@@ -648,7 +648,7 @@ check("a project whose code resembles the static path still resolves",
 # ========================================== cloud-provider naming
 # A reverse lookup across a provider's ranges finds the provider's PTR
 # template, once per address -- not the client's assets.
-from app import cloudnames as _cn  # noqa: E402
+from app import cloudnames as _cn
 
 print("\n== telling a provider's naming from a chosen name ==")
 check("a GCP ephemeral PTR is recognised",

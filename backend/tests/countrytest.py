@@ -48,7 +48,7 @@ def call(p, m="GET", b=None, token=None):
             return e.code, raw[:300]
 
 
-from app import countrygate as cg  # noqa: E402
+from app import countrygate as cg
 
 print("== parsing ==")
 check("codes are upper-cased and trimmed",

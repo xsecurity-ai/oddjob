@@ -42,7 +42,7 @@ def check(l, c, e=""):
 
 
 print("--- the lead memo distinguishes everything that changes the answer ---")
-from app import vulnfeed  # noqa: E402
+from app import vulnfeed
 
 
 async def memo():
@@ -137,9 +137,9 @@ print("\n--- the EPSS bulk update writes each score to its own row ---")
 # The collision this guards against is silent: a bind parameter named
 # after a column is bound to the SET clause as well as the WHERE, so
 # every row gets the last chunk value and nothing errors.
-import sqlalchemy as sa  # noqa: E402
+import sqlalchemy as sa
 
-from app.models import CveRecord  # noqa: E402
+from app.models import CveRecord
 
 
 async def bulk():
@@ -174,10 +174,10 @@ print("\n--- task output retention keeps what is still evidence ---")
 # 13 GB of scanner stdout, one row at 94 MB. The sweep has to free
 # that without throwing away the two things that are still evidence:
 # the task record itself, and the output of anything that FAILED.
-from datetime import UTC, datetime, timedelta  # noqa: E402
+from datetime import UTC, datetime, timedelta
 
-from app.models import AgentTask, Project  # noqa: E402
-from app.tasking import DEFAULT_OUTPUT_RETAIN_DAYS, prune_task_output  # noqa: E402
+from app.models import AgentTask, Project
+from app.tasking import DEFAULT_OUTPUT_RETAIN_DAYS, prune_task_output
 
 
 async def retention():
@@ -239,7 +239,7 @@ print("\n--- the heartbeat stops rewriting a row nothing reads ---")
 # thing changing was the timestamp: 673,510 UPDATEs over three weeks.
 # Throttling it is acceptable only while the staleness it introduces
 # stays inside the window that decides an agent is offline.
-from app.routers.agents import HEARTBEAT_WRITE_EVERY, OFFLINE_AFTER  # noqa: E402
+from app.routers.agents import HEARTBEAT_WRITE_EVERY, OFFLINE_AFTER
 
 check("the throttle is derived from the offline window, not chosen",
       HEARTBEAT_WRITE_EVERY == OFFLINE_AFTER / 3,
@@ -281,12 +281,12 @@ print("\n--- collapsing origins in SQL cannot change which origin wins ---")
 # finer: `origin_of` normalises a default port away, so two prefixes
 # can map to one origin but never the reverse. Coarser hands Python
 # extra candidates it then collapses; finer silently drops one.
-import re as _re  # noqa: E402
+import re as _re
 
 # `_PREFIX_RE` is the pattern the query actually uses -- a module
 # constant since #516; the source is checked below to pass THAT constant
 # to `substring`, so the test follows the query rather than a copy of it.
-from app.webtargets import _PREFIX_RE, origin_of  # noqa: E402
+from app.webtargets import _PREFIX_RE, origin_of
 from app.webtargets import discoverable as _disc  # noqa: E402,F401
 
 _SRC = (_pathlib.Path(__file__).resolve().parents[1]
@@ -337,15 +337,15 @@ print("\n--- an origin served by two targets keeps both ---")
 # dropped the rest. `suspected_cves` builds its set of hosts to
 # confirm CVEs against out of those values, so a host known ONLY as
 # the second target on a shared origin was never asked about.
-import asyncio as _aio  # noqa: E402
+import asyncio as _aio
 
-from sqlalchemy import select  # noqa: E402
-from sqlalchemy.ext.asyncio import (  # noqa: E402
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
 )
 
-from app.models import Target, WebAddress  # noqa: E402
-from app.webtargets import (  # noqa: E402
+from app.models import Target, WebAddress
+from app.webtargets import (
     discoverable,
     invalidate_discoverable,
 )
@@ -545,7 +545,7 @@ check("it selects columns, never whole Target rows",
       "select(Target.host" in _g and "select(Target)" not in _g)
 
 # The predicate itself, against the cases that decide the counts.
-import ipaddress as _ip  # noqa: E402
+import ipaddress as _ip
 
 
 def _is_address(value):
@@ -570,7 +570,7 @@ print("\n--- every column the Targets grid offers to sort, the server can ---")
 # before the same bug: paging moved sorting into the database, and a
 # column the grid still lets you click is a 422 the moment somebody
 # does. `geo_country` and `kind` were both in that state.
-import re as _re2  # noqa: E402
+import re as _re2
 
 _TV = (_pathlib.Path(__file__).resolve().parents[2]
        / "frontend" / "src" / "views" / "TargetsView.tsx")

@@ -23,7 +23,7 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-from app import secretcrypto  # noqa: E402
+from app import secretcrypto
 
 passed = failed = 0
 
@@ -178,10 +178,10 @@ if os.environ.get("ODDJOB_DATABASE_URL"):
     backfill = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(backfill)
 
-    from sqlalchemy import func, select  # noqa: E402
+    from sqlalchemy import func, select
 
-    from app.db import SessionLocal  # noqa: E402
-    from app.models import FindingSecret, Project, Target, Vuln  # noqa: E402
+    from app.db import SessionLocal
+    from app.models import FindingSecret, Project, Target, Vuln
 
     async def _seed():
         """Two plaintext rows and one already-sealed row. -> (vuln_ids)."""

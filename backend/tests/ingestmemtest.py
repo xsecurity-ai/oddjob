@@ -84,11 +84,11 @@ st, _ = call("/api/targets?project=MEM", "POST", {"host": "www.acme.example"},
              token=admin)
 check("target created", st in (200, 201), st)
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import func, select
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project, WebAsset, WebAssetRef  # noqa: E402
-from app.routers import scans  # noqa: E402
+from app.db import SessionLocal
+from app.models import Project, WebAsset, WebAssetRef
+from app.routers import scans
 
 #: What the project already holds: SEEDED fetched assets of BODY bytes
 #: each. 400 x 256 KB = 100 MB of bodies, which is the thing the old
@@ -232,7 +232,7 @@ with connect() as con:
         "FROM generate_series(1, %s) g",
         (tid, RESP // 32, EXCHANGES))
 
-from app import orchestrator, skillhints, traps  # noqa: E402
+from app import orchestrator, skillhints, traps
 
 
 async def signals_peak(fn):
@@ -276,8 +276,8 @@ for name, fn in (("skillhints", skillhints._signals),
 # Asserted as well: the rows land exactly as before, and an exchange whose
 # stored body differs from the capture (the replay route keys rows on a
 # Date-stable hash, so this happens) is still overwritten.
-from app import importers  # noqa: E402
-from app.models import WebAddress  # noqa: E402
+from app import importers
+from app.models import WebAddress
 
 BIG_HOST = "big.acme.example"
 BIG_PAGES = 1500
@@ -394,8 +394,8 @@ check("a stored body that differs is still replaced by the capture",
 # `importers.parse` is pure CPU over one string. Inline, the single event
 # loop of a single-worker server served nothing else -- not a heartbeat,
 # not a page -- until the largest result in flight had been read.
-import threading  # noqa: E402
-import time  # noqa: E402
+import threading
+import time
 
 LOOP_THREAD = threading.get_ident()
 parsed_on: list[int] = []
@@ -484,19 +484,19 @@ check("parsing in a thread keeps the loop responsive",
 # to 1 MiB for this suite. Over it, the body is counted and hashed as it
 # streams and NOT kept; the task is failed with the reason recorded on it,
 # and not requeued -- the same task would produce the same result.
-import base64 as _b64  # noqa: E402
-import hashlib  # noqa: E402
-import secrets  # noqa: E402
+import base64 as _b64
+import hashlib
+import secrets
 
-from cryptography.hazmat.primitives import hashes as _hashes  # noqa: E402
-from cryptography.hazmat.primitives import serialization  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric.x25519 import (  # noqa: E402
+from cryptography.hazmat.primitives import hashes as _hashes
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PrivateKey,
     X25519PublicKey,
 )
-from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305  # noqa: E402
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF  # noqa: E402
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 LIMIT = 1024 * 1024
 

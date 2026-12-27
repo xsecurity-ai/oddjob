@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-import app.stallwatch as SW  # noqa: E402
+import app.stallwatch as SW
 
 passed = 0
 
@@ -215,7 +215,7 @@ check("an uninstalled monitor says it did not look",
 # ssl read -- the GIL held elsewhere. A collection triggered on a worker
 # thread must be attributed to that thread, and a busy worker thread must
 # be listed by what it was running.
-import threading  # noqa: E402
+import threading
 
 
 def collect_on_a_worker():
@@ -324,11 +324,11 @@ asyncio.run(route_scenario())
 # --- #559: a real worker's loop is named by module -------------------------
 # Importing a worker imports app.db, which needs a URL to build its engine;
 # nothing here connects. Under runtests the suite's own database is set.
-import os as _os  # noqa: E402
+import os as _os
 
 _os.environ.setdefault("ODDJOB_DATABASE_URL", "postgresql://acme:acme@127.0.0.1:1/acme")
-from app.automation import Worker as _AutoWorker  # noqa: E402
-from app.secretautoverify import Worker as _SecretWorker  # noqa: E402
+from app.automation import Worker as _AutoWorker
+from app.secretautoverify import Worker as _SecretWorker
 
 for _w, _want in ((_AutoWorker(), "app.automation.Worker._loop"),
                   (_SecretWorker(), "app.secretautoverify.Worker._loop")):
@@ -340,9 +340,9 @@ for _w, _want in ((_AutoWorker(), "app.automation.Worker._loop"),
         _c.close()
 
 # --- the GC tuning switches (app/gctune.py) --------------------------------
-import gc as _gc  # noqa: E402
+import gc as _gc
 
-from app import gctune  # noqa: E402
+from app import gctune
 
 check("thresholds: unset leaves the interpreter alone",
       gctune.parse_threshold(None) is None and gctune.parse_threshold("") is None)
@@ -405,8 +405,8 @@ check("the watchdog uses the process GC monitor by default",
 # 80 columns without a TTY: a stall record reached the container log as
 # ~25 events. Import the real app in a fresh interpreter, emit a record of
 # the real shape, and require the whole thing on ONE line of output.
-import os  # noqa: E402
-import subprocess  # noqa: E402
+import os
+import subprocess
 
 _probe = r'''
 import logging, sys

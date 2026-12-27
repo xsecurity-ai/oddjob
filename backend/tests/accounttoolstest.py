@@ -18,19 +18,19 @@ the first and fails with asyncpg's "attached to a different loop".
 """
 import asyncio as _aio
 import json
-import os  # noqa: E402
+import os
 import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select as _sel  # noqa: E402
+from sqlalchemy import select as _sel
 
-from app.agent.tools import MAX_ROWS  # noqa: E402
-from app.agent.tools import build as _build  # noqa: E402
-from app.db import SessionLocal as _SL  # noqa: E402
-from app.models import Project as _P  # noqa: E402
-from app.models import User as _U  # noqa: E402
+from app.agent.tools import MAX_ROWS
+from app.agent.tools import build as _build
+from app.db import SessionLocal as _SL
+from app.models import Project as _P
+from app.models import User as _U
 
 # The suite's own database. runtests.py creates it and names it here;
 # asserting against nothing would be the failure this file exists for.

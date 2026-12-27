@@ -469,7 +469,7 @@ check("and creates no target there", (tgts or {}).get("total") == 0, str(tgts)[:
 # HTTP would only ever cover the handful of suffixes the fixture happens
 # to use.
 print("\n== walking a hostname back to its registrable domain ==")
-from app.domains import walk_to_registrable as _walk  # noqa: E402
+from app.domains import walk_to_registrable as _walk
 
 check("the operator's example, in full",
       _walk("a.b.c.d.e.f.com") == [
@@ -1135,14 +1135,14 @@ check("applying automatically still needs write access", st in (403, 404),
 # implementation behind them, because if the agent\'s idea of what scope
 # allows could drift from the API\'s, that difference IS the bug.
 print("\n== the agent can read the queue, and apply the safe half ==")
-import asyncio as _aio  # noqa: E402
+import asyncio as _aio
 
-from sqlalchemy import select as _sel  # noqa: E402
+from sqlalchemy import select as _sel
 
-from app.agent.tools import build as _build  # noqa: E402
-from app.db import SessionLocal as _SL  # noqa: E402
-from app.models import Project as _P  # noqa: E402
-from app.models import User as _U  # noqa: E402
+from app.agent.tools import build as _build
+from app.db import SessionLocal as _SL
+from app.models import Project as _P
+from app.models import User as _U
 
 # A genuine choice: two in-scope names, neither of them a target, so
 # nothing decides which one owns the address-named row.
@@ -1416,9 +1416,9 @@ check("a searched hostname is not offered as a root of its own",
 # authorised by `*.X` is a question about what the gate permits, so it
 # is not answered here. Until it is, this asserts the behaviour as it
 # stands so a change to it has to be deliberate.
-from types import SimpleNamespace  # noqa: E402
+from types import SimpleNamespace
 
-from app.scope import ScopeIndex  # noqa: E402
+from app.scope import ScopeIndex
 
 _st2, _rows = call("/api/projects/ROOTS/scope", token=admin)
 _rows = _rows if isinstance(_rows, list) else (_rows or {}).get("items", [])
@@ -1463,7 +1463,7 @@ check("...and never a public suffix", "com.ve" not in _names, sorted(_names))
 #     p.write_text(json.dumps(out, indent=0) + "\n")
 #     EOF
 print("\n--- the box and the server read a paste the same way ---")
-from app.routers.domains import EnumerateRequest  # noqa: E402
+from app.routers.domains import EnumerateRequest
 
 _fixture = (_pathlib.Path(__file__).resolve().parents[2]
             / "frontend" / "test" / "domain-cases.json")
@@ -1523,7 +1523,7 @@ st, r = call("/api/domains/candidates/archived-urls?project=CTP", "POST",
              {"roots": []}, token=admin)
 check("naming no root is a 400, not a silent empty pass", st == 400, st)
 
-from app import archived as _ar  # noqa: E402
+from app import archived as _ar
 
 check("archive lookups are off in a database nobody configured",
       not _ar.enabled({}))
@@ -1573,9 +1573,9 @@ check("an answer that is neither shape yields nothing, not a crash",
 # `sources ILIKE '%gobuster%'`, so `archive` is outside it by
 # construction -- asserted because the cost of getting it wrong was
 # 1,109 queued tasks becoming 97,959.
-import inspect as _in2  # noqa: E402
+import inspect as _in2
 
-from app.routers import domains as _dm  # noqa: E402
+from app.routers import domains as _dm
 
 _src = _in2.getsource(_dm.from_archive)
 check("an archived URL is recorded with no status, because nothing "
@@ -1588,7 +1588,7 @@ check("...and is sourced as `archive`, which no crawl seed matches",
 # is actually REFUSED -- so every lookup that proposed nothing out of
 # scope returned 200 and the one that did not returned 500.
 print("\n== a refusal is reported, not raised ==")
-from app.scope import Ruling  # noqa: E402
+from app.scope import Ruling
 
 _r = Ruling(verdict="barred", reason="x matches the out-of-scope entry y")
 check("Ruling carries `reason`", _r.reason.startswith("x matches"))

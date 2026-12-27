@@ -60,12 +60,12 @@ def q(sql, args=()):
         return c.execute(sql, args).fetchall()
 
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app import autoscale, cloudaws, cloudcrypto, fleets  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.fleets import base  # noqa: E402
-from app.models import Agent, AgentTask, CloudAccount, Project  # noqa: E402
+from app import autoscale, cloudaws, cloudcrypto, fleets
+from app.db import SessionLocal
+from app.fleets import base
+from app.models import Agent, AgentTask, CloudAccount, Project
 
 GUID = "11111111-2222-3333-4444-555555555555"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(

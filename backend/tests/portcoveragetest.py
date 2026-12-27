@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from app.portcoverage import (  # noqa: E402
+from app.portcoverage import (
     Range,
     covered,
     expand,
@@ -159,7 +159,7 @@ check("expansion is correct for small ranges",
 # =====================================================================
 print("\n--- read off actual nmap output ---")
 
-from app.importers.nmap import parse  # noqa: E402
+from app.importers.nmap import parse
 
 # The operator asked for -sS; nmap had no raw sockets, did a connect
 # scan, and recorded that. Coverage must follow what happened.
@@ -200,10 +200,10 @@ check("no scaninfo parses cleanly and records nothing", got == [], got)
 # the new form to the old one, which is kept here verbatim as the
 # reference rather than trusted from memory.
 print("\n--- #534: range gaps agree with the per-port reference ---")
-import random  # noqa: E402
-import time  # noqa: E402
+import random
+import time
 
-from app.portcoverage import LEVELS  # noqa: E402
+from app.portcoverage import LEVELS
 
 
 def _old_spec(ports):
@@ -305,10 +305,10 @@ check("3,000 full-range gaps in well under a second", el < 0.5, f"{el:.3f}s")
 # =====================================================================
 print("\n--- against a live server ---")
 
-import json  # noqa: E402
-import os  # noqa: E402
-import urllib.error  # noqa: E402
-import urllib.request  # noqa: E402
+import json
+import os
+import urllib.error
+import urllib.request
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 
@@ -429,14 +429,14 @@ for h in ("a.cot.example", "b.cot.example"):
 #
 # A target that exists and is out of scope is a real state: scope gets
 # narrowed after hosts are added, and co-tenants arrive from DNS.
-import asyncio  # noqa: E402
+import asyncio
 
-from sqlalchemy import select as _select  # noqa: E402
+from sqlalchemy import select as _select
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project as _Project  # noqa: E402
-from app.models import Target as _Target  # noqa: E402
-from app.models import TargetAddress as _Addr  # noqa: E402
+from app.db import SessionLocal
+from app.models import Project as _Project
+from app.models import Target as _Target
+from app.models import TargetAddress as _Addr
 
 
 async def _plant_stranger():
@@ -515,7 +515,7 @@ check("...while the scanned host does not", "a.cot.example" not in owed,
 # Part 9 — #534 over HTTP: same answers, and fast at full scale
 # =====================================================================
 print("\n--- #534: the endpoint agrees with the per-port reference ---")
-from app.models import PortScanCoverage as _Cov  # noqa: E402
+from app.models import PortScanCoverage as _Cov
 
 
 async def _plant(code, n, seed, max_ranges):

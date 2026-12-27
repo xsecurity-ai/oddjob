@@ -189,9 +189,9 @@ print("\n== NVD date windows stay inside what NVD accepts ==")
 # this bites: a backfill that runs out of page budget parks the cursor
 # years in the past, and asking for (cursor, now) as one span would
 # wedge every sync after it.
-from datetime import UTC, datetime, timedelta  # noqa: E402
+from datetime import UTC, datetime, timedelta
 
-from app.vulnfeed import NVD_EPOCH, _nvd_windows  # noqa: E402
+from app.vulnfeed import NVD_EPOCH, _nvd_windows
 
 now = datetime(2026, 10, 7, tzinfo=UTC)
 full = _nvd_windows(NVD_EPOCH, now)
@@ -217,7 +217,7 @@ check("a zero-width span still yields one window rather than none",
       len(_nvd_windows(now, now)) == 1, str(_nvd_windows(now, now)))
 
 print("\n== a wildcard CPE is not evidence about a version ==")
-from app.vulnfeed import match_kind, version_matches  # noqa: E402
+from app.vulnfeed import match_kind, version_matches
 
 exact = "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"
 anyver = "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*"
@@ -240,10 +240,10 @@ print("\n== a failed sync keeps the ground it covered ==")
 # lookup means that on a flaky connection it never finishes at all --
 # which is how this was found: a real sync died at 21,545 records and
 # parked no cursor, so the next run would have started again at 2002.
-import asyncio as _aio  # noqa: E402
-from datetime import datetime as _dt  # noqa: E402
+import asyncio as _aio
+from datetime import datetime as _dt
 
-from app.db import SessionLocal as _SL  # noqa: E402
+from app.db import SessionLocal as _SL
 
 
 async def _failing_sync():
@@ -309,7 +309,7 @@ print("\n== a banner and a CPE spell a version differently ==")
 # every OpenSSH lookup silently returned product-level hits only --
 # which reads as "nothing specific is known", the most reassuring
 # possible way to be wrong.
-from app.vulnfeed import version_candidates as _vc  # noqa: E402
+from app.vulnfeed import version_candidates as _vc
 
 check("a patch-suffixed version also tries its base",
       _vc("8.2p1") == ["8.2p1", "8.2"], str(_vc("8.2p1")))
@@ -334,7 +334,7 @@ check("without making every version match",
 # 'a'*n + '!': 16ms at 2k characters, 16.7 SECONDS at 64k. The host that
 # chooses the input is the host being scanned, which is the whole threat
 # model of a tool like this.
-import time as _time  # noqa: E402
+import time as _time
 
 _t0 = _time.perf_counter()
 _vc("a" * 60000 + "!")
@@ -441,11 +441,11 @@ check("an unsynced KEV/EPSS does not make the corpus unusable",
 # invocation, and record it as the string "ReadTimeout: " -- a trailing
 # colon introducing nothing.
 # ---------------------------------------------------------------------
-import asyncio as _aio2  # noqa: E402
+import asyncio as _aio2
 
-import httpx as _httpx  # noqa: E402
+import httpx as _httpx
 
-from app import vulnfeed as _vf2  # noqa: E402
+from app import vulnfeed as _vf2
 
 check("an exception with no message does not get a dangling colon",
       _vf2._why(_httpx.ReadTimeout("")) == "ReadTimeout",
@@ -514,9 +514,9 @@ check("an HTTP status is returned once, not retried",
 
 
 print("\n== KEV and EPSS write only what changed ==")
-import gzip as _gz  # noqa: E402
+import gzip as _gz
 
-from app.models import CveRecord as _Cve  # noqa: E402
+from app.models import CveRecord as _Cve
 
 
 def _client_for(payload):

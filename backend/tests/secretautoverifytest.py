@@ -64,12 +64,12 @@ def call(p, m="GET", b=None, token=None, key=None):
             return e.code, data[:300]
 
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import func, select
 
-from app import secretautoverify as sav  # noqa: E402
-from app import secretdetector as sd  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app import secretautoverify as sav
+from app import secretdetector as sd
+from app.db import SessionLocal
+from app.models import (
     Agent,
     AgentTask,
     AuditEvent,

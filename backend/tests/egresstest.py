@@ -18,12 +18,12 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-import asyncio  # noqa: E402
-import os  # noqa: E402
+import asyncio
+import os
 
-from app import scope  # noqa: E402
-from app.agent import egress, gate  # noqa: E402
-from app.agent.tools import Tool  # noqa: E402
+from app import scope
+from app.agent import egress, gate
+from app.agent.tools import Tool
 
 passed = failed = 0
 

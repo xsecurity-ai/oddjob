@@ -14,15 +14,15 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
-import json  # noqa: E402
-import os  # noqa: E402
-import time  # noqa: E402
+import asyncio
+import json
+import os
+import time
 
-import httpx  # noqa: E402
+import httpx
 
-from app import fingerprints as F  # noqa: E402
-from app.softwarework import plan  # noqa: E402
+from app import fingerprints as F
+from app.softwarework import plan
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8014")
 ok = fail = 0
@@ -369,7 +369,7 @@ check("a capped preview says there is more", small["evaluated"] == 1 and small["
       small)
 
 print("\n--- MCP and the in-product agent ---")
-import oddjob_mcp as M  # noqa: E402
+import oddjob_mcp as M
 
 os.environ["ODDJOB_URL"] = BASE
 os.environ["ODDJOB_API_KEY"] = call("/api/auth/keys?name=fp", "POST", token=admin).json()["key"]

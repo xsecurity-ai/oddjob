@@ -10,12 +10,12 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import json  # noqa: E402
-import os  # noqa: E402
+import json
+import os
 
-import httpx  # noqa: E402
+import httpx
 
-from app import webheaders as W  # noqa: E402
+from app import webheaders as W
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8014")
 ok = fail = 0

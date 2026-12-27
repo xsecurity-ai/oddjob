@@ -22,13 +22,18 @@ cd frontend && npm ci && npm run build && cd ..
 cd backend
 uv run python runtests.py                    # every suite
 uv run python runtests.py mcptest webtest    # some, by name
-uv run python runtests.py --shard 1/5        # a fifth, as CI does
+uv run python runtests.py -j 3               # how many at once; default half the cores
+uv run python runtests.py --shard 1/4 -j 3   # a quarter, as CI does
 uv run ruff check .
 ```
 
 `runtests.py` starts a throwaway PostgreSQL container and removes it afterwards.
-Each suite gets its own server, port and database. To use a server you already
-have, set `ODDJOB_TEST_PG` to an admin URL.
+The migrations run once, into a template database, and each suite gets its own
+copy, port and server. To use a PostgreSQL server you already have, set
+`ODDJOB_TEST_PG` to an admin URL.
+
+Suites run side by side, except those in `SERIAL`, which run one at a time at the
+end.
 
 It deletes `ODDJOB_DATABASE_URL` from its environment first, so it cannot reach
 your real data. **Never run a suite file directly with that variable set.**
@@ -41,6 +46,10 @@ your real data. **Never run a suite file directly with that variable set.**
   that drive a real server, at the address in `ODDJOB_TEST_BASE`.
 - To touch the database directly, use `tests/_pg.py`.
 - Extra server environment for one suite goes in `SUITE_ENV`.
+- If it asserts on elapsed time, event-loop lag or memory, add it to `SERIAL`.
+- If it takes over half a minute, add it to `SECONDS`, which balances CI's shards.
+- A server is started only for a suite that names `ODDJOB_TEST_BASE` or one of the
+  other `ODDJOB_TEST_*` addresses.
 
 Write fixtures from scratch, with `*.acme.example`, `192.0.2.0/24` and
 `2001:db8::/32`. Never trim one down from a real scan.
@@ -52,7 +61,8 @@ cd frontend
 npx tsc --noEmit
 npm run lint
 npm run test:logic                           # logic, rendering, hooks, tables, contrast
-npm run build && node test/bundle.check.mjs  # needs the build
+node test/run.mjs logic render               # some, by name
+npm run build && npm run test:bundle         # needs the build
 ```
 
 | Check | Catches |

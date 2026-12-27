@@ -33,18 +33,18 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
-import os  # noqa: E402
-import time  # noqa: E402
+import asyncio
+import os
+import time
 
-from _pg import connect, emptied_engine  # noqa: E402
-from sqlalchemy import select, text, true  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
+from _pg import connect, emptied_engine
+from sqlalchemy import select, text, true
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app import fingerprints  # noqa: E402
-from app import softwarework as swk  # noqa: E402
-from app.models import Setting, Target, WebAddress  # noqa: E402
-from app.targetshare import in_project  # noqa: E402
+from app import fingerprints
+from app import softwarework as swk
+from app.models import Setting, Target, WebAddress
+from app.targetshare import in_project
 
 ok = fail = 0
 

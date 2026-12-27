@@ -11,10 +11,10 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import struct  # noqa: E402
+import struct
 
-from app import socks  # noqa: E402
-from app.proxyauth import GRANT_PREFIX, new_grant  # noqa: E402
+from app import socks
+from app.proxyauth import GRANT_PREFIX, new_grant
 
 ok = fail = 0
 
@@ -121,7 +121,7 @@ check("auth failure is not", socks.auth_reply(False) != bytes((1, 0)))
 
 
 # ====================================================== tunnel frames
-from app import proxytunnel as tun  # noqa: E402
+from app import proxytunnel as tun
 
 print("\n== the frame codec, against the vectors the Go half uses ==")
 # These same rows are in ghost/internal/socksrelay/frame_test.go. Two
@@ -185,10 +185,10 @@ check("a stream id with the top bit set survives the round trip",
 # One Ghost's tunnel, many streams over it. Routing and lifecycle,
 # which is where a multiplexer goes wrong: a frame landing in the
 # wrong stream reads as corruption, not as a routing bug.
-import asyncio  # noqa: E402
+import asyncio
 
-from app import proxyhub  # noqa: E402
-from app.proxytunnel import (  # noqa: E402
+from app import proxyhub
+from app.proxytunnel import (
     CLOSE,
     DATA,
     FAILED,
@@ -387,9 +387,9 @@ print("\n== the two sides agree on the tunnel path ==")
 # apart, every tunnel is a 401 and nothing says why -- the agent
 # signs one string and the server verifies another. Cheap to assert,
 # miserable to debug.
-import re as _re  # noqa: E402
+import re as _re
 
-from app.routers.agents import TUNNEL_PATH  # noqa: E402
+from app.routers.agents import TUNNEL_PATH
 
 _ws_go = (_pathlib.Path(__file__).resolve().parents[2]
           / "ghost" / "internal" / "socksrelay" / "ws.go")
@@ -407,9 +407,9 @@ if _ws_go.is_file():
 # A real socket, a real SOCKS5 handshake. The point is the refusals:
 # everything below is what stops this being an open proxy, and a
 # parser test does not prove the listener wires it up.
-import socket as _socket  # noqa: E402
+import socket as _socket
 
-from app import proxyserver  # noqa: E402
+from app import proxyserver
 
 
 async def _listen():
@@ -538,9 +538,9 @@ check("a SOCKS4 client is not answered with success",
 # -- same grants, same scopegate, same tunnel, same audit row --
 # because two ways in that authorise differently is one way in
 # nobody has checked.
-import base64 as _b64  # noqa: E402
+import base64 as _b64
 
-from app import connect as _cx  # noqa: E402
+from app import connect as _cx
 
 print("\n== what a CONNECT request says ==")
 
@@ -620,7 +620,7 @@ print("\n== one port, two protocols, no ambiguity ==")
 # This is the whole mechanism: a SOCKS5 greeting opens 0x05 and a
 # TLS ClientHello opens 0x16, so the first byte decides and nothing
 # has to guess.
-from app import proxyserver as _ps  # noqa: E402
+from app import proxyserver as _ps
 
 check("SOCKS5 and TLS cannot be confused by their first byte",
       _ps.SOCKS5 != _ps.TLS_HELLO and (_ps.SOCKS5, _ps.TLS_HELLO) == (5, 0x16),
@@ -655,11 +655,11 @@ check("...and the rest of the stream follows it unchanged",
 # exist on it. Writing `reason_code` instead of `outcome` typechecks
 # nowhere and would raise on the refusal path only -- which is
 # exactly how `Ruling.why` reached production here.
-import inspect as _inspect  # noqa: E402
-import re as _re  # noqa: E402
+import inspect as _inspect
+import re as _re
 
-from app import proxyauth as _pa  # noqa: E402
-from app import proxyhttps as _ph  # noqa: E402
+from app import proxyauth as _pa
+from app import proxyhttps as _ph
 
 _used = set(_re.findall(r"\bd\.([a-z_]+)", _inspect.getsource(_ph)))
 check("the CONNECT handler reads only fields Decision has",
@@ -678,9 +678,9 @@ print("\n== the TLS listener does a real handshake ==")
 #
 # There was no test because there was no certificate to hand. So:
 # generate one.
-import datetime as _dt  # noqa: E402
-import ssl as _ssl  # noqa: E402
-import tempfile as _tf  # noqa: E402
+import datetime as _dt
+import ssl as _ssl
+import tempfile as _tf
 
 _have_crypto = True
 try:
@@ -766,12 +766,12 @@ print("\n== a refused credential leaves a row ==")
 # nothing behind at all, while this module's own docstring said
 # refusals were the more interesting half. A sustained brute force
 # produced zero rows in the one table somebody would look in.
-import asyncio as _aio  # noqa: E402
+import asyncio as _aio
 
-from sqlalchemy import select as _sel  # noqa: E402
+from sqlalchemy import select as _sel
 
-from app.db import SessionLocal as _Sess  # noqa: E402
-from app.models import ProxyConnection as _PC  # noqa: E402
+from app.db import SessionLocal as _Sess
+from app.models import ProxyConnection as _PC
 
 
 async def _attempt():
@@ -848,7 +848,7 @@ check("revoking against a ghost with no tunnel is not an error",
 
 # The route has to actually call it, or the above proves only that
 # the machinery exists.
-from app.routers import agents as _agr  # noqa: E402
+from app.routers import agents as _agr
 
 _rv = _inspect.getsource(_agr.revoke_grant)
 check("the revoke route cuts the live connections",
@@ -856,14 +856,14 @@ check("the revoke route cuts the live connections",
 check("...and says how many in the audit line",
       "cut " in _rv and "live connection" in _rv)
 
-from app import proxyserver as _ps  # noqa: E402
+from app import proxyserver as _ps
 
 print("\n== the traffic that goes through the proxy is kept ==")
 # An operator browsing a client's application through a Ghost is
 # doing the same work a scanner does, by hand, and it produced one
 # row saying a connection had happened and nothing about what was in
 # it. An afternoon of manual testing left no evidence at all.
-from app import proxycapture as _pc  # noqa: E402
+from app import proxycapture as _pc
 
 _ex = _pc.Exchange("app.acme.example", 80)
 _ex.add_request(b"GET /api/users?id=1 HTTP/1.1\r\n"
@@ -921,7 +921,7 @@ check("...and 80 is not", not _pc.tls_opaque(80))
 
 # The tap must give up on a connection that is not HTTP rather than
 # buffering ciphertext on the chance it becomes a request.
-from app.proxyserver import Tap  # noqa: E402
+from app.proxyserver import Tap
 
 _t = Tap(1, "app.acme.example", 443)
 _t.client(b"\x16\x03\x01\x02\x00" + b"\xab" * 500)
@@ -941,12 +941,12 @@ print("\n-- the capture reaches the database --")
 # The writer, against a real session: scope, target creation and
 # dedupe are the parts that decide whether an afternoon of manual
 # testing is evidence or noise.
-import asyncio as _a2  # noqa: E402
+import asyncio as _a2
 
-from sqlalchemy import select as _sel2  # noqa: E402
+from sqlalchemy import select as _sel2
 
-from app.db import SessionLocal as _S2  # noqa: E402
-from app.models import (  # noqa: E402
+from app.db import SessionLocal as _S2
+from app.models import (
     Project as _Proj,
 )
 from app.models import (
@@ -1027,9 +1027,9 @@ check("a host outside the scope list is NOT written, even though the "
 # The operator's ask: Oddjob must keep visibility into what goes
 # through the proxy. For HTTPS that is metadata only -- so the
 # metadata has to be there: how long, how much, and the TLS name.
-import time as _time  # noqa: E402
+import time as _time
 
-from app import tlssni as _sni  # noqa: E402
+from app import tlssni as _sni
 
 
 def _client_hello(name):
@@ -1097,12 +1097,12 @@ check("the name is lowercased and has no trailing dot",
 
 
 print("\n== an allowed connection is measured when it closes ==")
-from app import proxyhub as _phub  # noqa: E402
-from app.models import Agent as _Agent  # noqa: E402
-from app.models import Project as _P3  # noqa: E402
-from app.models import ProjectScope as _Sc3  # noqa: E402
-from app.models import ProxyGrant as _PG  # noqa: E402
-from app.proxytunnel import OPEN as _OPEN  # noqa: E402
+from app import proxyhub as _phub
+from app.models import Agent as _Agent
+from app.models import Project as _P3
+from app.models import ProjectScope as _Sc3
+from app.models import ProxyGrant as _PG
+from app.proxytunnel import OPEN as _OPEN
 
 _VIS = {}
 
@@ -1301,9 +1301,9 @@ check("...and no session is held open across the relay",
 
 
 print("\n== the connection log, over the API ==")
-import json as _json  # noqa: E402
-import urllib.error as _ue  # noqa: E402
-import urllib.request as _ur  # noqa: E402
+import json as _json
+import urllib.error as _ue
+import urllib.request as _ur
 
 _BASE = _os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 
@@ -1515,7 +1515,7 @@ check("concurrent connections from two Ghosts cannot overrun a shared asset cap"
       _st == 200 and sorted(_decisions) == sorted([socks.NET_UNREACHABLE, socks.NOT_ALLOWED]),
       _decisions)
 
-from urllib.parse import urlencode as _urlencode  # noqa: E402
+from urllib.parse import urlencode as _urlencode
 
 _first_st, _first = _call(f"{_TRAFFIC}?project=SOCKV&limit=1", token=_tok["admin"])
 _code, _, _ = _aio.run(_relay_once("app.acme.example", 443, (_h2,)))

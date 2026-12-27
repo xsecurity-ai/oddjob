@@ -62,11 +62,11 @@ def call(p, m="GET", b=None, token=None, key=None, raw=False):
             return e.code, data[:300]
 
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app import secretvalidate  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app import secretvalidate
+from app.db import SessionLocal
+from app.models import (
     AgentTask,
     AuditEvent,
     FindingSecret,
@@ -312,7 +312,7 @@ check("a re-import that validated again wins", newer is False)
 check("no verdict, nothing to keep", none is False)
 
 print("\n--- one display name per kind of credential (secretdetector) ---")
-from app import secretdetector as sd  # noqa: E402
+from app import secretdetector as sd
 
 C = sd.canonical_detector
 check("the JWT trio collapse to one name",

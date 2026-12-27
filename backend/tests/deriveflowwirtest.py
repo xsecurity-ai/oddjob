@@ -29,7 +29,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app import credsession, deriveflow, recordertrace  # noqa: E402
+from app import credsession, deriveflow, recordertrace
 
 ORIGIN = "https://app.acme.example"
 passed = 0

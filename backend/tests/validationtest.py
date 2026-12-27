@@ -71,14 +71,14 @@ call("/api/projects", "POST", {"code": "VAL", "name": "Validation"}, token=admin
 call("/api/projects/VAL/scope", "POST", {"lines": ["app.acme.example"]},
      token=admin)
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app import holding, pocapproval, pocscript, redact, secretcrypto, toolrun  # noqa: E402
-from app.agent import pocbuild, providers, triage, validator  # noqa: E402
-from app.agent.tools import build  # noqa: E402
-from app.agent.tools import run as run_tool  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app import holding, pocapproval, pocscript, redact, secretcrypto, toolrun
+from app.agent import pocbuild, providers, triage, validator
+from app.agent.tools import build
+from app.agent.tools import run as run_tool
+from app.db import SessionLocal
+from app.models import (
     Agent,
     AgentSession,
     AgentTask,
@@ -90,8 +90,8 @@ from app.models import (  # noqa: E402
     User,
     Vuln,
 )
-from app.routers.agents import _script_refusal  # noqa: E402
-from app.vulnquery import upsert_vuln  # noqa: E402
+from app.routers.agents import _script_refusal
+from app.vulnquery import upsert_vuln
 
 SCRIPT = "#!/usr/bin/env bash\ncurl -s \"$POC_URL\" >/dev/null || exit 2\nexit 0\n"
 #: What the fake model answers, by which prompt it was given.

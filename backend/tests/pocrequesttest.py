@@ -75,12 +75,12 @@ for host, title, sev in FINDINGS:
     call("/api/vulns?project=PRQ", "POST",
          {"host": host, "title": title, "severity": sev}, token=admin)
 
-from datetime import UTC, datetime  # noqa: E402
+from datetime import UTC, datetime
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import Agent, Poc, Project, Target, Vuln  # noqa: E402
+from app.db import SessionLocal
+from app.models import Agent, Poc, Project, Target, Vuln
 
 #: Not shaped like any real key — the secrets hook refuses a committed
 #: credential, and a fixture that looks like one is what it is for.

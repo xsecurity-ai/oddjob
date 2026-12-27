@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from app.agent.pocbuild import Rejected, judgement, parse  # noqa: E402
+from app.agent.pocbuild import Rejected, judgement, parse
 
 passed = failed = 0
 

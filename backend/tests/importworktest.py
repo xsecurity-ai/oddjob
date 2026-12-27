@@ -101,13 +101,13 @@ check("and was not deferred", imp.get("deferred") is not True, str(imp)[:120])
 
 # Everything below drives the worker and the lock in this process against
 # the same database the server just wrote to.
-import asyncio  # noqa: E402
+import asyncio
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app import importwork  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import Agent, AgentTask, Project, Target  # noqa: E402
+from app import importwork
+from app.db import SessionLocal
+from app.models import Agent, AgentTask, Project, Target
 
 
 async def lock_sheds():
