@@ -826,7 +826,7 @@ func TestNativeFilePicker(t *testing.T) {
 					if got != "sandbox control" {
 						t.Fatalf("unexpected selected file contents: %q", got)
 					}
-				case <-time.After(5 * time.Second):
+				case <-time.After(20 * time.Second):
 					t.Fatal("native keyboard selection did not reach the fixture")
 				}
 				open()

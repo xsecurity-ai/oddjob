@@ -543,12 +543,26 @@ func (g *guard) recheck(ctx context.Context) {
 			sizes[a.size] = true
 		}
 	}
+	// Workers finish out of order: answers asked for before the change can
+	// arrive among the first ones after it, at most one from each other worker.
+	late := g.threads - 1
+	for i := len(g.hits) - 1; i >= 0; i-- {
+		a := g.hits[i]
+		if a.seq >= start {
+			continue
+		}
+		between := start - a.seq - 1
+		if between > late {
+			break
+		}
+		if a.shape() == now[0].shape() && sizes[a.size] {
+			late -= between
+			drop[a], start = true, a.seq
+		}
+	}
 	kept := g.hits[:0]
 	for _, a := range g.hits {
-		// Workers finish out of order, so a few land before the streak.
-		early := a.seq < start && a.seq >= start-g.threads &&
-			a.shape() == now[0].shape() && sizes[a.size]
-		if !drop[a] && !early {
+		if !drop[a] {
 			kept = append(kept, a)
 		}
 	}

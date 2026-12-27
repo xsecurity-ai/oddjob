@@ -328,6 +328,37 @@ func TestGobusterStopsWhenTheSiteTurns(t *testing.T) {
 	}
 }
 
+// Answers asked for before the change arrive among the refusals after it.
+func TestALateAnswerDoesNotKeepRefusals(t *testing.T) {
+	is := func(name string, status int) *answer {
+		body := map[int]string{200: "The admin console", 403: "Blocked by policy"}[status]
+		return &answer{name: name, full: name, stem: name, status: status, size: int64(len(body)), body: body}
+	}
+	stopped := false
+	g := &guard{threads: 4, stop: func() { stopped = true },
+		absent: func(status int) bool { return status == http.StatusNotFound },
+		fetch:  func(_ context.Context, name string) (*answer, error) { return is(name, 403), nil }}
+	see := func(status, n int) {
+		for range n {
+			g.observe(context.Background(), is(fmt.Sprintf("w%d", g.answered), status))
+		}
+	}
+	see(403, 1) // refused by itself, long before
+	see(404, 20)
+	see(403, 6)
+	see(200, 1)
+	see(403, 7)
+	see(404, 1)
+	see(403, recheckAfter)
+	var kept []string
+	for _, a := range g.hits {
+		kept = append(kept, a.name)
+	}
+	if !stopped || !slices.Equal(kept, []string{"w0", "w27"}) || g.stopped.after != 21 {
+		t.Errorf("stopped=%v kept=%v after=%+v", stopped, kept, g.stopped)
+	}
+}
+
 // A server that refuses one stretch of the list alike has not turned.
 func TestGobusterKeepsARunOfRefusals(t *testing.T) {
 	list := filler(60)
