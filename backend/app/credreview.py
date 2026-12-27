@@ -255,7 +255,7 @@ async def review(session, pr, job, *, user_id: int | None = None) -> dict:
     reply = None
     started = datetime.now(UTC)
     try:
-        async with jobs.slot(pr.id if pr else None, "triage",
+        async with jobs.slot(pr.id if pr and session is not None else None, "triage",
                              "Sign-in recording review") as slot:
             for provider, token, model, used, base_url, _cfg in chain:  # noqa: B007
                 args = (token, model, _SYSTEM, messages, [], _no_tools, 0)

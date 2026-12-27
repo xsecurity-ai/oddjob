@@ -143,8 +143,6 @@ async def _out(session: AsyncSession, user: User, rows: list[AgentJob]) -> list[
     codes = await names(Project, Project.code, [j.project_id for j in rows])
     hosts = await names(Target, Target.host, [j.target_id for j in rows])
     ghosts = await names(Agent, Agent.name, [j.agent_id for j in rows])
-    # A finding not yet published is hidden here as everywhere (app/holding.py).
-    published = await names(Vuln, Vuln.id, [j.vuln_id for j in rows])
     goals: dict[tuple[int, str], int] = {}
     leases: dict[int, list[LeaseOut]] = {}
     if ids:
@@ -164,9 +162,7 @@ async def _out(session: AsyncSession, user: User, rows: list[AgentJob]) -> list[
     out = []
     for j in rows:
         title = j.title
-        if j.vuln_id is not None and j.vuln_id not in published:
-            title = "A finding that is not published"
-        elif j.kind == "chat" and j.owner_id != user.id and not admin:
+        if j.kind == "chat" and j.owner_id != user.id and not admin:
             title = "Somebody's question"
         out.append(JobOut(
             id=j.id, project_code=codes.get(j.project_id, ""), type=j.kind,

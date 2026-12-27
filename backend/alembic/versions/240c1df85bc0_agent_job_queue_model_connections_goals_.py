@@ -75,6 +75,7 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['parent_id'], ['agent_jobs.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['project_id'], ['projects.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['target_id'], ['targets.id'], ondelete='SET NULL'),
+    sa.ForeignKeyConstraint(['vuln_id'], ['vulns.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_agent_jobs_agent_id'), 'agent_jobs', ['agent_id'], unique=False)
@@ -85,6 +86,7 @@ def upgrade() -> None:
     op.create_index('ix_agent_jobs_project_id_id', 'agent_jobs', ['project_id', 'id'], unique=False)
     op.create_index('ix_agent_jobs_status', 'agent_jobs', ['status', 'priority', 'queued_at'], unique=False)
     op.create_index(op.f('ix_agent_jobs_target_id'), 'agent_jobs', ['target_id'], unique=False)
+    op.create_index(op.f('ix_agent_jobs_vuln_id'), 'agent_jobs', ['vuln_id'], unique=False)
     op.create_table('job_goals',
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('project_id', sa.Integer(), nullable=False),
@@ -153,6 +155,7 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_job_goals_project_id'), table_name='job_goals')
     op.drop_index(op.f('ix_job_goals_job_id'), table_name='job_goals')
     op.drop_table('job_goals')
+    op.drop_index(op.f('ix_agent_jobs_vuln_id'), table_name='agent_jobs')
     op.drop_index(op.f('ix_agent_jobs_target_id'), table_name='agent_jobs')
     op.drop_index('ix_agent_jobs_status', table_name='agent_jobs')
     op.drop_index('ix_agent_jobs_project_id_id', table_name='agent_jobs')

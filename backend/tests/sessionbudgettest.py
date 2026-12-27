@@ -151,6 +151,10 @@ class FakeHttpx:
 
 providers.httpx = FakeHttpx()
 
+# A line forms once a project has more sessions than are started at once; two
+# is enough to see it with the sessions this suite has.
+sessions.MAX_RUNNING = 2
+
 PW = "Sup3rSecret!pw"
 call("/api/auth/setup", "POST", {"username": "root", "password": PW})
 ADMIN = call("/api/auth/login", "POST",
@@ -331,9 +335,11 @@ async def main():
     check("a call stays small, whatever was read before",
           max(r["sent"] // r["requests"] for r in rows) < 22_000, rows)
     offered = {t["function"]["name"] for t in MODEL.sent[0]["body"]["tools"]}
+    # Its job's goals, and putting itself to sleep, come with the queue.
+    own = {"mission_complete", "list_goals", "set_goal", "goal_met", "sleep"}
     check("a session is offered what testing one host takes",
-          offered == sessions.READ | sessions.WRITE | {"mission_complete"},
-          offered ^ (sessions.READ | sessions.WRITE | {"mission_complete"}))
+          offered == sessions.READ | sessions.WRITE | own,
+          offered ^ (sessions.READ | sessions.WRITE | own))
 
     print("== the last turn records ==")
     asked = MODEL.sent[0]["body"]["messages"][-1]["content"]

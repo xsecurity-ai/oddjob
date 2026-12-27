@@ -5994,7 +5994,8 @@ class AgentJob(Base, TimestampMixin):
     mission_id: Mapped[int | None] = mapped_column(
         ForeignKey("agent_missions.id", ondelete="CASCADE"), index=True)
     #: The finding a proof, validation or triage job is about.
-    vuln_id: Mapped[int | None] = mapped_column(Integer)
+    vuln_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulns.id", ondelete="SET NULL"), index=True)
     #: Whose rights the work runs with; null for the server's own workers.
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True)

@@ -286,7 +286,7 @@ async def _ask(job: _Job):
     args = (m.token, m.model, SYSTEM, [{"role": "user", "content": job.body}],
             [], _no_tools, 0)
     async with jobs.slot(job.project_id, "triage", f"CVSS vector, finding {job.vuln_id}",
-                         vuln_id=job.vuln_id) as slot:
+                         vuln_id=job.vuln_id, sessions=SessionLocal) as slot:
         started = datetime.now(UTC)
         reply = (await anthropic_chat(*args) if m.provider == "anthropic"
                  else await openai_chat(*args, base_url=m.base_url))

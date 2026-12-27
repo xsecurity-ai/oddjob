@@ -344,9 +344,9 @@ async def cancel_tree(session: AsyncSession, job: AgentJob, who: str) -> list[in
     return out
 
 
-async def beat(job_id: int) -> None:
+async def beat(job_id: int, sessions=None) -> None:
     """Keep a running job's slot and leases."""
-    async with SessionLocal() as s:
+    async with (sessions or SessionLocal)() as s:
         await s.execute(
             update(AgentJob).where(AgentJob.id == job_id, AgentJob.status == RUNNING)
             .values(lease_until=now() + RUN_LEASE))
@@ -410,7 +410,8 @@ SLOT_WAIT = 300.0
 
 @contextlib.asynccontextmanager
 async def slot(project_id: int | None, kind: str, title: str, *,
-               vuln_id: int | None = None, severity: str | None = None):
+               vuln_id: int | None = None, severity: str | None = None,
+               sessions=None):
     """Hold a slot around one model call, waiting for one if need be.
     Raises `NotYet` if it may not run at all: over a limit, cancelled, or no
     turn within `SLOT_WAIT`. Yields None for work that belongs to no project."""
@@ -419,7 +420,11 @@ async def slot(project_id: int | None, kind: str, title: str, *,
         return
     from .routers.settings import load_all
 
-    async with SessionLocal() as s:
+    sessions = sessions or SessionLocal
+    if vuln_id is not None:
+        # Never the finding's own title: it may be unpublished, or deleted.
+        title = f"Finding {vuln_id}"
+    async with sessions() as s:
         job = new(project_id, kind, title, vuln_id=vuln_id,
                   priority=CHAT_PRIORITY if kind == "chat"
                   else SEVERITY_PRIORITY.get(severity or "", 0))
@@ -451,7 +456,7 @@ async def slot(project_id: int | None, kind: str, title: str, *,
         ghost = job.agent_id
     await announce(code)
     ok, why = False, None
-    pulse = asyncio.create_task(heartbeat(job_id))
+    pulse = asyncio.create_task(heartbeat(job_id, sessions))
     try:
         async with running(job_id, ghost):
             yield job
@@ -461,7 +466,7 @@ async def slot(project_id: int | None, kind: str, title: str, *,
         raise
     finally:
         pulse.cancel()
-        async with SessionLocal() as s:
+        async with sessions() as s:
             row = await s.get(AgentJob, job_id)
             if row is not None and row.status == RUNNING:
                 await close(s, row, "completed" if ok else "failed", why)
@@ -643,11 +648,11 @@ async def end_chat(job_id: int, ok: bool, connection: str | None = None,
     await announce(code)
 
 
-async def heartbeat(job_id: int) -> None:
+async def heartbeat(job_id: int, sessions=None) -> None:
     """Run beside a long call, so its slot is not taken for abandoned."""
     while True:
         await asyncio.sleep(RUN_LEASE.total_seconds() / 4)
         try:
-            await beat(job_id)
+            await beat(job_id, sessions)
         except Exception:                                       # noqa: BLE001
             log.warning("job %s: heartbeat failed", job_id, exc_info=True)

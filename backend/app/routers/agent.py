@@ -383,6 +383,8 @@ DEFAULT_MODEL = {"anthropic": "claude-sonnet-5-5", "openai": "gpt-4o",
 async def _resolve(session: AsyncSession,
                    pr: Project | None) -> tuple[str, str, str, str, str | None, dict]:
     """The model work on `pr` runs on now: the head of its chain."""
+    if pr is None:
+        return await _configured(session, None)
     return (await _resolve_with_failover(session, pr))[0]
 
 
@@ -443,12 +445,14 @@ async def _resolve_with_failover(
     lets a project use different models on the same account without
     duplicating the token.
     """
+    if pr is None:
+        return [await _resolve(session, None)]
     # Get the default resolution (what _resolve would return).
     default_provider, default_token, default_model, default_source, default_base_url, cfg = \
         await _configured(session, pr)
 
     # A pin outranks profiles.
-    if not pr or pr.llm_connection_id is not None:
+    if pr.llm_connection_id is not None:
         return await llmroute.route(session, pr, (
             default_provider, default_token, default_model,
             default_source, default_base_url, cfg))
