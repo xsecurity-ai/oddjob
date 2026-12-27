@@ -10,12 +10,15 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 import asyncio  # noqa: E402
+import json  # noqa: E402
 
 from sqlalchemy import select  # noqa: E402
+from sqlalchemy.orm import selectinload  # noqa: E402
 
-from app import skillhints  # noqa: E402
+from app import skillhints, skillindex, skills  # noqa: E402
+from app.agent import tools, turnbudget, untrusted  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
-from app.models import Project, Service, Tag, Target, WebAddress  # noqa: E402
+from app.models import Project, Service, Tag, Target, User, WebAddress  # noqa: E402
 
 ok = fail = 0
 
@@ -37,8 +40,53 @@ async def hint_tags(s, target_id):
     return sorted(rows)
 
 
+async def read_whole(tool, slug):
+    """A skill as an unattended turn reads it: (text, was any of it cut)."""
+    text, n, cut = "", 1, False
+    while True:
+        raw = await tools.run(tool, {"slug": slug, "part": n},
+                              limit=turnbudget.RESULT_CHARS)
+        try:
+            got = json.loads(untrusted.unframe(raw))
+        except ValueError:
+            return text, True
+        if "instructions" not in got:
+            return f"{slug}: {got}", True
+        text += got["instructions"]
+        if "next" not in got:
+            return text, cut
+        n += 1
+
+
+async def long_skills(s):
+    print("== an unattended turn can read every skill to its end ==")
+    user = User(username="reader", password_hash="x")
+    s.add(user)
+    await s.commit()
+    user = (await s.execute(select(User).options(selectinload(User.groups)).where(
+        User.id == user.id))).scalar_one()
+    tool = next(t for t in tools.build(s, None, user, False) if t.name == "get_skill")
+    shipped = skills.load_all()
+    check("some need more than one part",
+          any(len(skillindex.parts(x.body)) > 1 for x in shipped))
+    bad = []
+    for x in shipped:
+        text, cut = await read_whole(tool, x.slug)
+        if cut or text != x.body:
+            bad.append((x.slug, text[:200] if cut else "differs"))
+    check("none is cut short", not bad, bad[:5])
+    raw = await tools.run(tool, {"slug": shipped[0].slug, "part": 99})
+    check("a part past the end is the last one",
+          json.loads(untrusted.unframe(raw))["instructions"]
+          == skillindex.parts(shipped[0].body)[-1])
+    check("one long line is still divided",
+          [len(x) for x in skillindex.parts("a" * 30_000)] == [12_000, 12_000, 6_000])
+
+
 async def main():
     async with SessionLocal() as s:
+        await long_skills(s)
+        await s.commit()
         pr = Project(code="HINTS", name="Hints")
         s.add(pr)
         await s.flush()
