@@ -48,7 +48,8 @@ yourself."""
 _GOAL = """You are a {role} of a team on an AI task. Do what the brief below asks and
 nothing beyond it, within the task's scope, rules of engagement and approvals.
 When done, or when you can do no more, call `mission_complete` with what you
-found, what you learned and what is still open.{planner}
+found, what you learned and what is still open. A long skill comes in parts:
+read every one (`get_skill` with `part`, following `next`) before acting on it.{planner}
 
 The task's goal, as a person set it:
 {goal}

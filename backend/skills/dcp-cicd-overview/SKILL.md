@@ -4,7 +4,7 @@ description: Identifies the CI provider and risky workflow settings, then points
 category: CI/CD
 keywords: [GitHub Actions, GitLab, Jenkins, OIDC, secrets]
 roe_tier: operator-go
-version: "1.0.0"
+version: "1.1.0"
 ---
 
 > Ported from Decepticon v2.2.2 (BitterSecurity, Apache-2.0) and modified for Oddjob. See LICENSE-THIRD-PARTY. Commands here are run by the operator from an authorised testing host: Ghosts run only their own task kinds. Record results in Oddjob (add_finding, add_logbook_entry). Stay inside scope and the rules of engagement.
@@ -21,6 +21,11 @@ Routing skill for attacks against build / deployment pipelines. Pipelines run at
 | **github-actions-injection** | `${{ }}` template injection via untrusted context (issue/PR title, body, branch name, commit message) into `run:` steps, `pull_request_target` + PR-head checkout, `GITHUB_TOKEN` permission abuse, artifact/cache poisoning, action pinning (tag vs SHA). | Target uses GitHub Actions and accepts external contributors. | get_skill("dcp-cicd-github-actions-injection") |
 | **self-hosted-runner-abuse** | Non-ephemeral runner persistence, fork-PR job execution on self-hosted, runner-label targeting, secret theft from runner env, lateral movement into internal network / cloud metadata. | Target advertises self-hosted runners (workflow `runs-on:` label or public job logs). | get_skill("dcp-cicd-self-hosted-runner-abuse") |
 | **cicd-secrets-exfil** | Extracting CI secrets / OIDC tokens: `echo` / `printenv` exfil, masking bypass (base64, char-split), OIDC -> cloud role assumption, `GITHUB_TOKEN` / `CI_JOB_TOKEN` scope abuse, cache / artifact secret leakage. | You already have code execution in a CI job; need to convert it into durable cloud / registry access. | get_skill("dcp-cicd-cicd-secrets-exfil") |
+| **ai-agents-in-ci** | An AI agent in a workflow that reads issues, comments or pull requests from strangers. | A workflow calls a coding or review agent. | get_skill("ai-agents-in-ci") |
+
+## Start by reading
+
+If the repository can be added to the project, do that first: `add_repository`, `pull_repository`, then `list_repository_files` for `.github/workflows` and `search_repository` for `.gitlab-ci.yml` or `Jenkinsfile`. Reading files needs no traffic to the pipeline and answers most of the table below. Only a person opens a pull request, issue or comment on a real repository.
 
 ## Provider fingerprinting
 

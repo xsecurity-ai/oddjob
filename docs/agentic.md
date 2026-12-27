@@ -174,9 +174,9 @@ it is done, stopped or out of budget. Start one from the Chat page or
 
 | Limit | Default | Most |
 |---|---|---|
-| Turns | 10 | 50 |
-| Minutes | 120 | 1,440 |
-| Tokens | 500,000 | 5,000,000 |
+| Turns | 500 | 1,000 |
+| Minutes | 240 | 1,440 |
+| Tokens | No limit | No limit |
 
 A mission may do less than a chat. It queues discovery scans only, with hosts and
 ports and nothing else, so no plain `nmap` and no nuclei. It cannot sign in to
@@ -205,7 +205,7 @@ a session that tests that host further.
 - Everything goes out through a Ghost. With none online, the session waits.
 - There is one session for each host and port scan, and they take turns in [the
   AI work queue](ai-queue.md); up to ten are started at a time in a
-  project. Each may take 20 turns, 240 minutes and 500,000 tokens.
+  project. Each may take 20 turns, 240 minutes and 3,000,000 tokens.
 - nuclei runs leave out templates that try logins or overload a service.
 
 A grey robot icon beside a target's session icon, on **Targets**, and to the

@@ -31,13 +31,15 @@ from pydantic import (
     model_validator,
 )
 from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import assetversions, fingerprints
+from . import assetversions, fingerprints, heap
 from .assetnames import is_asset_product
 from .cooperate import Slicer
 from .models import KnownSoftware, Service, Target, WebAddress, WebAsset, utcnow
+from .softwarenorm import real_name
 from .targetshare import in_project
 from .webtargets import fence, settle
 
@@ -616,6 +618,8 @@ class FalseProduct:
     evidence: list[Evidence]
     #: The dossier without them, or None when nothing is left of it.
     left: Dossier | None
+    #: The product that a scanner's label means: they go there.
+    move_to: str | None = None
 
 
 def _file_name_only(e: Evidence, name: str) -> bool:
@@ -631,27 +635,126 @@ def _file_name_only(e: Evidence, name: str) -> bool:
                                 e.applies_to)
 
 
+def _list_only(e: Evidence, name: str) -> bool:
+    """Whether a "Service N" observation is of a list stored as one product.
+
+    On what it says itself, for a service that has changed since. What was
+    written after lists were split says `_SPLIT` and is of one product."""
+    lead = "Stored service product: "
+    if not (e.source.startswith("Service ") and e.detail.startswith(lead)):
+        return False
+    product = e.detail.removeprefix(lead).partition("\nReported version: ")[0]
+    return name_key(product) == name_key(name) and split_products(product) != [product]
+
+
+def _label_for(name: str) -> str | None:
+    """The product, when `name` is a scanner's label for one."""
+    if split_products(name) != [name] or name_key(real := real_name(name)) == name_key(name):
+        return None
+    return real
+
+
+@dataclass(frozen=True, slots=True)
+class _Rules:
+    """What makes an observation one of a false product."""
+    bad: frozenset[str]
+    listed: frozenset[str]
+    #: Also judge an observation on what it says itself.
+    every: bool
+
+    def reject(self, e: Evidence, name: str) -> bool:
+        return (e.source in self.bad
+                or (e.source in self.listed and not e.detail.startswith(_SPLIT))
+                or (self.every and (_file_name_only(e, name) or _list_only(e, name))))
+
+
+def _take(rid: int, revision: int, document: str, doc: Dossier, drop: list[Deployment],
+          junk: set[str], move_to: str | None) -> FalseProduct:
+    gone = {d.id for d in drop}
+    doc.deployments = [d for d in doc.deployments if d.id not in gone]
+    kept = {i for x in (*doc.deployments, *doc.attempts, *doc.fingerprints)
+            for i in x.evidence_ids}
+    lost = [e for e in doc.evidence if e.id not in kept and e.id in junk]
+    doc.evidence = [e for e in doc.evidence if e.id in kept or e.id not in junk]
+    return FalseProduct(rid, revision, document, drop, lost,
+                        None if _is_empty(doc) else doc, move_to)
+
+
+def _is_empty(doc: Dossier) -> bool:
+    return not (doc.deployments or doc.evidence or doc.attempts or doc.fingerprints
+                or doc.summary or doc.vendor or doc.components or doc.research_question
+                or doc.references or doc.completion_criteria or doc.sample)
+
+
+#: One in every deployment of a stored dossier, and nowhere else: a quote
+#: inside a string is escaped.
+_PER_DEPLOYMENT = '"unknowns":'
+_EVIDENCE = '"evidence":['
+_decode = json.JSONDecoder().raw_decode
+
+
+def _stored_evidence(document: str):
+    """The evidence of a stored dossier, without building the rest of it."""
+    at = document.find(_EVIDENCE)
+    while at >= 0:
+        items, at = _decode(document, at + len(_EVIDENCE) - 1)
+        yield from (e for e in items if isinstance(e, dict) and "claim" in e)
+        at = document.find(_EVIDENCE, at)
+
+
+def _judge(rid: int, revision: int, name: str, document: str,
+           rules: _Rules) -> FalseProduct | None:
+    """Pure CPU, for `dossier_cpu`."""
+    move_to = _label_for(name) if rules.every else None
+    # Most dossiers have nothing to lose, and this says so at a fraction of
+    # the time and memory that the model's ten thousand objects take.
+    if move_to is None and not any(rules.reject(Evidence.model_construct(**e), name)
+                                   for e in _stored_evidence(document)):
+        return None
+    doc = Dossier.model_validate_json(document)
+    junk = {e.id for e in doc.evidence if _pristine(e, doc.name)
+            and (move_to is not None or rules.reject(e, doc.name))}
+    by_id = {e.id: e for e in doc.evidence}
+    drop = [d for d in doc.deployments
+            if d.evidence_ids and set(d.evidence_ids) <= junk and _untouched(d)
+            and _as_imported(d, by_id)]
+    return _take(rid, revision, document, doc, drop, junk, move_to) if drop else None
+
+
+#: Dossiers with nothing to remove, as (id, revision, rules), with their number
+#: of deployments: not read again by the next preview, or by the next call of a
+#: cleanup that ran out of time.
+_NOTHING_MAX = 50_000
+_nothing: OrderedDict[tuple[int, int, int], int] = OrderedDict()
+#: Characters of documents read between two returns of freed memory.
+_TRIM_EVERY = 64 * 2**20
+
+
 async def false_products(session: AsyncSession, project_id: int, *,
-                         every: bool = False):
+                         every: bool = False, counted: dict[int, int] | None = None):
     """Yield a `FalseProduct` per dossier with something to remove. Reads only.
 
     Only deployments whose every piece of evidence is a rejected observation
-    and that nobody has worked on. `every` also reads the dossiers no stored
-    asset points at any more, which means parsing most of them."""
+    and that nobody has worked on. `every` is the reviewed cleanup: it also
+    judges observations whose asset or service is gone or has changed, and
+    scanner labels. An import by itself removes none of those. It reads every
+    dossier once, and `counted` gets the deployments of each."""
     bad: set[str] = set()
     listed: set[str] = set()
     names: set[str] = set()
     slicer = Slicer()
-    for aid, url, name, version, source in await session.execute(select(
+    async for aid, url, name, version, source in await session.stream(select(
             WebAsset.id, WebAsset.url, WebAsset.name, WebAsset.version,
             WebAsset.version_source,
-    ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None))):
+    ).where(WebAsset.project_id == project_id, WebAsset.name.is_not(None))
+            .execution_options(yield_per=2000)):
         await slicer.tick()
         if not assetversions.names_product(name, version, url, source):
             bad.add(f"Web asset {aid}")
             names.add(name_key(name))
-    for sid, product in await session.execute(select(Service.id, Service.product).join(
-            Target).where(in_project(project_id), Service.product.is_not(None))):
+    async for sid, product in await session.stream(select(Service.id, Service.product).join(
+            Target).where(in_project(project_id), Service.product.is_not(None))
+            .execution_options(yield_per=2000)):
         await slicer.tick()
         if product.strip() and not _names_something(product):
             bad.add(f"Service {sid}")
@@ -663,40 +766,95 @@ async def false_products(session: AsyncSession, project_id: int, *,
             names.update(name_key(n) for n in (product, *parts))
     if not (bad or listed or every):
         return
-    ids = {rid for rid, key in await session.execute(select(
-        KnownSoftware.id, KnownSoftware.name_key).where(
-        KnownSoftware.project_id == project_id)) if key in names}
-    if every:
-        ids.update((await session.execute(select(KnownSoftware.id).where(
-            KnownSoftware.project_id == project_id,
-            KnownSoftware.document.contains('"Web asset ')))).scalars())
-    for rid in sorted(ids):
-        await slicer.tick()
-        row = (await session.execute(select(KnownSoftware.revision, KnownSoftware.document)
-                                     .where(KnownSoftware.id == rid))).first()
-        if row is None:
+    ids = {r.id: r.revision for r in await session.execute(select(
+        KnownSoftware.id, KnownSoftware.name_key, KnownSoftware.revision)
+        .where(KnownSoftware.project_id == project_id)) if every or r.name_key in names}
+    rules = _Rules(frozenset(bad), frozenset(listed), every)
+    sig, read = hash((rules.bad, rules.listed, every)), 0
+    try:
+        for rid in sorted(ids):
+            await slicer.tick()
+            known = _nothing.get((rid, ids[rid], sig))
+            if known is not None:
+                if counted is not None:
+                    counted[rid] = known
+                continue
+            row = (await session.execute(select(
+                KnownSoftware.revision, KnownSoftware.name, KnownSoftware.document)
+                .where(KnownSoftware.id == rid))).first()
+            if row is None:
+                continue
+            read += len(row.document)
+            f = await dossier_cpu(_judge, rid, row.revision, row.name, row.document, rules)
+            deployments = row.document.count(_PER_DEPLOYMENT)
+            if counted is not None:
+                counted[rid] = deployments
+            if f is None:
+                _nothing[(rid, row.revision, sig)] = deployments
+                while len(_nothing) > _NOTHING_MAX:
+                    _nothing.popitem(last=False)
+            del row
+            if f is not None:
+                yield f
+                del f
+            if read > _TRIM_EVERY:
+                heap.trim()
+                read = 0
+    finally:
+        if read > _TRIM_EVERY // 8:
+            heap.trim()
+
+
+async def move_label(session: AsyncSession, project_id: int, f: FalseProduct
+                     ) -> tuple[FalseProduct | None, dict]:
+    """Give the product that a label means what the label's row has.
+
+    -> (`f`, less what found no room there; what was added). An endpoint that
+    the product has already is not added. In the caller's transaction, before
+    `remove_false_product`."""
+    key = name_key(f.move_to)
+    _doc, blank = await revalidate(Dossier(name=f.move_to))
+    await session.execute(insert(KnownSoftware).values(
+        project_id=project_id, name=f.move_to, name_key=key, document=blank, revision=1)
+        .on_conflict_do_nothing(index_elements=["project_id", "name_key"]))
+    row = (await session.execute(select(KnownSoftware.id, KnownSoftware.document).where(
+        KnownSoftware.project_id == project_id, KnownSoftware.name_key == key)
+        .with_for_update())).one()
+    doc = await parse_dossier(row.document)
+    have = {d.endpoint for d in doc.deployments}
+    seen = {e.id for e in doc.evidence}
+    by_id = {e.id: e for e in f.evidence}
+    old = json.loads(f.document)["name"]
+    stay: set[str] = set()
+    moved: dict = {"to": doc.name, "deployments": [], "evidence": []}
+    for d in f.drop:
+        if d.endpoint in have:
             continue
-        doc = await parse_dossier(row.document)
-        junk = {e.id for e in doc.evidence if _pristine(e, doc.name) and (
-            e.source in bad or (every and _file_name_only(e, doc.name))
-            or (e.source in listed and not e.detail.startswith(_SPLIT)))}
-        by_id = {e.id: e for e in doc.evidence}
-        drop = [d for d in doc.deployments
-                if d.evidence_ids and set(d.evidence_ids) <= junk and _untouched(d)
-                and _as_imported(d, by_id)]
+        of = [by_id[i] for i in d.evidence_ids if i in by_id]
+        # Evidence that something else on the label's row still points to.
+        if len(of) < len(d.evidence_ids) or max(
+                len(doc.evidence) + len(of), len(doc.deployments) + 1) > _OBSERVATION_LIST_CAP:
+            stay.add(d.id)
+            continue
+        for e in of:
+            version = e.claim.removeprefix(f"Reported {old}; version ").partition(
+                ". Not independently verified.")[0]
+            if add_observation(doc, e.applies_to, None if version == "unknown" else version,
+                               e.source, e.recorded_at, e.detail, seen_ev=seen):
+                moved["evidence"].append(e.id)
+        moved["deployments"].append(d.id)
+    if moved["deployments"]:
+        _doc, document = await revalidate(doc)
+        await session.execute(update(KnownSoftware).where(KnownSoftware.id == row.id).values(
+            document=document, revision=KnownSoftware.revision + 1, updated_at=utcnow())
+            .execution_options(synchronize_session=False))
+    if stay:
+        drop = [d for d in f.drop if d.id not in stay]
         if not drop:
-            continue
-        gone = {d.id for d in drop}
-        doc.deployments = [d for d in doc.deployments if d.id not in gone]
-        kept = {i for x in (*doc.deployments, *doc.attempts, *doc.fingerprints)
-                for i in x.evidence_ids}
-        lost = [e for e in doc.evidence if e.id not in kept and e.id in junk]
-        doc.evidence = [e for e in doc.evidence if e.id in kept or e.id not in junk]
-        empty = not (doc.deployments or doc.evidence or doc.attempts or doc.fingerprints
-                     or doc.summary or doc.vendor or doc.components or doc.research_question
-                     or doc.references or doc.completion_criteria or doc.sample)
-        yield FalseProduct(rid, row.revision, row.document, drop, lost,
-                           None if empty else doc)
+            return None, moved
+        f = _take(f.id, f.revision, f.document, await parse_dossier(f.document), drop,
+                  {i for d in drop for i in d.evidence_ids}, f.move_to)
+    return f, moved
 
 
 async def remove_false_product(session: AsyncSession, f: FalseProduct) -> bool:
@@ -744,7 +902,7 @@ async def service_observations(session: AsyncSession, project_id: int):
         endpoint = f"{host}:{port}/{protocol}"
         names = split_products(product)
         listed = names != [product]
-        for name in names:
+        for name in dict.fromkeys(real_name(n) for n in names):
             # One version for a list belongs to one of them, and nothing
             # says which: it is quoted as evidence and claimed by none.
             yield Observation(
@@ -784,7 +942,7 @@ def web_row_observations(wid: int, url: str, raw: str | None, sources: str | Non
     host, port = url_host_port(url)
     for name, version, source, detail, label in detections(wid, extra, sources):
         explained.add(label)
-        out.append(Observation(name, url, version, source, observed, detail,
+        out.append(Observation(real_name(name), url, version, source, observed, detail,
                                kind="nuclei" if source.startswith("Nuclei") else "rule",
                                host=host, port=port))
     if not raw:
@@ -803,7 +961,7 @@ def web_row_observations(wid: int, url: str, raw: str | None, sources: str | Non
         name, sep, version = label.rpartition(":")
         if not sep or not version[:1].isdigit():
             name, version = label, ""
-        out.append(Observation(name, url, version, f"Web exchange {wid}", observed, (
+        out.append(Observation(real_name(name), url, version, f"Web exchange {wid}", observed, (
             f"Technology label: {label}\nSource: {sources or 'not recorded'}"),
             kind="tech", host=host, port=port))
     return out
@@ -964,6 +1122,10 @@ async def retract_versions(session: AsyncSession, project_id: int,
 
 class InventoryConflict(Exception):
     """A dossier changed while inventory was being merged into it."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def _revalidate(d: Dossier) -> tuple[Dossier, str]:

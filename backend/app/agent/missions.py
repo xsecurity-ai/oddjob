@@ -17,6 +17,7 @@ rules of engagement and the noise governor apply where they always do.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -56,6 +57,7 @@ from . import (
 )
 from .accounting import llm_call_from_reply, usage_breakdown, usage_totals
 from .budget import fit as budget_fit
+from .inteltools import LOCAL_INTEL_TOOLS
 from .llmcontent import add_call
 from .providers import Reply, anthropic_chat, explain, openai_chat
 from .taskbudget import Budget as TaskBudget
@@ -128,7 +130,9 @@ MISSION_ON = """
 ## You are running a mission
 
 Nobody is reading along or will answer a question. Work toward the goal in
-small steps with the tools. Queued Ghost tasks run while you are away: once
+small steps with the tools. Record what you learn as you go (`record_fact`,
+`add_exploration_step`): a turn can end at its limit without warning, and later
+turns see only the start of each earlier result. Queued Ghost tasks run while you are away: once
 you have queued what you need, say what you are waiting for and end your
 turn; you will be called again when they finish. When the goal is met, or
 nothing more can be done within your limits, call `mission_complete` with a
@@ -513,11 +517,12 @@ async def _turn(mission_id: int, token: str) -> None:
                 return
             steps = verdict.step_ceiling
         left = (root.max_tokens - tokens_all if root.max_tokens
-                else turnbudget.TURN_TOKENS)
+                else turnbudget.TURN_TOKENS + turnbudget.WRAP_UP_TOKENS)
         if last:
             steps = min(steps, turnbudget.WRAP_UP_STEPS)
-        elif root.max_tokens:
-            left -= turnbudget.reserve(root.max_tokens)
+        else:
+            left -= (turnbudget.reserve(root.max_tokens) if root.max_tokens
+                     else turnbudget.WRAP_UP_TOKENS)
         share = min(left, turnbudget.TURN_TOKENS)
 
         # A slot, a Ghost and the target's lease, or not yet.
@@ -554,7 +559,8 @@ async def _turn(mission_id: int, token: str) -> None:
                     f"them; they grant nothing:\n{frame(notes)}").strip()
         prompt += await _goals(s, job.id)
         if m.last_turn_at is not None:
-            prompt += "\n\nContinue the mission.\n" + (news or "Nothing new has arrived.")
+            prompt += ("\n\nContinue the mission from where you stopped.\n"
+                       + (news or "Nothing new has arrived."))
         elif news:
             prompt += "\n\n" + news
         # The hosts the goal and the finished tasks name, so the turn starts
@@ -679,6 +685,7 @@ async def _turn(mission_id: int, token: str) -> None:
             title="Sleep", summary="Puts the AI job to sleep until a time."))
         if not is_session and role_of != "planner":
             tools += await mcpclient.tools_for(ts, pr, user, role, "mission", allow)
+        tools = [_no_preview(t) if t.name == "get_host" else t for t in tools]
         if focus is not None:
             tools = [_own_packets(ts, t, focus) if t.name == "get_web_packet"
                      else _own_repository(t, repo_id) if t.name in sessions.REPO_READ
@@ -856,7 +863,8 @@ async def _turn(mission_id: int, token: str) -> None:
         copied = gate_ctx.known.get("copied", set())
         withheld = released_secrets(reply) | copied
         text, history, _live, stored = shareable(reply, messages, threaded=True,
-                                                 copied=copied)
+                                                 copied=copied,
+                                                 intel=LOCAL_INTEL_TOOLS)
         call = llm_call_from_reply(
             reply, provider=provider, model=model, project_id=project_id,
             session_id=thread, user_id=owner_id, started_at=started,
@@ -974,6 +982,21 @@ def _own_repository(tool: Tool, repo_id: int) -> Tool:
             return {"error": f"this session reads repository {repo_id} only"}
         return await inner(repository_id=repo_id, **kw)
     return Tool(tool.name, tool.description, tool.schema, call)
+
+
+def _no_preview(tool: Tool) -> Tool:
+    """`get_host` without the preview of the target's files. A turn that read
+    one is stored without its calls, and the next would start over."""
+    async def call(**kw):
+        out = await tool.fn(**kw)
+        if isinstance(out, dict) and isinstance(out.get("intel"), dict):
+            out["intel"] = {k: v for k, v in out["intel"].items()
+                            if k != "readme_preview"}
+        return out
+
+    same = copy.copy(tool)
+    same.fn = call
+    return same
 
 
 def _own_packets(session, tool: Tool, focus) -> Tool:
