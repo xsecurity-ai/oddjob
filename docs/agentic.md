@@ -20,12 +20,12 @@ instead, see [MCP](mcp.md).
 | You want | Use | It starts when |
 |---|---|---|
 | An answer, or one task done | [Chat](#chat), in the app or [Slack](reference-agent.md#answering-in-slack) | you ask |
-| A goal worked on unattended | [A mission](#missions) | someone starts one |
+| A goal worked on unattended, on a project, a target or one service | [A task](#tasks) | someone starts one |
 | Each host tested after its scans | [Agentic testing sessions](#agentic-testing-sessions) | a standing order is on |
 | Remediation, CVSS vectors and vendors filled in | Background workers, in Site Config | a finding or product lacks one |
 | A plan across the top hosts | [Skills and campaigns](#skills-and-campaigns) | you ask |
 
-Everything is under **AI** in the sidebar: Tasks, Sessions, Waiting Approvals,
+Everything is under **AI** in the sidebar: Tasks, Waiting Approvals,
 Approval Rules, Lineage (how each finding came about), Coverage (what has not been
 looked at), Chat, Skills and Tools.
 
@@ -138,8 +138,8 @@ can do that:
 |---|---|
 | **Turbo**, on one chat | Every tool offered in that chat, **deletes and admin changes included**. One turned on before Require Approval existed does not cover these until it is turned on again. |
 | **Skip approvals**, on an API key (Profile) | Every MCP tool the key's owner may use, **deletes and admin changes included**. |
-| **Auto-approve agentic testing**, on a project | What a session does to its target. Not the edit and delete tools. |
-| **Let sessions edit and delete records**, on a project | Editing and deleting what is recorded about targets, in those sessions. |
+| **Auto-approve agentic testing**, on a project | What a task on a target does to it. Not the edit and delete tools. |
+| **Let these tasks edit and delete records**, on a project | Editing and deleting what is recorded about targets, in tasks on a target. |
 
 They never skip the preview, your role, the project boundary or, in the agent, a
 `deny` rule, and
@@ -166,11 +166,18 @@ until you confirm. It creates one task per host.
 Each target also has one lasting session. Open it from the target, and the next
 person carries on where you stopped.
 
-## Missions
+## Tasks
 
-A mission is a goal the agent works at by itself, in its own thread. It runs until
-it is done, stopped or out of budget. Start one from the Chat page or
-`POST /api/agent/missions`. A project can have one at a time.
+A task is a goal the agent works at by itself, in its own thread, until it is
+done, stopped or out of budget. **AI → Tasks** lists every one, with its scope,
+who or what started it, its status and place in line, turns, tokens and findings.
+Open one for its agents, findings, targets, approvals and report. **All AI work**
+on the same page is the whole queue, chats included.
+
+| Scope | Started by |
+|---|---|
+| Project | **New task**, the Chat page or `POST /api/agent/missions`. One at a time in a project. |
+| A target, or one service on it | The robot icon, or the Agentic testing standing order |
 
 | Limit | Default | Most |
 |---|---|---|
@@ -178,10 +185,10 @@ it is done, stopped or out of budget. Start one from the Chat page or
 | Minutes | 240 | 1,440 |
 | Tokens | No limit | No limit |
 
-A mission may do less than a chat. It queues discovery scans only, with hosts and
-ports and nothing else, so no plain `nmap` and no nuclei. It cannot sign in to
-anything, replay requests, run proofs or read captured traffic, and it pauses when
-an action needs approval.
+A task across a project may do less than a chat. It queues discovery scans only,
+with hosts and ports and nothing else, so no plain `nmap` and no nuclei. It cannot
+sign in to anything, replay requests, run proofs or read captured traffic, and it
+pauses when an action needs approval.
 
 ## A task as a team
 
@@ -201,45 +208,63 @@ you can write to it.
 - What one agent writes reaches another marked as data. A helper reports
   findings, facts and open questions; treat them as claims until shown.
 
-## Agentic testing sessions
+## Tasks on a target
 
-Turn on **Standing orders → Agentic testing** (`agentic_testing`). When a host's
-port scan, and for a web host its web and nuclei scans, are finished, and
-something on it is open, Oddjob opens
-a session that tests that host further.
+The robot icon beside a target, on **Targets** and on the target's own page, starts
+a task on that host. Beside a service it starts one on that service alone. Edit the
+goal and the limits, then **Start**. If one is already open there, the icon is lit
+and opens it. A project admin turns this on first, under **Standing orders →
+Agentic testing** (`agentic_testing`); the icon takes them there.
 
-- Starting a session waits for approval. So do hand-written requests, nuclei and
+- The goal guides the task and widens nothing. The host or service it is held to,
+  its tools and its approvals are the same whatever the goal says.
+- Its scans must have finished, as for one that the standing order starts.
+- It goes over the target in **passes**, five unless you say otherwise. Each asks
+  for something else: what is known and obvious, what was skipped, other techniques
+  for leads that failed, chains and logic, and last a challenge to every "nothing
+  found". It ends sooner when a limit is reached, when somebody stops it, when
+  nothing on the target can be reached, or when two passes in a row do nothing new.
+  A pass that did nothing new does not count.
+
+### Agentic testing sessions
+
+With the standing order on, Oddjob starts a task on each host by itself once the
+host's port scan, and for a web host its web and nuclei scans, are finished and
+something on it is open. The API and the MCP tools call a task on a target an
+agentic session.
+
+- Starting one waits for approval. So do hand-written requests, nuclei and
   fuzzing.
 - **Auto-approve agentic testing** (`agentic_auto_approve`) skips that wait. It
-  covers everything a session would ask about, proof scripts and hosts shared
+  covers everything such a task would ask about, proof scripts and hosts shared
   with another project included. It does not widen scope, rules, deny rules or
-  budgets, and refusals still refuse: see
+  budgets. Refusals still refuse: see
   [what a model may not do](reference-agent.md#the-server-stops-it).
-- With it off, a held call pauses the session until a person decides.
-- **Let sessions edit and delete records** (`agentic_auto_edit`) is separate and
-  off by default. With it on, a session with auto-approve may also change and
+- With it off, a held call pauses the task until a person decides.
+- **Let these tasks edit and delete records** (`agentic_auto_edit`) is separate and
+  off by default. With it on, a task with auto-approve may also change and
   delete what is recorded about targets. It never covers users, Ghosts, scope or
   settings. Turning auto-approve off turns it off.
-- Everything goes out through a Ghost. With none online, the session waits.
-- There is one session for each host and port scan, and they take turns in [the
-  AI work queue](ai-queue.md); up to ten are started at a time in a
-  project. Each may take 20 turns, 240 minutes and 3,000,000 tokens.
+- Everything goes out through a Ghost. With none online, the task waits.
+- The standing order starts one for each host and port scan, with one pass, 20
+  turns, 240 minutes and 3,000,000 tokens. They take turns in [the AI work
+  queue](ai-queue.md); up to ten are started at a time in a project.
 - nuclei runs leave out templates that try logins or overload a service.
-
-A grey robot icon beside a target's session icon, on **Targets**, and to the
-left of the host column on **Services**, starts one by hand instead of
-waiting for the standing order: the Targets icon on everything known about
-the whole host, the Services icon confined to that one service. A manual
-start goes through the same approval gate as an automatic one, and the icon
-lights up and opens the running or queued session instead of starting a
-second one while its scope -- the whole host, or that one service -- already
-has one open. If a host or service's session ends before it does much, the
-standing order's own retry (and the next manual start on that scope) takes
-over the same scan generation and stays confined to the scope that session
-was: a retry of a service-scoped session never widens to the whole host.
+- One that ends before it does much does not count its target as tested. The
+  standing order tries once more, on the same host or service.
 
 Routes and roles are in the
 [reference](reference-agent.md#agentic-testing-sessions).
+
+### Approvals for one task
+
+**AI → Waiting Approvals** shows which task asks, and its scope; filter by task
+there. The task's own **Approvals** tab also lists what was decided. **Allow for
+this task** approves a call and lets that task make calls with the same tool, or
+the same kind of Ghost task, without asking again until the task ends. It is listed
+under **AI → Approval Rules**. A rule that refuses always wins over it, and it
+covers nothing that is refused outright. Only a signed-in person who may approve
+the call can make one.
 
 ## The queue
 
@@ -272,7 +297,7 @@ A campaign matches skills to the highest-ranked hosts:
 | "No provider" or an authentication error | **Site Config → Agent**: the provider, and the token for that provider |
 | It answers but never looks anything up | The model does not support tool calls |
 | It says it cannot change data | `agent.allow_writes`, then your role on the project |
-| A session or mission is stuck | **AI → Waiting Approvals**, then whether a Ghost is online |
+| A task is stuck | **AI → Waiting Approvals**, then whether a Ghost is online |
 | It stopped halfway | `agent.max_steps` and the budgets |
 
 **AI → Tasks** shows what is running. **AI → Chat → Usage** lists every model call

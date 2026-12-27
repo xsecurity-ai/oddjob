@@ -9,16 +9,10 @@ import HeldIcon from '@mui/icons-material/PanToolOutlined'
 import PauseIcon from '@mui/icons-material/PauseCircleOutlined'
 import RunIcon from '@mui/icons-material/PlayCircleOutlined'
 import type { Job } from '../lib/api'
+import { JOB_STATUS } from '../lib/jobStatus'
 import { neon } from '../theme'
 
 type Status = Job['status']
-
-export const JOB_STATUS: Record<Status, string> = {
-  queued: 'Queued', running: 'Running', sleeping: 'Sleeping',
-  waiting_approval: 'Waiting approval', paused: 'Paused', completed: 'Completed',
-  failed: 'Failed', cancelled: 'Cancelled',
-}
-export const JOB_ENDED = new Set<Status>(['completed', 'failed', 'cancelled'])
 
 const ICON: Record<Status, SvgIconComponent> = {
   queued: QueuedIcon, running: RunIcon, sleeping: SleepIcon, waiting_approval: HeldIcon,

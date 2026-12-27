@@ -1412,11 +1412,21 @@ export interface AgentSessionBrief {
 }
 
 /** A pending or settled decision the interception/approval gate made. */
+/** The task an approval or a rule belongs to; null for neither. */
+export interface TaskRef {
+  task_id: number | null
+  /** The first line of its goal. */
+  task_name: string | null
+  /** "Project", a host, or host:port/protocol. */
+  task_scope: string | null
+  task_open: boolean | null
+}
+
 export interface WaitingApproval extends ApprovalRow {
   /** Null for a call made outside any project. */
   project_code: string | null
-  /** An agentic session, a task (mission), a chat thread, a call with no
-   *  thread (an MCP client's or Slack's), or a proof script. */
+  /** A task on one target (session) or across the project (mission), a
+   *  chat thread, a call with no thread (an MCP client's or Slack's), or a proof script. */
   source: 'session' | 'mission' | 'chat' | 'tool' | 'proof'
   source_id: number | null
   title: string | null
@@ -1430,8 +1440,12 @@ export interface NewApprovalRule {
   effect: 'require' | 'deny'
 }
 
-export interface ApprovalRule extends NewApprovalRule {
+export interface ApprovalRule extends TaskRef, Omit<NewApprovalRule, 'effect' | 'pattern_type'> {
   id: number
+  /** `allow`, matched by `tool`, is only ever for one task. */
+  effect: NewApprovalRule['effect'] | 'allow'
+  pattern_type: NewApprovalRule['pattern_type'] | 'tool'
+  scope: 'project' | 'site' | 'task'
   /** Null for a rule on every project. */
   project_code: string | null
   enabled: boolean
@@ -1441,64 +1455,7 @@ export interface ApprovalRule extends NewApprovalRule {
   created_by: string | null
 }
 
-export interface AgenticSession {
-  id: number
-  project_code: string
-  thread: number
-  target: string | null
-  /** Set when this session is confined to one service on the target,
-   *  rather than the whole host. */
-  service_id: number | null
-  service_port: number | null
-  service_protocol: string | null
-  status: string
-  reason: string | null
-  report: string | null
-  open: boolean
-  start_decided_by: string | null
-  start_decided_by_user: string | null
-  approvals_waiting: number
-  findings: number
-  ghost_tasks: number
-  turns_used: number
-  max_turns: number
-  /** Fresh input, output, and a tenth of what the provider had cached. */
-  tokens_used: number
-  max_tokens: number
-  tokens_total: number
-  /** 0 when the provider does not report it. */
-  tokens_cached: number
-  created_at: string
-  finished_at: string | null
-  /** For one in line; null otherwise. */
-  queue_position: number | null
-  queue_length: number | null
-  running_now: number | null
-  running_limit: number | null
-  started_at: string | null
-  last_turn_at: string | null
-  next_turn_at: string | null
-  in_turn: boolean
-  blocked_since: string | null
-  errors: number
-  last_error: string | null
-  last_error_at: string | null
-  /** It ended before it had done much: the host is not counted as tested. */
-  incomplete: boolean
-  retry_of: number | null
-  next_session: number | null
-}
-
-export interface AgenticSessionDetail extends AgenticSession {
-  journal: { at: string; status: string; reason: string | null }[]
-  decisions: {
-    id: number; tool_name: string; subject: string; status: string
-    decided_by: string | null; decided_by_user: string | null
-    decided_at: string | null
-  }[]
-}
-
-export interface ApprovalRow {
+export interface ApprovalRow extends TaskRef {
   id: number
   session_id: number | null
   tool_name: string
@@ -2832,7 +2789,8 @@ export interface Mission {
   id: number
   thread: number
   goal: string
-  status: 'running' | 'waiting' | 'paused' | 'done' | 'stopped' | 'exhausted' | 'failed'
+  status: 'proposed' | 'queued' | 'running' | 'waiting' | 'paused' | 'done' | 'stopped' | 'exhausted'
+    | 'failed' | 'denied'
   reason: string | null
   report: string | null
   active: boolean
@@ -2855,6 +2813,50 @@ export interface Mission {
   findings: number
   critical: number
   high: number
+  project_code: string
+  /** `mission` across the project, `session` on one target or service. */
+  kind: 'mission' | 'session'
+  target: string | null
+  service_port: number | null
+  service_protocol: string | null
+  /** "Project", a host, or host:port/protocol. */
+  scope: string
+  /** Not finished. `active` leaves out one that has not started. */
+  open: boolean
+  /** Its status as the AI work queue says it. */
+  state: Job['status']
+  /** Its place among queued work, when it is. */
+  queue_place: number | null
+  /** A person (`owner`) or the Agentic testing standing order. */
+  started_by: 'person' | 'standing_order'
+  passes: number
+  pass_no: number
+  approvals_waiting: number
+  /** Ended with so little done that its target does not count as tested. */
+  incomplete: boolean
+  retry_of: number | null
+  /** The next task on the same target or service. */
+  next_task: number | null
+  /** Who or what let a task on one target start. */
+  approved_by: string | null
+  /** When it got its place, for a task on one target. */
+  started_at: string | null
+  blocked_since: string | null
+  last_error: string | null
+  last_error_at: string | null
+}
+
+/** What a task on one target is started with. */
+export interface TargetTaskIn {
+  host: string
+  port?: number
+  protocol?: string
+  goal: string
+  max_turns: number
+  max_minutes: number
+  /** 0: no limit. */
+  max_tokens: number
+  passes: number
 }
 
 /** One AI job of a task. */
@@ -2914,6 +2916,8 @@ export interface MissionDetail extends Mission {
   }[]
   finding_list: { id: number; title: string; severity: string; host: string }[]
   found_hosts: string[]
+  /** Each pass that was ended. One that did nothing new was asked for again. */
+  pass_log: { n: number; summary: string; counted: boolean; at: string }[]
 }
 
 export interface MissionWarnings { automation: string[]; shared_targets: number }
@@ -3979,6 +3983,10 @@ export const api = {
   /** This project's recent agent missions, newest first. */
   missions: (project: string, limit?: number) =>
     req<Mission[]>('/api/agent/missions' + qs({ project, limit })),
+  /** Tasks across a project and on one target or service together, on one
+   *  project or every one you can see. Open ones first, then the newest. */
+  tasks: (opts: { project?: string | null; scope?: string; state?: string; only?: number }) =>
+    req<Mission[]>('/api/agent/missions/all' + qs({ ...opts, project: opts.project ?? undefined })),
   mission: (project: string, id: number) =>
     req<MissionDetail>(`/api/agent/missions/${id}` + qs({ project })),
   missionAgents: (project: string, id: number) =>
@@ -4007,6 +4015,9 @@ export const api = {
               | 'all' = 'pending') =>
     req<ApprovalRow[]>('/api/approvals' + qs({ project, status })),
   /** Everything waiting for a person, on every project you can see. */
+  /** What one task and its minions asked, decided or not, newest first. */
+  taskApprovals: (project: string, task: number) =>
+    req<ApprovalRow[]>('/api/approvals' + qs({ project, task, status: 'all', limit: 500 })),
   waitingApprovals: () => req<WaitingApproval[]>('/api/approvals/waiting'),
   waitingApprovalCount: () => req<{ count: number }>('/api/approvals/waiting/count'),
   /** Each id is checked against its own project; see `results`. */
@@ -4026,29 +4037,22 @@ export const api = {
       method: 'PATCH', body: JSON.stringify({ enabled }) }),
   deleteApprovalRule: (id: number) =>
     req<{ ok: boolean }>(`/api/approval-rules/${id}`, { method: 'DELETE' }),
-  agenticSessions: (project?: string | null) =>
-    req<AgenticSession[]>('/api/agentic-sessions' + qs({ project: project ?? undefined })),
-  /** Without a project, the session's own is used: a link from the
-   *  all-projects page carries only the id. */
-  agenticSession: (project: string | null, id: number) =>
-    req<AgenticSessionDetail>(`/api/agentic-sessions/${id}`
-      + qs({ project: project ?? undefined })),
-  /** Ask for a session on one host, or (with `port`) on one service of it.
-   *  Goes through the same approval gate as an automatic one -- a 409 means
-   *  it was refused outright (off, out of scope, scans not finished, one
-   *  of this scope already open), never that it is waiting. */
-  startAgenticSession: (project: string, host: string, port?: number, protocol?: string) =>
-    req<AgenticSession>('/api/agentic-sessions' + qs({ project }), {
-      method: 'POST', body: JSON.stringify({ host, port: port ?? null, protocol: protocol ?? 'tcp' }),
-    }),
-  stopAgenticSession: (project: string, id: number) =>
-    req<AgenticSession>(`/api/agentic-sessions/${id}/stop` + qs({ project }),
-      { method: 'POST', body: '{}' }),
+  /** Start a task on one host, or (with `port`) on one service of it. It
+   *  waits for the same approval as one the standing order opens -- a 409
+   *  means it was refused (off, out of scope, scans not finished, one of
+   *  this scope already open), never that it is waiting. */
+  startTargetTask: (project: string, body: TargetTaskIn) =>
+    req<{ id: number }>('/api/agentic-sessions' + qs({ project }),
+      { method: 'POST', body: JSON.stringify(body) }),
   /** Approve or deny a held action. Stamps it decided_by=human. */
   decideApproval: (project: string, id: number,
                    decision: 'approve' | 'deny', note?: string) =>
     req<ApprovalRow>(`/api/approvals/${id}/decide` + qs({ project }),
       { method: 'POST', body: JSON.stringify({ decision, note }) }),
+  /** Approve it, and let its task make calls like it until the task ends. */
+  allowForTask: (project: string, id: number) =>
+    req<ApprovalRow>(`/api/approvals/${id}/decide` + qs({ project }),
+      { method: 'POST', body: JSON.stringify({ decision: 'approve', for_task: true }) }),
   /** Turn a thread's auto-approve switch on or off. Per thread, and it
    *  never overrides a deny rule. */
   setTurbo: (project: string, thread: number, turbo: boolean) =>

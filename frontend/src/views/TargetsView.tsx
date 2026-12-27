@@ -49,7 +49,7 @@ import {
 } from '../lib/waf'
 import type { MarkedReachability } from '../lib/waf'
 import { WafSummary } from '../components/WafSummary'
-import { SessionLaunchButton, useAgenticSessionIndex } from '../components/SessionLaunchButton'
+import { TargetTaskButton, useOpenTasks } from '../components/TargetTaskButton'
 
 const HIDDEN_WAF_COLUMNS = { observed_waf: false, reachability: false }
 
@@ -184,7 +184,7 @@ export function TargetsView({ project }: { project: string | null }) {
   const { canWrite } = useAuth()
   const { open } = useHostModal()
   const writable = canWrite(project)
-  const agenticIndex = useAgenticSessionIndex(project)
+  const openTasks = useOpenTasks(project)
   const [tab, setTab] = useTab(TARGET_TABS, 'scope',
                                 useRouteParam('tab'))
   const [importing, setImporting] = useState(false)
@@ -540,7 +540,7 @@ export function TargetsView({ project }: { project: string | null }) {
       // Right beside the checkbox. The operator's own mark on the row;
       // the legend above the grid says what each color means here.
       // Wide enough for all FOUR controls — the color swatch, the
-      // agent-session icon, the agentic-testing-session icon and the
+      // agent-session icon, the AI-task robot and the
       // jailed-terminal icon. At 58 the cell (overflow: hidden) clipped
       // the terminal icon's right edge clean off, so it was present in
       // the DOM, rendered, and invisible: a control landed past the
@@ -565,14 +565,11 @@ export function TargetsView({ project }: { project: string | null }) {
                 <AutoAwesomeIcon sx={{ fontSize: 15 }} />
               </IconButton>
             </Tooltip>
-            {/* The agentic TESTING session: Oddjob's own agent working this
-                host unattended through a Ghost -- not the chat above, which
-                is a person driving the agent live. Only a "host" target
-                has one; a mobile app, a cloud resource or a repo has no
-                deterministic scan generation for the standing order (or
-                this button) to key a session off. */}
+            {/* An AI task on this host: the agent working it unattended
+                through a Ghost, not the chat above. Only for a "host"
+                target; nothing else has the scans it starts from. */}
             {r.kind === 'host' && (
-              <SessionLaunchButton index={agenticIndex} label={r.host}
+              <TargetTaskButton open={openTasks} label={r.host}
                 scope={{ project: r.project_code, host: r.host }} />
             )}
             {/* A jailed terminal confined to this one host, on EVERY host.
@@ -1017,7 +1014,7 @@ export function TargetsView({ project }: { project: string | null }) {
   // renders. `canWrite` and `open` come from contexts that memoise
   // their value — the memo is worthless if a dependency is rebuilt
   // every render, which is the trap when copying this pattern.
-  ], [agenticIndex, canWrite, enrolled, live.length, open, tab, widths.actions, widths.alive,
+  ], [openTasks, canWrite, enrolled, live.length, open, tab, widths.actions, widths.alive,
       project, selected, writable,
       widths.country, widths.ip, widths.kind, countryOptions,
       tagMap, tagOptions])

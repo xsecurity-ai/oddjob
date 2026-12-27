@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from ..models import (
     Agent,
     AgentJob,
     AgentMission,
+    ApprovalRule,
     JobGoal,
     Project,
     Target,
@@ -370,7 +371,12 @@ async def retry(job_id: int, user: User = Depends(require_person),
         if m.status == "denied":
             raise HTTPException(409, "it was refused; ask for a new one")
         now = datetime.now(UTC)
-        allowed = max(m.deadline - m.created_at, timedelta(minutes=30))
+        allowed = (timedelta(minutes=m.max_minutes) if m.max_minutes
+                   else max(m.deadline - m.created_at, timedelta(minutes=30)))
+        # What was allowed for the task ended with it.
+        await session.execute(
+            update(ApprovalRule).where(ApprovalRule.mission_id == m.id)
+            .values(enabled=False).execution_options(synchronize_session=False))
         m.status = "queued" if m.kind == "session" else "running"
         m.reason = m.finished_at = m.blocked_since = m.last_turn_at = None
         m.turns_used = m.tokens_used = m.errors = m.idle = 0

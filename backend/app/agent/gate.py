@@ -63,6 +63,12 @@ A pattern RE2 does not take, or a call longer than a rule is matched on, is
 neither a match nor a miss. The call waits for a person, and no kind of
 auto-approval releases it, because the rule may have been a deny.
 
+A RULE FOR ONE TASK
+-------------------
+Approving a call "for this task" leaves an `allow` rule for that tool (for a
+Ghost task, that kind) tied to the task. It answers what would wait, never what
+is refused, and only while the task is open and whoever made it may approve.
+
 TURBO DOES NOT OVERRIDE DENY
 ----------------------------
 `turbo` auto-approves what a `require` rule held, recording
@@ -89,7 +95,7 @@ from typing import Any
 import re2
 
 from .. import tooldefs
-from ..models import Approval, ApprovalRule
+from ..models import TASK_RULE_EFFECT, TASK_RULE_PATTERN, Approval, ApprovalRule
 from .inteltools import LOCAL_INTEL_TOOLS
 
 #: How long an approval of a Require Approval call waits to be used.
@@ -205,8 +211,17 @@ def _argv_tokens(pattern: str) -> list[str] | None:
     return toks
 
 
+def tool_pattern(tool_name: str, args: dict | None) -> str:
+    """What a rule for one task matches: the tool, and for a Ghost task its
+    kind. Read from the call itself, never from its text."""
+    kind = str((args or {}).get("kind") or "").strip().lower()
+    return f"{tool_name} {kind}" if tool_name == "task_ghost" and kind else tool_name
+
+
 def rule_problem(pattern_type: str, pattern: str) -> str | None:
     """Why a rule of this type cannot be evaluated at all, or None."""
+    if pattern_type == TASK_RULE_PATTERN:
+        return None if pattern else "the pattern is empty"
     if pattern_type == "string":
         return None if pattern else "the pattern is empty"
     if pattern_type == "argv_prefix":
@@ -407,6 +422,44 @@ class GateDecision:
     decided_by: str | None = None
 
 
+async def _task_allow(s, ctx: GateContext, tool_name: str, args: dict,
+                      min_role: str) -> ApprovalRule | None:
+    """The rule by which a person let this task make such calls, if it is
+    still open and they may still approve one."""
+    from sqlalchemy import select
+
+    from .. import jobs
+    from ..models import ROLE_ORDER, User
+    from ..security import effective_role, is_site_admin_member
+    from .sessions import OPEN
+
+    if ctx.session_id is None or ctx.project_id is None:
+        return None
+    rules = (await s.execute(
+        select(ApprovalRule).where(
+            ApprovalRule.enabled.is_(True), ApprovalRule.mission_id.is_not(None),
+            ApprovalRule.project_id == ctx.project_id,
+            ApprovalRule.effect == TASK_RULE_EFFECT,
+            ApprovalRule.pattern_type == TASK_RULE_PATTERN,
+            ApprovalRule.pattern == tool_pattern(tool_name, args))
+        .order_by(ApprovalRule.id))).scalars().all()
+    if not rules:
+        return None
+    task = await jobs.task_of(s, ctx.session_id)
+    if task is None or task.status not in OPEN:
+        return None
+    for r in rules:
+        user = (await s.get(User, r.created_by_id)
+                if r.mission_id == task.id and r.created_by_id else None)
+        if user is None or not user.is_active:
+            continue
+        if (await is_site_admin_member(s, user.id) if min_role == "site" else
+                ROLE_ORDER.get(await effective_role(s, user, ctx.project_id) or "", -1)
+                >= ROLE_ORDER[min_role]):
+            return r
+    return None
+
+
 async def decide(tool_name: str, args: dict | None, *,
                  preview: str | None = None,
                  min_role: str | None = None) -> GateDecision | None:
@@ -470,7 +523,7 @@ async def decide(tool_name: str, args: dict | None, *,
     async with SessionLocal() as s:
         rules = (await s.execute(
             select(ApprovalRule).where(
-                ApprovalRule.enabled.is_(True),
+                ApprovalRule.enabled.is_(True), ApprovalRule.mission_id.is_(None),
                 or_(ApprovalRule.project_id.is_(None),
                     ApprovalRule.project_id == ctx.project_id))
             .order_by(ApprovalRule.id))).scalars().all() if ctx.rules else []
@@ -558,6 +611,19 @@ async def decide(tool_name: str, args: dict | None, *,
         if approved is not None:
             return GateDecision(allow=True, approval_id=approved.id,
                                 decided_by=approved.decided_by)
+
+        # Allowed for this task by a person. Every refusal is behind us, and a
+        # rule that could not be read still asks one.
+        if unsure is None and (allowed := await _task_allow(
+                s, ctx, tool_name, args, min_role)):
+            row = row_for(rule_id=allowed.id, status="approved", decided_by="rule",
+                          decided_at=utcnow(), ran_at=utcnow(),
+                          decided_by_user_id=allowed.created_by_id)
+            s.add(row)
+            if policy:
+                await _record_bypass(s, ctx, subject, f"the task rule {allowed.name!r}")
+            await s.commit()
+            return GateDecision(allow=True, approval_id=row.id, decided_by="rule")
 
         # An agentic session whose project approves by itself never waits,
         # whatever holds the call. Every refusal is already behind us.

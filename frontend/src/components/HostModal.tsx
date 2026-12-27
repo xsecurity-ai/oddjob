@@ -25,6 +25,7 @@ import { useAuth } from '../lib/auth'
 import { parse, push, replace, useRouteParam } from '../lib/route'
 import { openTargetIntel } from '../lib/intel'
 import { RepositoryLinks } from './RepositoryLinks'
+import { TargetTaskButton, useOpenTasks } from './TargetTaskButton'
 import { REACHABILITY, REACHABILITY_OPTIONS } from '../lib/waf'
 import { neon, glow } from '../theme'
 
@@ -596,6 +597,7 @@ function Body({ project, host, wafFirst, onVuln }: {
   onVuln: (id: number) => void
 }) {
   const { canWrite } = useAuth()
+  const openTasks = useOpenTasks(project)
   const { data, isLoading, error } = useQuery({
     queryKey: ['target-detail', project, host],
     queryFn: () => api.targetDetail(project, host),
@@ -661,6 +663,8 @@ function Body({ project, host, wafFirst, onVuln }: {
         <Field label="Hostname">
           <Box sx={{ color: neon.pink, textShadow: glow(neon.pink, 0.4), fontWeight: 600 }}>
             {t.host}
+            {t.kind === 'host' && <TargetTaskButton open={openTasks} label={t.host}
+              scope={{ project, host: t.host }} />}
           </Box>
         </Field>
         {/* Every one of them, not the first. A host with an A record, a
@@ -881,7 +885,12 @@ function Body({ project, host, wafFirst, onVuln }: {
           <TableBody>
             {open.map((s) => (
               <TableRow key={s.id} hover>
-                <TableCell sx={{ ...cellSx, color: neon.cyan, fontWeight: 700 }}>{s.port}</TableCell>
+                <TableCell sx={{ ...cellSx, color: neon.cyan, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                  {t.kind === 'host' && <TargetTaskButton open={openTasks}
+                    label={`${t.host}:${s.port}/${s.protocol}`}
+                    scope={{ project, host: t.host, port: s.port, protocol: s.protocol, service: s.name }} />}
+                  {s.port}
+                </TableCell>
                 <TableCell sx={cellSx}>{s.protocol}</TableCell>
                 <TableCell sx={{ ...cellSx,
                                  color: s.name === 'UNKNOWN' ? neon.yellow : neon.green }}>

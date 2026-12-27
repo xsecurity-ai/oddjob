@@ -27,20 +27,25 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit, holding, pocapproval
+from .. import audit, holding, jobs, pocapproval
 from ..agent import gate
+from ..agent import sessions as agentic
 from ..db import get_session
 from ..events import broker
 from ..models import (
     ROLE_ORDER,
     RULE_EFFECTS,
     RULE_PATTERN_TYPES,
+    TASK_RULE_EFFECT,
+    TASK_RULE_PATTERN,
     AgentMission,
     AgentSession,
     Approval,
     ApprovalRule,
     Poc,
     Project,
+    Service,
+    Target,
     User,
 )
 from ..security import (
@@ -56,12 +61,47 @@ from ..security import (
 router = APIRouter(tags=["approvals"])
 
 
+# ---------------------------------------------------------------- the task
+class TaskRef(BaseModel):
+    """The task an approval or a rule belongs to."""
+    task_id: int | None = None
+    #: The first line of its goal.
+    task_name: str | None = None
+    #: "Project", a host, or host:port/protocol.
+    task_scope: str | None = None
+    task_open: bool | None = None
+
+
+async def task_refs(session: AsyncSession, tasks: list[AgentMission]) -> dict[int, TaskRef]:
+    hosts = dict((await session.execute(select(Target.id, Target.host).where(
+        Target.id.in_({m.target_id for m in tasks if m.target_id})))).all())
+    ports = {i: f"{p}/{proto}" for i, p, proto in (await session.execute(
+        select(Service.id, Service.port, Service.protocol).where(
+            Service.id.in_({m.service_id for m in tasks if m.service_id})))).all()}
+
+    def scope(m: AgentMission) -> str:
+        if m.kind != "session":
+            return "Project"
+        host = hosts.get(m.target_id, "(removed)")
+        return f"{host}:{ports[m.service_id]}" if m.service_id in ports else host
+
+    return {m.id: TaskRef(
+        task_id=m.id, task_name=m.goal.strip().split("\n")[0][:160],
+        task_scope=scope(m), task_open=m.status in agentic.OPEN) for m in tasks}
+
+
+async def _by_thread(session: AsyncSession, threads: set[int | None]) -> dict[int, TaskRef]:
+    tasks = await jobs.tasks_of(session, {t for t in threads if t is not None})
+    refs = await task_refs(session, list({m.id: m for m in tasks.values()}.values()))
+    return {t: refs[m.id] for t, m in tasks.items()}
+
+
 # ----------------------------------------------------------------- rules
-class RuleOut(BaseModel):
+class RuleOut(TaskRef):
     id: int
     project_id: int | None = None
     project_code: str | None = None
-    scope: str  # "project" | "site"
+    scope: str  # "project" | "site" | "task"
     name: str
     pattern_type: str
     pattern: str
@@ -91,10 +131,12 @@ class RulePatch(BaseModel):
 
 
 def _rule_out(r: ApprovalRule, who: dict[int, str], code: str | None,
-              can_edit: bool) -> RuleOut:
+              can_edit: bool, task: TaskRef | None = None) -> RuleOut:
     return RuleOut(
+        **(task.model_dump() if task else {}),
         id=r.id, project_id=r.project_id, project_code=code, can_edit=can_edit,
-        scope="site" if r.project_id is None else "project",
+        scope=("task" if r.mission_id else
+               "site" if r.project_id is None else "project"),
         name=r.name, pattern_type=r.pattern_type, pattern=r.pattern,
         effect=r.effect, enabled=r.enabled,
         problem=gate.rule_problem(r.pattern_type, r.pattern),
@@ -103,14 +145,16 @@ def _rule_out(r: ApprovalRule, who: dict[int, str], code: str | None,
 
 
 async def _rule_role(session: AsyncSession, user: User,
-                     project_id: int | None) -> None:
+                     project_id: int | None, own: bool = False) -> None:
     """Raise unless this person may change the rules of this project, or the
-    site-wide ones when it is None."""
+    site-wide ones when it is None. `own`: it is what they allowed a task."""
     if project_id is None:
         if not await is_site_admin_member(session, user.id):
             raise HTTPException(403, "a site-wide rule takes a site admin")
         return
     role = await effective_role(session, user, project_id)
+    if own and role in ("user", "admin"):
+        return
     if role is None:
         # 404, not 403: a rule on another engagement is not confirmed.
         raise HTTPException(404, "no such rule")
@@ -124,7 +168,8 @@ async def _rule_to_change(session: AsyncSession, user: User, rule_id: int,
     r = await session.get(ApprovalRule, rule_id)
     if r is None:
         raise HTTPException(404, "no such rule")
-    await _rule_role(session, user, r.project_id)
+    await _rule_role(session, user, r.project_id,
+                     bool(r.mission_id) and r.created_by_id == user.id)
     pr = await session.get(Project, r.project_id) if r.project_id else None
     # `project` names whose rule the caller thinks it is.
     if (project and pr is not None
@@ -166,9 +211,19 @@ async def list_rules(project: str | None = Query(None),
         select(User).where(User.id.in_(ids)))).scalars().all()}
            if ids else {})
     site = await is_site_admin_member(session, user.id)
-    admin = {pid: await effective_role(session, user, pid) == "admin"
-             for pid in {r.project_id for r, _ in rows if r.project_id}}
-    return [_rule_out(r, who, code, admin.get(r.project_id, site))
+    role = {pid: await effective_role(session, user, pid)
+            for pid in {r.project_id for r, _ in rows if r.project_id}}
+    tasks = await task_refs(session, list((await session.execute(
+        select(AgentMission).where(AgentMission.id.in_(
+            {r.mission_id for r, _ in rows if r.mission_id})))).scalars()))
+
+    def may(r: ApprovalRule) -> bool:
+        if r.project_id is None:
+            return site
+        return role[r.project_id] == "admin" or (
+            r.mission_id is not None and r.created_by_id == user.id
+            and role[r.project_id] == "user")
+    return [_rule_out(r, who, code, may(r), tasks.get(r.mission_id))
             for r, code in rows]
 
 
@@ -251,6 +306,9 @@ async def switch_rule(rule_id: int, body: RulePatch,
     r, code = await _rule_to_change(session, user, rule_id, project)
     if body.enabled and (why := gate.rule_problem(r.pattern_type, r.pattern)):
         raise HTTPException(422, why)
+    task = await session.get(AgentMission, r.mission_id) if r.mission_id else None
+    if body.enabled and task is not None and task.status not in agentic.OPEN:
+        raise HTTPException(409, "the task it is for has ended")
     if r.enabled != body.enabled:
         r.enabled = body.enabled
         await _rule_changed(session, user, r, code,
@@ -259,7 +317,9 @@ async def switch_rule(rule_id: int, body: RulePatch,
         await session.refresh(r)
         await broker.publish("approvals", action="rule", project=code)
     by = await session.get(User, r.created_by_id) if r.created_by_id else None
-    return _rule_out(r, {by.id: by.username} if by else {}, code, True)
+    refs = await task_refs(session, [task]) if task else {}
+    return _rule_out(r, {by.id: by.username} if by else {}, code, True,
+                     refs.get(r.mission_id))
 
 
 @router.delete("/api/approval-rules/{rule_id}")
@@ -275,7 +335,7 @@ async def delete_rule(rule_id: int, project: str | None = Query(None),
 
 
 # ------------------------------------------------------------- decisions
-class ApprovalOut(BaseModel):
+class ApprovalOut(TaskRef):
     id: int
     project_id: int | None = None
     session_id: int | None = None
@@ -296,9 +356,10 @@ class ApprovalOut(BaseModel):
     min_role: str = "user"
 
 
-def _approval_out(a: Approval, rule_name: str | None,
-                  who: dict[int, str]) -> ApprovalOut:
+def _approval_out(a: Approval, rule_name: str | None, who: dict[int, str],
+                  task: TaskRef | None = None) -> ApprovalOut:
     return ApprovalOut(
+        **(task.model_dump() if task else {}),
         id=a.id, project_id=a.project_id, session_id=a.session_id,
         tool_name=a.tool_name, subject=a.subject, command=a.command,
         rule_id=a.rule_id, rule_name=rule_name, status=a.status,
@@ -314,6 +375,8 @@ async def list_approvals(project: str = Query(...),
                          status: str = Query(
                              "pending",
                              description="pending | approved | denied | all"),
+                         task: int | None = Query(
+                             None, description="Only what this task and its minions asked"),
                          limit: int = Query(100, ge=1, le=500),
                          pr: Project = Depends(require_project("readonly")),
                          session: AsyncSession = Depends(get_session)):
@@ -329,6 +392,11 @@ async def list_approvals(project: str = Query(...),
             raise HTTPException(
                 422, "status is pending | approved | denied | all")
         q = q.where(Approval.status == status)
+    if task is not None:
+        from .missions import _family
+        q = q.where(Approval.session_id.in_(select(AgentMission.session_id).where(
+            AgentMission.id.in_(await _family(session, pr, [task])),
+            AgentMission.project_id == pr.id)))
     rows = (await session.execute(q)).scalars().all()
     rule_ids = {a.rule_id for a in rows if a.rule_id}
     rules = ({r.id: r.name for r in (await session.execute(
@@ -338,7 +406,9 @@ async def list_approvals(project: str = Query(...),
     who = ({u.id: u.username for u in (await session.execute(
         select(User).where(User.id.in_(uids)))).scalars().all()}
            if uids else {})
-    return [_approval_out(a, rules.get(a.rule_id), who) for a in rows]
+    tasks = await _by_thread(session, {a.session_id for a in rows})
+    return [_approval_out(a, rules.get(a.rule_id), who, tasks.get(a.session_id))
+            for a in rows]
 
 
 async def _may_decide(session: AsyncSession, user: User, a: Approval,
@@ -360,6 +430,36 @@ async def _may_decide(session: AsyncSession, user: User, a: Approval,
 class DecideIn(BaseModel):
     decision: str  # "approve" | "deny"
     note: str | None = None
+    #: With "approve": let the task make further calls of this tool (for a
+    #: Ghost task, of this kind) without asking, until it ends.
+    for_task: bool = False
+
+
+async def _allow_for_task(session: AsyncSession, a: Approval, user: User) -> ApprovalRule:
+    """The rule "Allow this for this task" leaves. The caller has checked that
+    this person may approve the call, and commits."""
+    task = await jobs.task_of(session, a.session_id)
+    if (task is None or task.project_id != a.project_id
+            or a.tool_name in (pocapproval.TOOL, agentic.START_TOOL)):
+        raise HTTPException(409, "only a call made by a task can be allowed for it")
+    if task.status not in agentic.OPEN:
+        raise HTTPException(409, "the task has ended")
+    pattern = gate.tool_pattern(a.tool_name, agentic.call_of(a))
+    have = (await session.execute(select(ApprovalRule).where(
+        ApprovalRule.mission_id == task.id, ApprovalRule.pattern == pattern,
+        ApprovalRule.created_by_id == user.id, ApprovalRule.enabled.is_(True))
+        .limit(1))).scalars().first()
+    if have is not None:
+        return have
+    r = ApprovalRule(
+        project_id=task.project_id, mission_id=task.id, created_by_id=user.id,
+        name=f"{pattern} for task {task.id}"[:200], enabled=True,
+        pattern_type=TASK_RULE_PATTERN, pattern=pattern, effect=TASK_RULE_EFFECT)
+    session.add(r)
+    await session.flush()
+    code = (await session.get(Project, task.project_id)).code
+    await _rule_changed(session, user, r, code, "create")
+    return r
 
 
 #: What was shown is what gets approved, or nothing does.
@@ -435,7 +535,10 @@ async def decide_approval(approval_id: int, body: DecideIn,
     if (a.tool_name == pocapproval.TOOL and body.decision == "approve"
             and await _changed(session, a)):
         raise HTTPException(409, CHANGED)
-    if not await _settle(session, a, _decision(body.decision), user, body.note):
+    want = _decision(body.decision)
+    if body.for_task and want == "approve":
+        await _allow_for_task(session, a, user)
+    if not await _settle(session, a, want, user, body.note):
         raise HTTPException(409, f"approval {approval_id} was just decided")
     await session.commit()
     await session.refresh(a)
@@ -445,7 +548,8 @@ async def decide_approval(approval_id: int, body: DecideIn,
         rule_name = (await session.execute(
             select(ApprovalRule.name).where(
                 ApprovalRule.id == a.rule_id))).scalar_one_or_none()
-    return _approval_out(a, rule_name, {user.id: user.username})
+    return _approval_out(a, rule_name, {user.id: user.username},
+                         (await _by_thread(session, {a.session_id})).get(a.session_id))
 
 
 # ------------------------------------------------- the whole waiting queue
@@ -516,11 +620,13 @@ async def waiting_rows(session: AsyncSession, user: User, limit: int, offset: in
     rules = dict((await session.execute(
         select(ApprovalRule.id, ApprovalRule.name).where(
             ApprovalRule.id.in_({a.rule_id for a in rows if a.rule_id})))).all())
+    tasks = await _by_thread(session, set(runs))
     out = []
     for a in rows:
         run = runs.get(a.session_id)
         out.append(WaitingOut(
-            **_approval_out(a, rules.get(a.rule_id), {}).model_dump(),
+            **_approval_out(a, rules.get(a.rule_id), {},
+                            tasks.get(a.session_id)).model_dump(),
             project_code=codes.get(a.project_id),
             source=("proof" if a.tool_name == pocapproval.TOOL else
                     run.kind if run else "chat" if a.session_id else "tool"),

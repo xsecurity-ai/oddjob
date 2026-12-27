@@ -1,4 +1,6 @@
-"""Start, watch and stop the agent's missions. The work is app/agent/missions.py."""
+"""AI -> Tasks: start, watch and stop the agent's tasks, those across a project
+(app/agent/missions.py) and those on one target (app/agent/sessions.py). The
+second kind starts, and is described in full, in routers/sessions.py."""
 from __future__ import annotations
 
 import json
@@ -12,10 +14,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import jobs, targetshare
-from ..agent import missions, team, writeback
+from ..agent import missions, passes, team, writeback
+from ..agent import sessions as agentic
 from ..agent.missionctx import ACTIVE, _bare_target, writing_many
 from ..automation import KITCHEN_SINK
 from ..db import get_session
+from ..events import broker
 from ..models import (
     AgentJob,
     AgentMission,
@@ -31,7 +35,13 @@ from ..models import (
     Vuln,
 )
 from ..scopegate import as_host
-from ..security import get_current_user, require_project
+from ..security import (
+    get_current_user,
+    require_project,
+    visible_project,
+    visible_project_ids,
+)
+from . import sessions as target_tasks
 from .agent import _resolve_with_failover
 
 router = APIRouter(prefix="/api/agent/missions", tags=["agent"])
@@ -70,6 +80,44 @@ class MissionOut(BaseModel):
     findings: int = 0
     critical: int = 0
     high: int = 0
+    project_code: str = ""
+    #: "mission" across the project, or "session" on one target.
+    kind: str = "mission"
+    target: str | None = None
+    service_port: int | None = None
+    service_protocol: str | None = None
+    #: "Project", a host, or host:port/protocol.
+    scope: str = "Project"
+    #: Not finished; `active` leaves out one that has not started.
+    open: bool = False
+    #: Its status as the AI work queue says it (routers/jobs.py).
+    state: str = "queued"
+    #: Its place among queued work, when it is.
+    queue_place: int | None = None
+    #: "person" (`owner`) or "standing_order".
+    started_by: str = "person"
+    passes: int = 1
+    pass_no: int = 1
+    approvals_waiting: int = 0
+    #: Ended with so little done that its target does not count as tested.
+    incomplete: bool = False
+    retry_of: int | None = None
+    #: The next task on the same target or service.
+    next_task: int | None = None
+    #: Who or what let it start, and when it did: only for one on a target.
+    approved_by: str | None = None
+    started_at: datetime | None = None
+    blocked_since: datetime | None = None
+    last_error: str | None = None
+    last_error_at: datetime | None = None
+
+
+class PassOut(BaseModel):
+    n: int
+    summary: str
+    #: Whether it did anything new. One that did not was asked for again.
+    counted: bool
+    at: datetime
 
 
 class MissionTask(BaseModel):
@@ -92,6 +140,7 @@ class MissionDetail(MissionOut):
     tasks: list[MissionTask] = []
     finding_list: list[MissionFinding] = []
     found_hosts: list[str] = []
+    pass_log: list[PassOut] = []
 
 
 class TokensOut(BaseModel):
@@ -194,6 +243,16 @@ RAN = or_(AgentTask.started_at.is_not(None),
           AgentTask.status.in_(("running", "done")))
 
 
+_JOB = select(AgentJob.id).where(AgentJob.mission_id == AgentMission.id)
+#: A task's status in the words of the queue: what its job says, or what it
+#: would say, for one that has none yet or has just ended.
+STATE = func.coalesce(
+    case((AgentMission.finished_at.is_(None),
+          select(AgentJob.status).where(AgentJob.mission_id == AgentMission.id)
+          .order_by(AgentJob.id).limit(1).scalar_subquery())),
+    case(jobs.OF_MISSION, value=AgentMission.status, else_="queued"))
+
+
 #: How deep a task's jobs are followed.
 JOB_DEPTH = 5
 
@@ -240,12 +299,13 @@ async def _family(session: AsyncSession, pr: Project,
 
 async def _mission(session: AsyncSession, pr: Project, mission_id: int,
                    lock: bool = False) -> AgentMission:
+    # A task's planner and minions are reached through it, not as tasks.
     q = select(AgentMission).where(AgentMission.id == mission_id,
                                    AgentMission.project_id == pr.id,
-                                   AgentMission.kind == "mission")
+                                   AgentMission.kind != team.KIND)
     m = (await session.execute(q.with_for_update() if lock else q)).scalars().first()
     if m is None:
-        raise HTTPException(404, f"no mission {mission_id} on {pr.code}")
+        raise HTTPException(404, f"no task {mission_id} on {pr.code}")
     return m
 
 
@@ -286,14 +346,54 @@ async def _out_many(session: AsyncSession, pr: Project,
     for mission_id, n in (await missions.outstanding_many(session, list(family))).items():
         waiting[family[mission_id]] = waiting.get(family[mission_id], 0) + n
     none = [0, 0, 0]
+    asked = dict((await session.execute(
+        select(Approval.session_id, func.count(Approval.id)).where(
+            Approval.session_id.in_([m.session_id for m in rows]),
+            Approval.status == "pending").group_by(Approval.session_id))).all())
+    states = dict((await session.execute(
+        select(AgentMission.id, STATE).where(AgentMission.id.in_(ids)))).all())
+    place: dict[int, int] = {}
+    if "queued" in states.values():
+        # The order app/agent/missions.py takes them in.
+        place = {mid: n for n, mid in enumerate((await session.execute(
+            select(AgentJob.mission_id)
+            .join(AgentMission, AgentMission.id == AgentJob.mission_id)
+            .where(AgentJob.status == "queued", AgentMission.status.in_(ACTIVE))
+            .order_by(AgentJob.priority.desc(), AgentMission.next_run_at,
+                      AgentMission.id))).scalars(), 1)}
+    on_target = {s.id: s for s in await target_tasks._out(
+        session, [m for m in rows if m.kind == "session"])}
+
+    def more(m: AgentMission) -> dict:
+        out = {"queue_place": place.get(m.id) if states[m.id] == "queued" else None,
+               "open": m.status in ACTIVE, "reason": m.reason}
+        if (s := on_target.get(m.id)) is None:
+            return out
+        at = f"{s.target or '(removed)'}"
+        if s.service_port is not None:
+            at += f":{s.service_port}/{s.service_protocol}"
+        return {"target": s.target, "service_port": s.service_port,
+                "service_protocol": s.service_protocol, "scope": at,
+                "open": s.open, "reason": s.reason,
+                "queue_place": s.queue_position or out["queue_place"],
+                "started_by": "person" if s.by_hand else "standing_order",
+                "incomplete": s.incomplete, "retry_of": s.retry_of,
+                "next_task": s.next_session, "started_at": s.started_at,
+                "approved_by": {"auto": f"automatically ({s.start_decided_by_user or '?'})",
+                                "human": s.start_decided_by_user or "a person"}.get(
+                                    s.start_decided_by, s.start_decided_by)}
+
     return [MissionOut(
         thread=m.session_id, active=m.status in ACTIVE,
         writing=m.session_id in held, owner=owners.get(m.owner_id),
         waiting_on=waiting.get(m.id, 0),
         scanned=len(scanned.get(m.id, ())), findings=found.get(m.id, none)[0],
         critical=found.get(m.id, none)[1], high=found.get(m.id, none)[2],
+        project_code=pr.code, state=states[m.id],
+        approvals_waiting=asked.get(m.session_id, 0), **more(m),
         **{k: getattr(m, k) for k in (
-            "id", "goal", "status", "reason", "report", "turns_used",
+            "id", "kind", "goal", "status", "report", "turns_used",
+            "passes", "pass_no", "blocked_since", "last_error", "last_error_at",
             "max_turns", "tokens_used", "max_tokens", "deadline",
             "created_at", "last_turn_at", "finished_at")}) for m in rows]
 
@@ -314,6 +414,52 @@ async def list_missions(limit: int = Query(20, ge=1, le=201),
                                    AgentMission.kind == "mission")
         .order_by(AgentMission.id.desc()).limit(limit).offset(offset))).scalars().all()
     return await _out_many(session, pr, list(rows))
+
+
+SCOPES = {
+    "project": AgentMission.kind == "mission",
+    "target": (AgentMission.kind == "session") & AgentMission.service_id.is_(None),
+    "service": (AgentMission.kind == "session") & AgentMission.service_id.is_not(None),
+}
+
+
+@router.get("/all", response_model=list[MissionOut])
+async def list_tasks(project: str | None = Query(None),
+                     scope: str | None = Query(None, description="project | target | service"),
+                     state: str | None = Query(None, description="Statuses, comma-separated"),
+                     only: int | None = Query(None, description="Just this task"),
+                     limit: int = Query(500, ge=1, le=1000),
+                     offset: int = Query(0, ge=0),
+                     user: User = Depends(get_current_user),
+                     session: AsyncSession = Depends(get_session)):
+    """Every AI task, across a project or on one target or service, on one
+    project or on every one you can see: open ones first, then the newest."""
+    if scope and scope not in SCOPES:
+        raise HTTPException(422, f"scope is one of {', '.join(SCOPES)}")
+    # What a task started is listed on it, not beside it.
+    q = select(AgentMission).where(~_JOB.where(AgentJob.parent_id.is_not(None)).exists())
+    if project:
+        q = q.where(AgentMission.project_id == (
+            await visible_project(session, user, project)).id)
+    elif (seen := await visible_project_ids(session, user)) is not None:
+        q = q.where(AgentMission.project_id.in_(seen))
+    if scope:
+        q = q.where(SCOPES[scope])
+    if state:
+        q = q.where(STATE.in_(state.split(",")))
+    if only is not None:
+        q = q.where(AgentMission.id == only)
+    rows = (await session.execute(
+        q.order_by(AgentMission.finished_at.is_not(None), AgentMission.id.desc())
+        .limit(limit).offset(offset))).scalars().all()
+    of: dict[int, list[AgentMission]] = {}
+    for m in rows:
+        of.setdefault(m.project_id, []).append(m)
+    out = {}
+    for pid, mine in of.items():
+        out.update({t.id: t for t in await _out_many(
+            session, await session.get(Project, pid), mine)})
+    return [out[m.id] for m in rows]
 
 
 @router.get("/warnings", response_model=MissionWarnings)
@@ -357,7 +503,7 @@ async def get_mission(mission_id: int,
                            finished_at=t.finished_at) for t in tasks],
         finding_list=[MissionFinding(id=i, title=title, severity=sev, host=host)
                       for i, title, sev, host in findings],
-        found_hosts=list(hosts))
+        found_hosts=list(hosts), pass_log=[PassOut(**p) for p in passes.log_of(m)])
 
 
 async def _runs(session: AsyncSession, pr: Project, m: AgentMission,
@@ -601,6 +747,7 @@ async def start_mission(body: MissionIn,
     m = AgentMission(
         project_id=pr.id, session_id=thread.id, owner_id=user.id, goal=goal,
         status="running", max_turns=body.max_turns, max_tokens=body.max_tokens,
+        max_minutes=body.max_minutes,
         deadline=now + timedelta(minutes=body.max_minutes), next_run_at=now)
     session.add(m)
     try:
@@ -621,7 +768,11 @@ async def stop_mission(mission_id: int,
     """Stop it. A turn in progress runs no further tools, and its queued
     tasks are cancelled; tasks a Ghost already holds run to the end."""
     m = await _mission(session, pr, mission_id, lock=True)
-    if m.status in ACTIVE:
+    if m.kind == "session":
+        if m.status in agentic.OPEN:
+            await agentic.end(session, m, "stopped", f"stopped by {user.username}")
+            await broker.publish("approvals", action="update", project=pr.code)
+    elif m.status in ACTIVE:
         missions.finish(m, "stopped", f"stopped by {user.username}")
         await missions.cancel_queued(session, m.id)
         await team.on_end(session, m)

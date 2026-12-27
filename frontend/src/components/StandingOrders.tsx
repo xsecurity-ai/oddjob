@@ -666,11 +666,11 @@ export function StandingOrdersControls({ project }: { project: string }) {
       {/* Not part of the kitchen sink, either of them. */}
       <Row label="Agentic testing"
         help={'When a target’s port scan, web scans and nuclei have finished '
-          + 'and something on it is open, opens a session in which Oddjob’s agent tests that one host '
-          + 'further, only through a Ghost. Each session waits for approval '
+          + 'and something on it is open, opens an AI task in which Oddjob’s agent tests that one host '
+          + 'further, only through a Ghost. Each task waits for approval '
           + 'under AI, Waiting Approvals, and so does every hand-written '
           + 'request, template scan or fuzzing run inside it. Turning this '
-          + 'off stops the sessions that are running.'}>
+          + 'off stops the ones that are running.'}>
         <FormControlLabel
           sx={{ m: 0 }}
           control={
@@ -684,7 +684,7 @@ export function StandingOrdersControls({ project }: { project: string }) {
       <Row label="Auto-approve agentic testing"
         help={'Nobody is asked: approves everything agentic testing would wait '
           + 'for, whatever the other approval settings say. That covers '
-          + 'starting sessions, hand-written requests, nuclei runs, fuzzing, '
+          + 'starting tasks, hand-written requests, nuclei runs, fuzzing, '
           + 'and every script written to prove a finding, also on a host '
           + 'shared with another project. Recorded as approved automatically, '
           + 'under your name. Scope, rules of engagement, deny rules, the '
@@ -701,8 +701,8 @@ export function StandingOrdersControls({ project }: { project: string }) {
           }
           label="" />
       </Row>
-      <Row label="Let sessions edit and delete records"
-        help={'With auto-approve on, lets these sessions change and delete what '
+      <Row label="Let these tasks edit and delete records"
+        help={'With auto-approve on, lets these tasks change and delete what '
           + 'Oddjob has recorded about targets, with nobody looking: findings, '
           + 'services, notes, web pages and credentials. Never users, Ghosts, '
           + 'scope or settings. Turning auto-approve off turns this off too.'}>
@@ -713,7 +713,7 @@ export function StandingOrdersControls({ project }: { project: string }) {
               disabled={!admin || busy || (!autoApprove && !autoEdit)}
               slotProps={{ input: { 'data-order': 'agentic_auto_edit' } as object }}
               onChange={(e) => void save('agentic_auto_edit', e.target.checked,
-                `turn editing by agentic sessions ${e.target.checked ? 'on' : 'off'}`)} />
+                `turn editing by agentic tasks ${e.target.checked ? 'on' : 'off'}`)} />
           }
           label="" />
       </Row>

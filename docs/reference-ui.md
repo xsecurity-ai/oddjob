@@ -108,7 +108,12 @@ Both choices are kept in your browser.
 
 **AI → Tasks** opens one task at `?aitask=<id>`. `&tab=` names its tab and
 `&agent=` the session shown: a job id, or `oversight`. Without them it is the main
-agent's session.
+agent's session. The list holds tasks across a project and those on one target or
+service; `?tab=queue` is all AI work. The former Sessions page redirects:
+`/sessions?agenticSession=<id>` opens the task with that id.
+
+The robot icon on Targets, Services and a target's page starts a task there, or
+opens the one already open: see [Tasks on a target](agentic.md#tasks-on-a-target).
 
 ## Theme
 
