@@ -487,8 +487,8 @@ async def is_shared(session: AsyncSession, target_id: int) -> bool:
 async def auto_approver(session: AsyncSession, project_id: int,
                         target_id: int | None, *, edits: bool = False) -> int | None:
     """The user an automatic approval is recorded against, or None when a
-    person must decide: the switch is off, whoever set it has lost the role
-    that may approve, or another engagement also has this host. `edits` asks
+    person must decide: the switch is off, or whoever set it has lost the
+    role that may approve. `edits` asks
     for changing and deleting records, which has a switch of its own."""
     row = (await session.execute(
         select(Project.agentic_testing, Project.agentic_auto_approve,
@@ -498,7 +498,7 @@ async def auto_approver(session: AsyncSession, project_id: int,
             or row.agentic_auto_by_id is None
             or (edits and not row.agentic_auto_edit)):
         return None
-    if target_id is None or await is_shared(session, target_id):
+    if target_id is None:
         return None
     user = await session.get(User, row.agentic_auto_by_id)
     if user is None or not user.is_active:

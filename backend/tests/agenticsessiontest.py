@@ -459,8 +459,8 @@ async def main():
     await task(ACME, "nmap", "198.51.100.30")
     await propose(ACME)
     await sweep()
-    check("a host shared with another engagement still needs a person",
-          (await run(shared)).status == "proposed")
+    check("a host shared with another engagement is approved as well",
+          (await run(shared)).status in ("queued", "running"))
     call("/api/approval-rules?project=ACME", "POST",
          {"name": "not this one", "pattern_type": "string",
           "pattern": "198.51.100.40", "effect": "deny"}, token=ADMIN)
@@ -627,6 +627,8 @@ async def main():
     st, _ = call("/api/agentic-sessions?project=ACME", "POST",
                  {"host": "198.51.100.40"}, token=READER)
     check("a reader cannot ask", st == 403, st)
+    call("/api/agentic-sessions?project=ACME", "POST",
+         {"host": "198.51.100.30"}, token=CONTRIB)
     st, again = call("/api/agentic-sessions?project=ACME", "POST",
                      {"host": "198.51.100.30"}, token=CONTRIB)
     check("one session open per host", st == 409, (st, again))
