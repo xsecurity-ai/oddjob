@@ -126,7 +126,7 @@ viewer = r["access_token"]
 call("/api/projects/ALPHA/acl", "POST", {"username": "viewer", "role": "readonly"}, token=admin)
 st, r = call("/api/credentials?project=ALPHA", token=viewer)
 check("readonly sees the row", r["total"] == 1, f"total={r['total']}")
-check("readonly does NOT get the secret", r["items"][0]["secret"] is None, str(r["items"][0]["secret"]))
+check("readonly does NOT get the secret", r["items"][0]["secret"] is None)
 check("readonly still told one exists", r["items"][0]["secret_set"] is True)
 st, r = call(f"/api/credentials/{c['id']}", "PATCH", {"notes": "x"}, token=viewer)
 check("readonly cannot edit", st == 403, f"status={st}")

@@ -1213,7 +1213,7 @@ check("a poc template body does not contribute hosts",
       task_hosts(_poc_args) == ["http://github.com"],
       task_hosts(_poc_args))
 check("...and the url in a poc task is still checked",
-      "http://github.com" in task_hosts(_poc_args))
+      task_hosts(_poc_args).count("http://github.com") == 1)
 
 print("\n== addresses written the other way ==")
 # An IPv4 address spelled as IPv6 is the same machine and the same
