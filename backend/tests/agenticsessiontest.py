@@ -143,7 +143,7 @@ async def pid(code="ACME"):
             select(Project.id).where(Project.code == code))).scalar_one()
 
 
-async def target(project_id, host, web=False):
+async def target(project_id, host, web=False, bare=False):
     async with SessionLocal() as s:
         t = Target(project_id=project_id, host=host, kind="host")
         s.add(t)
@@ -151,6 +151,9 @@ async def target(project_id, host, web=False):
         if web:
             s.add(Service(target_id=t.id, port=443, protocol="tcp", state="open",
                           name="https"))
+        elif not bare:
+            s.add(Service(target_id=t.id, port=22, protocol="tcp", state="open",
+                          name="ssh"))
         await s.commit()
         return t.id
 
@@ -263,6 +266,10 @@ async def main():
     print("== when is deterministic testing finished ==")
     check("a finished port scan is enough for a host with no web",
           "198.51.100.10" in await ready(ACME))
+    await target(ACME, "198.51.100.11", bare=True)
+    await task(ACME, "nmap", "198.51.100.11")
+    check("but not for one with nothing open",
+          "198.51.100.11" not in await ready(ACME))
     await target(ACME, "www.acme.example", web=True)
     await task(ACME, "nmap", "www.acme.example")
     check("a web host also owes a web scan and nuclei",
@@ -503,6 +510,29 @@ async def main():
                         .values(status="stopped"))
         start.status = "denied"
         await s.execute(delete(ApprovalRule).where(ApprovalRule.id == old_id))
+        await s.commit()
+    gone = await target(ACME, "198.51.100.45")
+    await task(ACME, "nmap", "198.51.100.45")
+    await propose(ACME)
+    check("a session is opened while a port is open", (await run(gone)) is not None)
+    asked = await target(ACME, "198.51.100.46", bare=True)
+    await task(ACME, "nmap", "198.51.100.46")
+    st, body = call("/api/agentic-sessions?project=ACME", "POST",
+                    {"host": "198.51.100.46"}, token=CONTRIB)
+    check("a person may ask for one on a host with nothing open", st == 201, (st, body))
+    async with SessionLocal() as s:
+        await s.execute(delete(Service).where(Service.target_id == gone))
+        await s.commit()
+    await sweep()
+    m = await run(gone)
+    check("one that has not started ends when nothing is open any more",
+          m.status == "stopped" and m.reason == sessions.NOTHING_OPEN, (m.status, m.reason))
+    m = await run(asked)
+    check("the one a person asked for does not", m.status in ("queued", "running"),
+          (m.status, m.reason))
+    async with SessionLocal() as s:
+        await s.execute(update(AgentMission).where(AgentMission.target_id == asked)
+                        .values(status="stopped"))
         await s.commit()
     auto = await target(ACME, "198.51.100.50")
     await task(ACME, "nmap", "198.51.100.50")

@@ -186,7 +186,10 @@ async def scanned(project_id, *hosts):
     """Hosts whose deterministic testing is over."""
     async with SessionLocal() as s:
         for host in hosts:
-            s.add(Target(project_id=project_id, host=host, kind="host"))
+            t = Target(project_id=project_id, host=host, kind="host")
+            s.add(t)
+            await s.flush()
+            s.add(Service(target_id=t.id, port=22, protocol="tcp", state="open", name="ssh"))
             s.add(AgentTask(project_id=project_id, kind="nmap", status="done",
                             args=json.dumps({"targets": [host]}),
                             finished_at=utcnow() - timedelta(minutes=10)))

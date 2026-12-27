@@ -180,7 +180,8 @@ an action needs approval.
 ## Agentic testing sessions
 
 Turn on **Standing orders → Agentic testing** (`agentic_testing`). When a host's
-port scan, and for a web host its web and nuclei scans, are finished, Oddjob opens
+port scan, and for a web host its web and nuclei scans, are finished, and
+something on it is open, Oddjob opens
 a session that tests that host further.
 
 - Starting a session waits for approval. So do hand-written requests, nuclei and

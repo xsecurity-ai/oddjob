@@ -664,8 +664,8 @@ export function StandingOrdersControls({ project }: { project: string }) {
 
       {/* Not part of the kitchen sink, either of them. */}
       <Row label="Agentic testing"
-        help={'When a target’s port scan, web scans and nuclei have finished, '
-          + 'opens a session in which Oddjob’s agent tests that one host '
+        help={'When a target’s port scan, web scans and nuclei have finished '
+          + 'and something on it is open, opens a session in which Oddjob’s agent tests that one host '
           + 'further, only through a Ghost. Each session waits for approval '
           + 'under AI, Waiting Approvals, and so does every hand-written '
           + 'request, template scan or fuzzing run inside it. Turning this '

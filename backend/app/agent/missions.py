@@ -411,6 +411,13 @@ async def _turn(mission_id: int, token: str) -> None:
     calls = 0
 
     async def mission_complete(summary: str = "") -> dict:
+        if is_session and not last:
+            async with SessionLocal() as s:
+                n = await outstanding(s, mission_id)
+            if n:
+                return {"error": f"Not complete: {n} Ghost task(s) you queued have not "
+                                 "reported. End your turn; you get the next one when "
+                                 "they have."}
         done["report"] = (summary or "").strip()[:20000] or "No report given."
         return {"ok": True, "note": "mission recorded as complete; end your turn"}
 
