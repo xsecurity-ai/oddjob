@@ -26,7 +26,6 @@ name and not in the archive comment.
 from __future__ import annotations
 
 import io
-import math
 import struct
 import time
 import zlib
@@ -196,8 +195,3 @@ def read_encrypted(blob: bytes, password: str) -> dict[str, bytes]:
     if not out:
         raise zipcrypto.BadPassword("the archive holds no readable entries")
     return out
-
-
-def encrypted_size_hint(entries: list[Entry]) -> int:
-    """Roughly what an encrypted archive will weigh, for a byte budget."""
-    return sum(len(e.data) + math.ceil(len(e.data) / 500) + 40 for e in entries)

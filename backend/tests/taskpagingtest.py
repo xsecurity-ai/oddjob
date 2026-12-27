@@ -177,7 +177,7 @@ check("the old counts route is unchanged",
 print("\n== MCP ==")
 os.environ["ODDJOB_URL"] = BASE
 os.environ["ODDJOB_API_KEY"] = key
-import oddjob_mcp as M  # noqa: E402
+import oddjob_mcp as M
 
 first = asyncio.run(M.list_ghost_tasks("PAGE", limit=5000))
 rest = asyncio.run(M.list_ghost_tasks("PAGE", limit=5000, cursor=first["next_cursor"]))
@@ -217,11 +217,11 @@ t = asyncio.run(M.list_targets("PAGE", offset=1))
 check("list_targets takes an offset", t["returned"] == 0 and not t["has_more"], t)
 
 print("\n== the agent's tools ==")
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app.agent.tools import build  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project, User  # noqa: E402
+from app.agent.tools import build
+from app.db import SessionLocal
+from app.models import Project, User
 
 
 async def agent():

@@ -14,13 +14,13 @@ import {
 import { neon, glow } from '../theme'
 import { isLive, needsRegion, type AgentChoice, type Fleet } from './ghostTasking'
 
-export const paperSx = (accent: string) => ({
+const paperSx = (accent: string) => ({
   backgroundColor: alpha(neon.paper, 0.97), backgroundImage: 'none',
   border: `1px solid ${alpha(accent, 0.45)}`,
   boxShadow: `0 0 44px ${alpha(accent, 0.22)}`,
 })
 
-export const titleSx = (accent: string) => ({
+const titleSx = (accent: string) => ({
   fontFamily: `'Orbitron', sans-serif`, fontSize: 13,
   letterSpacing: '0.14em', color: accent, textShadow: glow(accent, 0.5),
   borderBottom: `1px solid ${alpha(accent, 0.28)}`,

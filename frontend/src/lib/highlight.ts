@@ -45,7 +45,7 @@ LANGS.scss = LANGS.less = LANGS.css
 for (const x of ['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'go', 'java', 'kt', 'cs', 'c', 'h', 'cc', 'cpp', 'hpp',
   'rs', 'swift', 'scala', 'dart', 'groovy', 'gradle', 'sol']) LANGS[x] = c
 
-export function languageOf(path: string): Lang | null {
+function languageOf(path: string): Lang | null {
   const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
   return LANGS[name] ?? (name.startsWith('.env') ? LANGS.env : LANGS[name.slice(name.lastIndexOf('.') + 1)]) ?? null
 }

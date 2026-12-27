@@ -245,14 +245,14 @@ export type WafSource = 'saved_capture' | 'configuration' | 'observation'
  *  recorded origin at all is withheld WHOLE: `capture` is null and
  *  `capture_withheld` says why. So there is no `in_project` flag to
  *  misread here — a capture that would have set it false never arrives. */
-export interface WafCapture {
+interface WafCapture {
   id: number; url: string; method: string | null; status_code: number | null
 }
 
 /** Who captured the cited exchange, from its own recorded sources rather
  *  than from the target it hangs off — a shared target shares the target,
  *  not the fact that this engagement fetched something. */
-export type WafCaptureProvenance =
+type WafCaptureProvenance =
   | 'own' | 'shared' | 'other' | 'ambiguous' | 'unattributed'
 
 /** One dated, endpoint-scoped WAF evidence record — the evidence BEHIND a
@@ -619,7 +619,7 @@ export interface VulnLifecycle {
 }
 
 /** One host carrying the same finding. */
-export interface VulnOccurrence {
+interface VulnOccurrence {
   id: number; target_id: number; host: string; project_code: string
   port: number | null; protocol: string | null
   status: string; severity: string
@@ -643,7 +643,7 @@ export interface VulnOccurrence {
  *  the highlight uses: a line number names the whole of a minified
  *  file and so points at nothing. */
 /** One readable rendering of the asset a credential sits in. */
-export interface SourceView {
+interface SourceView {
   origin: string
   path: string
   bytes: number
@@ -917,7 +917,7 @@ export interface VulnDetail extends Vuln {
   configuration_changed: string[]
 }
 
-export interface Poc {
+interface Poc {
   id: number; target_id: number; host: string; project_code: string
   title: string; status: string; path: string | null
   exit_code: number | null; notes: string | null
@@ -1258,7 +1258,7 @@ export interface ProxyGrant {
   revoked_at: string | null
 }
 
-export type ProxyOutcome =
+type ProxyOutcome =
   'allowed' | 'refused_auth' | 'refused_agent' | 'refused_scope' | 'refused_command'
   | 'refused_policy' | 'refused_rate'
 
@@ -1318,7 +1318,7 @@ export interface GhostTrafficTarget {
   allowed: number; refused: number; transferred: number; ghosts: number; last_seen: string
 }
 
-export interface ProxyAssetPolicy {
+interface ProxyAssetPolicy {
   blocked: boolean
   connections_per_minute: number | null
 }
@@ -1343,11 +1343,6 @@ export interface WebAddress {
   notes: string | null
   created_at: string; updated_at: string
 }
-export interface DomainCandidate {
-  id: number; name: string; root_domain: string
-  source: string; score: number; reason: string | null
-  state: string; times_seen: number; created_at: string
-}
 /** `searched` means amass has already walked this zone, or a task to
  *  walk it has already been raised — the same disjunction the
  *  `auto_amass` standing order skips on. It was hardcoded false for a
@@ -1369,7 +1364,7 @@ export interface AgentStatus {
   detail: string | null
 }
 /** One message in a shared agent thread. */
-export interface AgentTurn {
+interface AgentTurn {
   id: number
   seq: number
   role: 'user' | 'assistant'
@@ -1424,7 +1419,7 @@ export interface AgentSessionBrief {
 
 /** A pending or settled decision the interception/approval gate made. */
 /** The task an approval or a rule belongs to; null for neither. */
-export interface TaskRef {
+interface TaskRef {
   task_id: number | null
   /** The first line of its goal. */
   task_name: string | null
@@ -1861,7 +1856,7 @@ export interface GhostTaskDetail extends GhostTaskRow {
   import_result: ImportResult | { error: string } | null
 }
 
-export interface GhostDebugLine {
+interface GhostDebugLine {
   id: number
   agent_id: number
   agent: string
@@ -2057,10 +2052,10 @@ export interface GhostAgent {
    *  what the dispatcher is steering work away from. */
   active_blocks?: GhostBlock[]
 }
-export type CloudState =
+type CloudState =
   'provisioning' | 'running' | 'cycling' | 'error' | 'terminating' | 'terminated'
 /** One target host refusing one ghost, from the ghost's own baseline. */
-export interface GhostBlock {
+interface GhostBlock {
   host: string
   /** The product that refused it ("Cloudflare", …); null when the
    *  signal was a status pattern rather than a fingerprinted page. */
@@ -2117,7 +2112,7 @@ export interface CloudEffective {
 
 /** One recommended instance size, filtered to regions that actually offer
  *  it, with a fit note computed from what the live fleet is using. */
-export interface CloudInstanceType {
+interface CloudInstanceType {
   instance_type: string
   vcpu: number
   mem_gib: number
@@ -2411,8 +2406,6 @@ export interface GhostTask {
   started_at: string | null
   finished_at: string | null
 }
-export const GHOST_KINDS = ['nmap', 'masscan', 'amass', 'gobuster', 'nuclei',
-  'httpx', 'nslookup', 'reverse_ip'] as const
 export interface WebPacket {
   id: number; url: string; method: string | null; status_code: number | null
   host: string
@@ -2658,7 +2651,7 @@ export interface ImportJob {
   finished_at: string | null
   created_at: string | null
 }
-export interface Implant {
+interface Implant {
   id: number; target_id: number; host: string; project_code: string
   framework: string; implant_id: string
   listener: string | null; user: string | null; domain: string | null
@@ -5187,7 +5180,7 @@ export interface HealthBlock {
 }
 
 /** Attempts and failures lately, not since the install. */
-export interface RecentRates {
+interface RecentRates {
   attempts_1h: number; errors_1h: number
   attempts_24h: number; errors_24h: number
 }
@@ -5244,7 +5237,7 @@ export interface HealthTask {
  *  describe` string from before that reports `v0.1.0-14-gdeadbee`.
  *  Those rows sort to the bottom and are shown as unorderable rather
  *  than as the oldest version, because they are not comparable at all. */
-export interface GhostVersionRow {
+interface GhostVersionRow {
   version: string
   count: number
   /** Whether this is the same version Oddjob itself is running. */
@@ -5259,7 +5252,7 @@ export interface GhostVersionRow {
  *  the newest ghost is running. A fleet split across three versions is
  *  the thing a site admin needs to see; "the newest one is 0.1.0" says
  *  nothing about the two that are not. */
-export interface GhostFleetVersions extends HealthBlock {
+interface GhostFleetVersions extends HealthBlock {
   /** Newest first. Unparseable versions last — see `parsed`. */
   versions: GhostVersionRow[]
   distinct: number
@@ -5389,7 +5382,7 @@ export interface AuditFilter {
   before?: number
 }
 
-export interface AuditEntry {
+interface AuditEntry {
   id: number
   at: string
   source: string

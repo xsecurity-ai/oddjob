@@ -20,10 +20,10 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import json  # noqa: E402
-import os  # noqa: E402
-import urllib.error  # noqa: E402
-import urllib.request  # noqa: E402
+import json
+import os
+import urllib.error
+import urllib.request
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8035")
 ok = fail = 0
@@ -142,15 +142,15 @@ check("...and the row stays, so it can be switched back on",
       any(x["id"] == lid for x in rows))
 
 print("\n== what the ghost is told ==")
-import asyncio  # noqa: E402
-from datetime import UTC, datetime, timedelta  # noqa: E402
+import asyncio
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app import listeners as L  # noqa: E402
-from app import shellhub  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import Agent, Project, ShellExchange, ShellSession, Target  # noqa: E402
+from app import listeners as L
+from app import shellhub
+from app.db import SessionLocal
+from app.models import Agent, Project, ShellExchange, ShellSession, Target
 
 
 async def plan():
@@ -214,8 +214,8 @@ check("switching one off clears what the ghost last said about it",
 
 
 print("\n== a callback owns the host ==")
-from app import proxytunnel, shellwork  # noqa: E402
-from app.shellhub import hub  # noqa: E402
+from app import proxytunnel, shellwork
+from app.shellhub import hub
 
 
 def announcement(peer, protocol=None, port=None):
@@ -503,7 +503,7 @@ async def two_commands_before_either_answers():
             .order_by(ShellExchange.seq))).scalars().all()]
 
 
-from sqlalchemy import func  # noqa: E402
+from sqlalchemy import func
 
 SID_TWICE, typed = asyncio.run(two_commands_before_either_answers())
 check("both commands are recorded", len(typed) == 2, str(typed))
@@ -641,7 +641,7 @@ check("a documentation address geolocates to nothing, without erroring",
 
 # The port must not reach the lookup, and an IPv6 peer is
 # `[::1]:4444` -- so the split is on the LAST colon, unwrapped.
-from app.routers.c2 import _peer_geo  # noqa: E402
+from app.routers.c2 import _peer_geo
 
 check("a v4 peer strips its port before looking up",
       _peer_geo("203.0.113.9:40000") is None)   # no geo for TEST-NET-3
@@ -655,7 +655,7 @@ print("\n== a scanner is told apart from a shell ==")
 # fleet to run one, four scanner sessions arrived within hours and
 # were indistinguishable from the real one -- which is how a Google
 # Cloud range in Belgium got read as the operator's home connection.
-from app import shellprobe  # noqa: E402
+from app import shellprobe
 
 st, why = shellprobe.classify(b"GET / HTTP/1.1\r\nHost: 192.0.2.31\r\n")
 check("an HTTP request is a scanner, not a shell",
@@ -880,7 +880,7 @@ print("\n== an interactive shell on the ghost's own box ==")
 # SOCKS-proxy decision, an admin call, and it opens the way a caught
 # shell does: a pending row, then the Ghost binds a stream to it. A
 # host-shell session never touches a target's pwned flag.
-from app.routers import agents as _agents  # noqa: E402
+from app.routers import agents as _agents
 
 # A ghost that has not said whether it can serve one (an older build,
 # or one that has not beaten yet) is refused: a session no ghost will
@@ -1267,11 +1267,11 @@ check("a ghost will not open more host shells than the cap at once",
 # whole connection -- pinning the oldest xmin and stalling autovacuum across the
 # database, the same failure #490 fixed in the asset scanner. Guard that the
 # release stays ahead of the blocking read in every long-lived socket handler.
-import inspect as _pyinspect  # noqa: E402
+import inspect as _pyinspect
 
-from app.routers.agents import proxy_tunnel as _pt  # noqa: E402
-from app.routers.agents import shell_tunnel as _stun  # noqa: E402
-from app.routers.c2 import terminal as _term  # noqa: E402
+from app.routers.agents import proxy_tunnel as _pt
+from app.routers.agents import shell_tunnel as _stun
+from app.routers.c2 import terminal as _term
 
 for _name, _fn in (("terminal", _term), ("shell_tunnel", _stun), ("proxy_tunnel", _pt)):
     _src = _pyinspect.getsource(_fn)

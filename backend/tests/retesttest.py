@@ -11,8 +11,8 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from app.models import Poc  # noqa: E402
-from app.retestwork import (  # noqa: E402
+from app.models import Poc
+from app.retestwork import (
     RETEST_VERDICTS,
     apply_result,
 )

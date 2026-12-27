@@ -153,9 +153,6 @@ func KindMemMB(kind string) int {
 	return taskMemMB
 }
 
-// InProcess reports whether a kind runs inside the agent's own heap.
-func InProcess(kind string) bool { return inProcessKinds[kind] }
-
 // Load is what the agent is already carrying, for the affordability
 // decision. The zero value is "nothing running, agent memory unknown",
 // which reduces to the plain host check.
@@ -280,10 +277,6 @@ func UnaffordableUnder(availMB int, l Load) []string {
 	sort.Strings(out)
 	return out
 }
-
-// CannotRun is Unaffordable for this host, read now, with nothing
-// running and the agent's memory unread.
-func CannotRun() []string { return Unaffordable(availableMemMB()) }
 
 // CannotRunWith is CannotRun given the kinds in flight and an idle
 // baseline for the agent's own memory (0 if never seen idle). Reads

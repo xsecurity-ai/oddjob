@@ -80,8 +80,6 @@ PENDING = "pending"
 #: The filter word for "a secret finding nobody has validated". Not
 #: stored: NULL in `validation_status` is what it means.
 NOT_RUN = "not_run"
-#: Every value the vulns-list filter accepts.
-FILTER_VALUES = (*VERDICTS, PENDING, NOT_RUN)
 
 #: Who asked, as recorded: the engagement's own switch, or a person
 #: confirming this one request.

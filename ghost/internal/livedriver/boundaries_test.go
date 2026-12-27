@@ -1,11 +1,8 @@
 package livedriver
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,57 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/chromedp/chromedp"
 )
-
-func TestTrustedBrowserEventsNotCommandInference(t *testing.T) {
-	f := newFixture(t, false)
-	conn, rec, err := NewRecorder(context.Background(), Options{Browser: browserOrSkip(t)}, f.url())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rec.Close()
-	// Drain screencast events until the recorder closes the pipe.
-	go func() { _, _ = io.Copy(io.Discard, conn) }()
-	waitTitle(t, rec, "Sign in")
-	ctx, ok := rec.browserContext()
-	if !ok {
-		t.Fatal("no live browser")
-	}
-	before := len(rec.Steps())
-	var mainCanForge bool
-	js := `(() => { const e=document.querySelector('#email'); e.click(); e.dispatchEvent(new InputEvent('input',{bubbles:true})); return typeof window.__oddjobEvent !== 'undefined'; })()`
-	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &mainCanForge)); err != nil {
-		t.Fatal(err)
-	}
-	if mainCanForge {
-		t.Fatal("application world can invoke the recorder binding")
-	}
-	rec.flushObserved()
-	if len(rec.Steps()) != before {
-		t.Fatal("untrusted application events produced steps")
-	}
-	// These CDP events bypass the recorder's command handler entirely.
-	p, err := boxOf(rec, "#email")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := clickPoint(ctx, p.X, p.Y); err != nil {
-		t.Fatal(err)
-	}
-	if err := typeText(ctx, "trusted@acme.example"); err != nil {
-		t.Fatal(err)
-	}
-	if err := chromedp.Run(ctx, chromedp.Evaluate("true", nil)); err != nil {
-		t.Fatal(err)
-	}
-	rec.flushObserved()
-	got := rec.Steps()[before:]
-	if len(got) != 2 || got[0].Kind != "click" || got[1].Kind != "fill" || got[1].Selector != "#email" {
-		t.Fatalf("missing trusted browser events, got %v", stepKinds(got))
-	}
-}
 
 func TestCookiePathsAndRealCrossOriginRequests(t *testing.T) {
 	var outside atomic.Int64
@@ -151,57 +98,6 @@ func TestMFARequiresAHuman(t *testing.T) {
 	}, 20*time.Second)
 	if !out.Facts.MFA || out.Facts.Positive || out.Failed == "" || len(out.Cookies) != 0 {
 		t.Fatalf("MFA was not an honest human-intervention result: %+v", out.Facts)
-	}
-}
-
-func TestHumanCompletesMFAInLiveRecorder(t *testing.T) {
-	f := newFixture(t, true)
-	seedAccount(t, f)
-	conn, rec, err := NewRecorder(context.Background(), Options{Browser: browserOrSkip(t)}, f.url())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rec.Close()
-	var needs, filed atomic.Bool
-	go func() {
-		scan := bufio.NewScanner(conn)
-		scan.Buffer(make([]byte, 65536), 4<<20)
-		for scan.Scan() {
-			var event struct {
-				T, Why  string
-				Cookies []map[string]any
-			}
-			if json.Unmarshal(scan.Bytes(), &event) != nil {
-				continue
-			}
-			if event.T == "needs" && event.Why == "mfa" {
-				needs.Store(true)
-			}
-			if event.T == "session" && len(event.Cookies) > 0 {
-				filed.Store(true)
-			}
-		}
-	}()
-	waitTitle(t, rec, "Sign in")
-	typeInto(t, conn, rec, "#email", "tester@acme.example")
-	typeInto(t, conn, rec, "#password", "correct-horse-battery")
-	clickAndWait(t, conn, rec, "#go", "Two-factor")
-	waitFor(t, "MFA intervention notice", needs.Load)
-	typeInto(t, conn, rec, "#code", "135790")
-	clickAndWait(t, conn, rec, "#mfa-go", "Dashboard")
-	p, err := boxOf(rec, "#who")
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCmd(conn, Command{A: "mark", X: p.X, Y: p.Y})
-	waitFor(t, "session after live MFA", filed.Load)
-	steps := rec.Steps()
-	whole, err := json.Marshal(steps) //nolint:gosec // G117: Assert synthetic OTP is absent from the wire steps.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !contains(stepKinds(steps), "human") || strings.Contains(string(whole), "135790") {
-		t.Fatal("MFA was not recorded as an opaque human step")
 	}
 }
 

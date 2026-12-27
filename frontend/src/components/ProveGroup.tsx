@@ -39,7 +39,7 @@ export type Group =
 /** The rollup's search and filters, so the request matches the row. */
 type RollupScope = { q?: string; filters?: string; logic?: 'and' | 'or' }
 
-export function describe(g: Group): string {
+function describe(g: Group): string {
   if ('host' in g) return g.host
   if ('title' in g) return `${g.title} (${g.severity})`
   return `${g.vuln_ids.length} selected finding(s)`

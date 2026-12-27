@@ -54,7 +54,7 @@ export type MarkedReachability = typeof MARKED_REACHABILITY[number]
  *  `length` is what the Host cell reserves, and it is the same string the
  *  marker draws (plus the space between the two parts), so a reserve and
  *  a label cannot disagree. */
-export const WAF_MARKER_CONTEXT = 'WAF'
+const WAF_MARKER_CONTEXT = 'WAF'
 
 export function wafMarkerLabel(state: MarkedReachability): {
   context: string; verdict: string; text: string; length: number

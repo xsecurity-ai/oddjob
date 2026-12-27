@@ -80,14 +80,14 @@ admin = call("/api/auth/setup", "POST",
 call("/api/projects", "POST", {"code": "LOCK", "name": "Row locks"}, token=admin)
 call("/api/projects", "POST", {"code": "LOCK2", "name": "Row locks, other"}, token=admin)
 
-from sqlalchemy import select, text  # noqa: E402
+from sqlalchemy import select, text
 
-from app import merge as merge_mod  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.intel.access import Access  # noqa: E402
-from app.models import Project, Target, TargetShare  # noqa: E402
-from app.routers import enumerate as enum_mod  # noqa: E402
-from app.routers import scans  # noqa: E402
+from app import merge as merge_mod
+from app.db import SessionLocal
+from app.intel.access import Access
+from app.models import Project, Target, TargetShare
+from app.routers import enumerate as enum_mod
+from app.routers import scans
 
 
 def nmap(host: str, uptime: int, ports=(22, 443)) -> str:

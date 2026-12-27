@@ -530,7 +530,7 @@ print("\n== a logged value cannot forge a log line ==")
 # invent an entry nobody wrote, and a forged entry here is not cosmetic
 # -- it is evidence. Sanitised at the logging site, because the callers
 # are the part that keeps changing.
-from app.audit import for_log  # noqa: E402
+from app.audit import for_log
 
 _forged = "scan\n2026-01-01 12:00:00 INFO  authorised by root"
 check("a newline cannot start a second line",
@@ -633,11 +633,11 @@ print("\n== versions ==")
 # the number: hard-coding 0.0.1 here would make this file the second
 # place the version is written down, which is the thing the whole
 # arrangement exists to prevent.
-import re as _re  # noqa: E402
+import re as _re
 
-from app.servicehealth import fleet_versions as _fv  # noqa: E402
-from app.servicehealth import semver_key as _sk  # noqa: E402
-from app.version import VERSION as _VER  # noqa: E402
+from app.servicehealth import fleet_versions as _fv
+from app.servicehealth import semver_key as _sk
+from app.version import VERSION as _VER
 
 _srv = (h or {}).get("server", {})
 check("the health page reports the Oddjob version",
@@ -710,12 +710,12 @@ print("\n== health is recorded from inside the send, not at its call sites ==")
 # There are ten slack.post call sites and four send_mail ones. Recording
 # at each is how one gets forgotten, and the forgotten one is the path
 # whose silence nobody notices.
-import asyncio as _aio  # noqa: E402
+import asyncio as _aio
 
-from app import servicehealth as _sh  # noqa: E402
+from app import servicehealth as _sh
 from app import slack as _slack
-from app.db import SessionLocal as _SL  # noqa: E402
-from app.models import ServiceHealth as _SH  # noqa: E402
+from app.db import SessionLocal as _SL
+from app.models import ServiceHealth as _SH
 
 
 async def _post_with(stub):
@@ -776,9 +776,9 @@ check("a subsystem with no row is 'unused', not 'ok'",
 # =====================================================================
 print("\n--- the health cards' sparkline data ---")
 
-from datetime import UTC as _UTC  # noqa: E402
-from datetime import datetime as _dt  # noqa: E402
-from datetime import timedelta as _td  # noqa: E402
+from datetime import UTC as _UTC
+from datetime import datetime as _dt
+from datetime import timedelta as _td
 
 _NOW = _dt(2026, 10, 13, 12, 0, tzinfo=_UTC)
 _W = _td(hours=24)
@@ -1042,9 +1042,9 @@ if DB:
 # rejected is told about the socket close instead -- which describes
 # nothing they can act on, and is not even true of the send.
 # ---------------------------------------------------------------------
-import smtplib as _smtplib  # noqa: E402
+import smtplib as _smtplib
 
-from app import mailer as _mailer  # noqa: E402
+from app import mailer as _mailer
 
 
 class _DeadSMTP:

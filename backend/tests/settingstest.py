@@ -142,9 +142,9 @@ check("libpq keyword form accepted",
 # ======================================= certificate transparency gate
 # The one source in Oddjob that SENDS the client's name anywhere. The
 # tests that matter are the ones about it staying shut.
-import asyncio as _aio  # noqa: E402
+import asyncio as _aio
 
-from app import ctlogs as _ct  # noqa: E402
+from app import ctlogs as _ct
 
 print("\n== CT is off until somebody decides otherwise ==")
 check("disabled by default", _ct.enabled({}) is False)

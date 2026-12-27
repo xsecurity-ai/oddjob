@@ -1,0 +1,65 @@
+name: Go, with its caches
+description: >-
+  Go, the agent's modules, and the compiled dependencies for one kind of build.
+
+# Written only on main, read everywhere. The repository has 10 GB of cache in
+# all and the least recently used goes first, so an entry per commit pushed out
+# the entries that would have helped: a branch can read main's caches, and no
+# other branch can read a branch's.
+#
+# The key is the Go version and go.sum, not the commit. Nearly all of the time
+# goes into dependencies, which change with go.sum; Go keys each package on its
+# contents, so the agent's own changed packages are simply compiled again.
+# Tests run with -count=1, so a cached RESULT can never stand in for a run.
+inputs:
+  cache:
+    description: Name of the build cache. One per target and set of build flags.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      id: go
+      with:
+        go-version: '1.27'
+        cache: false
+
+    - name: Modules
+      id: modules
+      if: github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: go-mod-${{ runner.os }}-${{ hashFiles('ghost/go.sum') }}
+        restore-keys: go-mod-${{ runner.os }}-
+    - name: Modules (main, saved)
+      id: modules-main
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: go-mod-${{ runner.os }}-${{ hashFiles('ghost/go.sum') }}
+        restore-keys: go-mod-${{ runner.os }}-
+
+    # All of them, so the entry whichever job saves is complete for the rest.
+    - name: Download the modules
+      if: steps.modules.outputs.cache-hit != 'true' && steps.modules-main.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ghost
+      run: go mod download
+
+    - name: Compiled dependencies
+      if: github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: go-build-${{ runner.os }}-${{ inputs.cache }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('ghost/go.sum') }}
+        restore-keys: go-build-${{ runner.os }}-${{ inputs.cache }}-${{ steps.go.outputs.go-version }}-
+    - name: Compiled dependencies (main, saved)
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: go-build-${{ runner.os }}-${{ inputs.cache }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('ghost/go.sum') }}
+        restore-keys: go-build-${{ runner.os }}-${{ inputs.cache }}-${{ steps.go.outputs.go-version }}-

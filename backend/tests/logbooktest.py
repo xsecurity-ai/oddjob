@@ -365,7 +365,7 @@ print("\n== MCP ==")
 st, key = call("/api/auth/keys?name=claude-laptop", "POST", token=writer)
 os.environ["ODDJOB_URL"] = BASE
 os.environ["ODDJOB_API_KEY"] = key["key"]
-import oddjob_mcp as M  # noqa: E402
+import oddjob_mcp as M
 
 r = asyncio.run(M.add_logbook_entry("LOGA", H, "XXE on /upload", "failure",
                                     technique="xxe", detail="parser rejects DTDs",
@@ -484,7 +484,7 @@ check("agent add_logbook_entry says failures are worth logging",
       "failed attempt is as valuable as a success" in ag["desc"]["add_logbook_entry"])
 
 print("\n== the assistant's prompt ==")
-from app.routers.agent import SYSTEM, _logbook_block  # noqa: E402
+from app.routers.agent import SYSTEM, _logbook_block
 
 check("the system prompt tells the assistant to read and write the log book",
       "logbook_check" in SYSTEM and "add_logbook_entry" in SYSTEM)

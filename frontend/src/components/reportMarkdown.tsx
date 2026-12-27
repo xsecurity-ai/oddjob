@@ -203,7 +203,7 @@ function splitRow(line: string): string[] {
 
 /** Block structure. A line that is not understood starts or continues a
  *  paragraph, so nothing is ever dropped. */
-export function parseBlocks(src: string): Block[] {
+function parseBlocks(src: string): Block[] {
   const lines = (src ?? '').replace(/\r\n?/g, '\n').split('\n')
   const out: Block[] = []
   let i = 0

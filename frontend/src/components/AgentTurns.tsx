@@ -17,7 +17,7 @@ export interface ChatTurn {
 
 /** Whether a tool answered with an error, a refusal or a hold. Its result is
  *  JSON, inside the untrusted-data frame when that is on, and may be cut. */
-export const stepFailed = (s: AgentStep) =>
+const stepFailed = (s: AgentStep) =>
   /^(\[UNTRUSTED_DATA [^\n]*\n)?\s*\{\s*"error"\s*:\s*(?!null|""|false)/.test(s.result ?? '')
 
 /** One message. `render` draws its text; without it, it is plain text. */

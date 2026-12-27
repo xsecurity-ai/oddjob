@@ -16,16 +16,16 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 os.environ["ODDJOB_DB_NULLPOOL"] = "1"
 
-import asyncio  # noqa: E402
-import json  # noqa: E402
-import logging  # noqa: E402
-import re  # noqa: E402
-import time  # noqa: E402
-import traceback  # noqa: E402
-from datetime import UTC, datetime, timedelta  # noqa: E402
+import asyncio
+import json
+import logging
+import re
+import time
+import traceback
+from datetime import UTC, datetime, timedelta
 
-import httpx  # noqa: E402
-from sqlalchemy import (  # noqa: E402
+import httpx
+from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
@@ -40,10 +40,10 @@ from sqlalchemy import (  # noqa: E402
     update,
 )
 
-from app import events, toolrun, trash  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.main import app  # noqa: E402
-from app.models import (  # noqa: E402
+from app import events, toolrun, trash
+from app.db import SessionLocal
+from app.main import app
+from app.models import (
     TRASH_KINDS,
     AgentTask,
     AuditEvent,
@@ -60,7 +60,7 @@ from app.models import (  # noqa: E402
     Vuln,
     WebAddress,
 )
-from app.targetshare import in_project  # noqa: E402
+from app.targetshare import in_project
 
 ok = fail = 0
 WORD = "zqtrashword"          # only on rows a delete should take

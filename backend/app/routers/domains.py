@@ -37,16 +37,6 @@ from ..targetshare import in_project
 from ..tasking import tasked_subjects
 from ..timeline import record
 
-
-def _conflict_insert(session, model):
-    """An INSERT that can carry `on_conflict_do_nothing`.
-
-    The generic `insert()` cannot; the Postgres dialect's can.
-    """
-    from sqlalchemy.dialects.postgresql import insert as _ins
-    return _ins(model)
-
-
 router = APIRouter(prefix="/api/domains", tags=["domains"])
 
 

@@ -71,12 +71,12 @@ for code, title, sev in (("WTX", "Remediate me", "critical"),
          {"host": "app.acme.example", "title": title, "severity": sev,
           "port": 8080}, token=admin)
 
-from _pg import connect  # noqa: E402
-from sqlalchemy import select  # noqa: E402
+from _pg import connect
+from sqlalchemy import select
 
-from app.agent import pocworker, providers, remediate  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import AgentTask, LlmCall, Poc, Project, Target, Vuln  # noqa: E402
+from app.agent import pocworker, providers, remediate
+from app.db import SessionLocal
+from app.models import AgentTask, LlmCall, Poc, Project, Target, Vuln
 
 #: How long the fake model takes. Long enough that a transaction held
 #: across it is unmistakable, short enough to keep the suite quick.

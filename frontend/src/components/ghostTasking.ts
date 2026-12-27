@@ -24,7 +24,7 @@ export type AgentChoice = number | null
  *  `lost`, which is `busy` after the server has given up on it — the
  *  agent is still holding tasks, so it still looks occupied, but it
  *  has stopped answering and its work has been handed back. */
-export const LIVE_STATUSES = ['online', 'busy'] as const
+const LIVE_STATUSES = ['online', 'busy'] as const
 
 export function isLive(a: GhostAgent): boolean {
   return (LIVE_STATUSES as readonly string[]).includes(a.status)
@@ -84,7 +84,7 @@ export function useFleet(project: string | null): Fleet {
 }
 
 /** The agent a choice resolves to, or undefined for the pool. */
-export function agentOf(fleet: Fleet, choice: AgentChoice): GhostAgent | undefined {
+function agentOf(fleet: Fleet, choice: AgentChoice): GhostAgent | undefined {
   return choice === null ? undefined : fleet.agents.find((a) => a.id === choice)
 }
 

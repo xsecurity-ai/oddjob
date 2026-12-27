@@ -55,8 +55,8 @@ def call(p, m="GET", b=None, token=None):
         except Exception: return e.code, raw[:300]
 
 
-from app import automation as _au  # noqa: E402
-from app.automation import (  # noqa: E402
+from app import automation as _au
+from app.automation import (
     BATCH,
     NMAP_PROFILES,
     WEB_KINDS,
@@ -64,10 +64,10 @@ from app.automation import (  # noqa: E402
     plan,
 )
 from app.models import (
-    NMAP_CHOICES,  # noqa: E402
-    WEB_CHOICES,  # noqa: E402
+    NMAP_CHOICES,
+    WEB_CHOICES,
 )
-from app.webtargets import MAX_SEEDS, crawlable_path, group_seeds  # noqa: E402
+from app.webtargets import MAX_SEEDS, crawlable_path, group_seeds
 
 # =====================================================================
 # Part 1 — what the policies choose
@@ -187,7 +187,7 @@ check("the gap report counts the one host, not the two cloud ids",
 # The operator reasonably concluded the automation was broken and went
 # and ran it themselves. One engagement showed 3,827 outstanding
 # across nine policies with the gate allowing exactly zero.
-from app.scope import ScopeIndex, classify  # noqa: E402
+from app.scope import ScopeIndex, classify
 
 SCOPED = ScopeIndex([classify("in.acme.example"),
                      classify("!out.acme.example")])
@@ -549,13 +549,13 @@ print("\n--- the scope gate refuses a candidate the policy wanted ---")
 # Narrow the scope so the estate contains something out of it, then ask
 # `run_once` directly: the worker is what has to consult the gate, and
 # asserting it on `plan` would be asserting the wrong layer.
-import asyncio  # noqa: E402
+import asyncio
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import func, select
 
-from app.automation import run_once, snapshot  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import Agent, AgentTask, Project, Target, WebAddress  # noqa: E402
+from app.automation import run_once, snapshot
+from app.db import SessionLocal
+from app.models import Agent, AgentTask, Project, Target, WebAddress
 
 call("/api/projects/AUTO2/scope", "POST",
      {"lines": ["in.acme.example"]}, token=admin)
@@ -1214,7 +1214,7 @@ asyncio.run(cloud_is_not_a_name())
 # =====================================================================
 print("\n--- a cloud zone is never enumerated ---")
 
-from app import clouds  # noqa: E402
+from app import clouds
 
 check("twenty providers", len(clouds.PROVIDERS) == 20, len(clouds.PROVIDERS))
 check("the big four are there",
@@ -1231,20 +1231,6 @@ for name, want in [
 ]:
     check(f"is_cloud_domain({name!r}) is {want}",
           clouds.is_cloud_domain(name) is want)
-
-# Asserted as set membership rather than with `in`. These are exact
-# entries in a list of domains, but CodeQL reads `"amazonaws.com" in
-# <anything>` as a URL substring check and files it as a high-severity
-# incomplete-sanitization alert. Saying it this way is unambiguous to
-# both the reader and the scanner.
-check("approving providers yields their domains",
-      set(clouds.domains_for(["aws"])).issuperset({"amazonaws.com"})
-      and set(clouds.domains_for(["azure"])).issuperset(
-          {"azurewebsites.net"}))
-check("an unknown provider key is ignored, not fatal",
-      clouds.domains_for(["aws", "not-a-cloud"]) == clouds.domains_for(["aws"]))
-check("nothing selected yields nothing", clouds.domains_for([]) == []
-      and clouds.domains_for(None) == [])
 
 print("\n--- auto_web starts from everywhere it could go, not just "
       "the URLs already recorded ---")
@@ -1622,7 +1608,7 @@ print("\n--- one cycle cannot queue an unbounded amount ---")
 # cap is what bounds how wrong a single cycle can be when that check
 # is next mistaken. It withholds nothing: the following cycle takes
 # the next batch.
-from app.automation import WEB_PER_CYCLE  # noqa: E402
+from app.automation import WEB_PER_CYCLE
 
 many = {f"https://h{i}.example/" for i in range(WEB_PER_CYCLE * 3)}
 p = plan(Snapshot(auto_web="both", web_urls=many))
@@ -1701,7 +1687,7 @@ check("both+confirm queues all three kinds for one URL",
 
 # The choice lists live in two modules so schemas.py can validate
 # without importing automation. They have to agree.
-from app.models import NUCLEI_CHOICES as _NC  # noqa: E402
+from app.models import NUCLEI_CHOICES as _NC
 
 check("the choice list and the kind map still agree",
       set(_NC) == {"off", *_au.NUCLEI_KINDS}, sorted(_NC))
@@ -1805,7 +1791,7 @@ print("\n== auto_poc: the floor is a floor ==")
 # The value is the LOWEST severity worth proving, so one setting
 # carries both "is this on" and "how far down" -- and the two cannot
 # drift apart the way a boolean plus a threshold would.
-from app.automation import poc_severities  # noqa: E402
+from app.automation import poc_severities
 
 check("off covers nothing", poc_severities("off") == ())
 check("critical covers only critical",
@@ -1827,7 +1813,7 @@ for bad in ("typo", "", "all", "none", "sev1"):
           poc_severities(bad) == (), str(poc_severities(bad)))
 
 print("\n== auto_poc is not in the kitchen sink ==")
-from app.automation import KITCHEN_SINK, Snapshot, effective  # noqa: E402
+from app.automation import KITCHEN_SINK, Snapshot, effective
 
 check("the sink does not switch proving on",
       "auto_poc" not in KITCHEN_SINK, sorted(KITCHEN_SINK))
@@ -1842,7 +1828,7 @@ check("...while the sink really does turn the others up",
       f"{_sunk.auto_nmap} {_sunk.auto_nuclei}")
 
 print("\n== and it reports its own backlog ==")
-from app.automation import Gap, gaps  # noqa: E402
+from app.automation import Gap, gaps
 
 _off = gaps(Snapshot(auto_poc="off", poc_backlog=12))
 check("a policy that is off has no gap, whatever is outstanding",
@@ -1878,7 +1864,7 @@ _ = Gap
 # simply never finished. The kinds that WERE listed sat at 1.0-2.1
 # runs per subject.
 print("\n== a policy does not re-queue what it has already tasked ==")
-from app.automation import TASKED_KINDS  # noqa: E402
+from app.automation import TASKED_KINDS
 
 _URLS = {"https://web.acme.example/", "https://shop.acme.example/"}
 
@@ -1973,7 +1959,7 @@ check("...and the regex found the checks at all, rather than nothing",
 # to mean.
 
 print("\n== a scope entry that names a host becomes a target ==")
-from app.automation import scope_hosts  # noqa: E402
+from app.automation import scope_hosts
 
 call("/api/projects", "POST",
      {"code": "SCOPEM", "name": "Scope materialise",
@@ -2092,7 +2078,7 @@ asyncio.run(cloud_not_materialised())
 
 
 print("\n== amass task enrichment: wordlist labels and per-source keys ==")
-from app import amassargs  # noqa: E402
+from app import amassargs
 
 # The derivation rule, in isolation: subdomain labels only. The
 # registrable domain and the public suffix (acme, example, com) are the
@@ -2201,7 +2187,7 @@ asyncio.run(wake_runs_a_cycle_now())
 # it is true. Re-saving an already-on policy must not count (no pointless
 # cycle), and turning one off must not poke at all -- which is what the
 # handler gets by comparing this before and after.
-from app.routers.projects import _order_on as _oo  # noqa: E402
+from app.routers.projects import _order_on as _oo
 
 check("a mode column is on when not 'off'", _oo("auto_web", "crawl"))
 check("...and off when 'off'", not _oo("auto_web", "off"))
@@ -2212,7 +2198,7 @@ check("...and off when false", not _oo("auto_amass", False))
 # Autoscaling has the same shape with its own flag the cloud-management
 # loop waits on. Just the primitive here; the loop that consumes it lives
 # in the app's lifespan and is driven there.
-import app.autoscale as _as  # noqa: E402
+import app.autoscale as _as
 
 _as.wake_event.clear()
 check("autoscale starts un-poked", not _as.wake_event.is_set())

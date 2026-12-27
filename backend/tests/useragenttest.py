@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from app import useragents  # noqa: E402
+from app import useragents
 
 passed = failed = 0
 
@@ -28,7 +28,6 @@ def check(label, cond, got=None):
 
 print("== the vendored pool loads ==")
 check("the pool is non-empty", len(useragents.POOL) > 0, len(useragents.POOL))
-check("have_pool() agrees", useragents.have_pool() is True)
 # It is meant to be a "top N"; the exact number floats with the source,
 # but a pool of five would mean the file got truncated.
 check("it is a real pool, not a stub", len(useragents.POOL) >= 20,
@@ -59,8 +58,6 @@ print("== an empty pool falls back, never to a blank header ==")
 _saved = useragents.POOL
 try:
     useragents.POOL = ()
-    check("have_pool() is False with no entries",
-          useragents.have_pool() is False)
     check("random_user_agent() returns None, not '' ",
           useragents.random_user_agent() is None)
 finally:

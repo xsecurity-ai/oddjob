@@ -132,7 +132,7 @@ admin = (_setup or {}).get("access_token") or call(
 # a developer running the suite by hand does not, and re-running it must
 # not fail on "the pack already exists" from the previous run. The codes
 # are still the example vocabulary CLAUDE.md asks for.
-import uuid as _uuid  # noqa: E402
+import uuid as _uuid
 
 RUN = _uuid.uuid4().hex[:6].upper()
 P1, P2 = f"ACME{RUN}", f"FALCON{RUN}"
@@ -372,7 +372,7 @@ check("the image in the zip is sanitised too",
 
 print("\n== the password-protected zip ==")
 sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-from app.reports import zipbundle  # noqa: E402
+from app.reports import zipbundle
 
 PASSWORD = "correct horse battery"
 st, enc, hdrs = call(f"/api/reports/{rid}/download", "POST",
@@ -616,9 +616,9 @@ check("a readonly member cannot import a report type into the project",
            {**pack_json, "documents": docs}, token=reader)[0] == 403)
 
 print("\n== report tools ==")
-import asyncio as _asyncio  # noqa: E402
+import asyncio as _asyncio
 
-import oddjob_mcp as _mcp  # noqa: E402
+import oddjob_mcp as _mcp
 
 _, key = call("/api/auth/keys?name=reports-test", "POST", token=admin)
 observation_text = observation.decode("utf-8")
@@ -679,16 +679,16 @@ check("with no key configured it says plainly that files are plain",
 print("\n== the list does not load report bodies ==")
 # A body is up to 512 KB. Forty of them in a list is the slow query that
 # renders as "there are no reports" -- the worst way for slowness to fail.
-import time as _time  # noqa: E402
+import time as _time
 
-from sqlalchemy import select as _sel  # noqa: E402
+from sqlalchemy import select as _sel
 
-from app.agent.tools import build as _build_tools  # noqa: E402
-from app.db import SessionLocal as _Session  # noqa: E402
-from app.models import Project as _Project  # noqa: E402
-from app.models import Report as _Report  # noqa: E402
-from app.models import ReportRevision as _Rev  # noqa: E402
-from app.models import User as _User  # noqa: E402
+from app.agent.tools import build as _build_tools
+from app.db import SessionLocal as _Session
+from app.models import Project as _Project
+from app.models import Report as _Report
+from app.models import ReportRevision as _Rev
+from app.models import User as _User
 
 
 async def _assistant_report_tools():

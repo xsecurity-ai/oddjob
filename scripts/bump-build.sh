@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Bump the build component when shipped source changes — once per branch.
 #
-# `VERSION` holds a bare semver triple and used to be decided in one
-# place, bump-version.yml, run by hand. That is still true of `minor`
-# and `major`: deciding to call something 0.1.0 is a judgement about
+# `VERSION` holds a bare semver triple. `minor` and `major` are edited by
+# hand, in a pull request: deciding to call something 0.1.0 is a judgement about
 # what changed, and no script can make it.
 #
 # The `build` component is not a judgement. If the code that ships

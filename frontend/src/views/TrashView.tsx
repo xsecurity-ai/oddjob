@@ -31,7 +31,7 @@ const NAMES: Record<string, string> = {
 }
 
 /** "12 findings, 3 services": what an item brings back, biggest first. */
-export function contents(it: Pick<TrashItem, 'kind' | 'contents'>): string {
+function contents(it: Pick<TrashItem, 'kind' | 'contents'>): string {
   const own = { target: 'targets', finding: 'vulns', report: 'reports' }[it.kind]
   return Object.entries(it.contents).filter(([t, n]) => n > 0 && t !== own)
     .sort((a, b) => b[1] - a[1])

@@ -294,11 +294,3 @@ export function ReportsView({ project }: { project: string | null }) {
     </>
   )
 }
-
-/** The chip look the rest of the app gives a state. Kept exported for the
- *  panels that still show one; the reports table itself says its states
- *  in words. */
-export const tag = (c: string) => ({
-  height: 18, fontSize: TYPE.label, bgcolor: alpha(c, 0.14), color: c,
-  border: `1px solid ${alpha(c, 0.4)}`,
-})

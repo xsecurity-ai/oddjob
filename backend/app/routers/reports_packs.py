@@ -13,7 +13,6 @@ place, because reports pin them and the pin is the promise.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from datetime import UTC, datetime
 
@@ -631,7 +630,3 @@ async def import_pack(project: str | None = Query(None),
     await session.refresh(pack)
     await broker.publish("reports", action="pack-import", project=pr.code if pr else None)
     return await _pack_out(session, pack, pr.code if pr else None)
-
-
-def _pack_seed_digest(pack: packs.Pack) -> str:
-    return hashlib.sha256(packs.pack_digest(pack.manifest, pack.docs).encode()).hexdigest()

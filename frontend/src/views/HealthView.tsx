@@ -141,7 +141,7 @@ function UiBuildCell({ serverVersion }: { serverVersion: string | null | undefin
 }
 
 /** One point in a 24-hour history, as `/api/health/site` returns it. */
-export interface HealthPoint {
+interface HealthPoint {
   t: string
   ok: number
   errors: number

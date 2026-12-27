@@ -74,7 +74,7 @@ repos:
   # catches the shapes that matter here even when a key is already
   # revoked and would therefore not verify.
   - repo: https://github.com/trufflesecurity/trufflehog
-    rev: v3.99.0
+    rev: v3.100.2
     hooks:
       - id: trufflehog
         name: trufflehog (verified secrets)
@@ -112,7 +112,7 @@ repos:
       # Bump the build component when shipped source changes, once
       # per branch. See scripts/bump-build.sh for why it is once per
       # BRANCH rather than once per commit, and why `minor` and
-      # `major` are still decided by hand in bump-version.yml.
+      # `major` are still edited by hand.
       #
       # `files` is the definition of "shipped": the agent, the server,
       # the UI, the images that carry them, and the migrations that

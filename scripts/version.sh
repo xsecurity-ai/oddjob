@@ -21,7 +21,7 @@
 #   scripts/bump-build.sh            the BUILD component, automatically,
 #                                    once per branch, when shipped source
 #                                    changes. Run as a pre-commit hook.
-#   .github/workflows/bump-version.yml   minor and major, by hand
+#   a person, in a pull request      minor and major
 #
 # The split is deliberate. "This ships different code" is a fact a
 # script can check; "this is 0.1.0 now" is a judgement about what

@@ -85,13 +85,6 @@ def verify_password(p: str, hashed: str) -> bool:
         return False
 
 
-def needs_rehash(hashed: str) -> bool:
-    try:
-        return _ph.check_needs_rehash(hashed)
-    except Exception:
-        return False
-
-
 # ---------------------------------------------------------------- tokens
 def create_access_token(user: User) -> str:
     now = datetime.now(UTC)

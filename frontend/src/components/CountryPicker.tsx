@@ -30,7 +30,7 @@ import { neon } from '../theme'
  *  codes and never consults this list — it simply shows as its bare
  *  code, which is why `freeSolo` is on. A picker that cannot express
  *  a country would be a picker that forces the restriction off. */
-export const COUNTRIES: Array<{ code: string; name: string }> = [
+const COUNTRIES: Array<{ code: string; name: string }> = [
   { code: 'AE', name: 'United Arab Emirates' }, { code: 'AR', name: 'Argentina' },
   { code: 'AT', name: 'Austria' }, { code: 'AU', name: 'Australia' },
   { code: 'BE', name: 'Belgium' }, { code: 'BR', name: 'Brazil' },

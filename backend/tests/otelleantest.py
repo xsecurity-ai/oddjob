@@ -29,8 +29,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 # One asyncio.run() per section; a pooled asyncpg connection cannot cross loops.
 os.environ.setdefault("ODDJOB_DB_NULLPOOL", "1")
 
-import app.metrics as M  # noqa: E402
-import app.tracing as T  # noqa: E402
+import app.metrics as M
+import app.tracing as T
 
 passed = 0
 
@@ -258,7 +258,7 @@ check("OTEL_TRACES_EXPORTER=none reports tracing off",
       T.setup_tracing(metrics_app, metrics_enabled=True) is False)
 check("...but the HTTP instrumentor is still attached for metrics",
       getattr(metrics_app, "_is_instrumented_by_opentelemetry", False) is True)
-from opentelemetry import trace  # noqa: E402
+from opentelemetry import trace
 
 check("...and no SDK tracer provider was installed",
       type(trace.get_tracer_provider()).__module__.startswith("opentelemetry.trace"),

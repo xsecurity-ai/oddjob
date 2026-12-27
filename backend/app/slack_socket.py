@@ -32,9 +32,6 @@ from .db import SessionLocal
 
 log = logging.getLogger("oddjob.slack.socket")
 
-#: Slack drops the socket if an envelope is not acknowledged quickly.
-#: Acking first and working afterwards is the documented pattern.
-ACK_DEADLINE = 3.0
 #: Reconnect backoff, seconds. Slack rotates the URL roughly hourly and
 #: closes the socket to say so, which is normal, not an error.
 BACKOFF_START = 2.0

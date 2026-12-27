@@ -215,15 +215,6 @@ async def summaries(session: AsyncSession,
     return out
 
 
-async def parse_documents(documents: list[str]) -> list[Dossier]:
-    """Full `Dossier` objects for callers that need more than the summary
-    (the exposure ranking), parsed in a worker thread for the same reason
-    as above. Not kept: a whole parsed dossier is the large thing this
-    module exists not to hold. Not counted in `parses`, which is about
-    the kept summaries."""
-    return [await dossier_cpu(Dossier.model_validate_json, d) for d in documents]
-
-
 async def parse_document(document: str) -> Dossier:
     """One full `Dossier`, parsed in a worker thread.
 

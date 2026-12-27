@@ -32,13 +32,13 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
-import statistics  # noqa: E402
-import time  # noqa: E402
-from datetime import UTC, datetime, timedelta  # noqa: E402
+import asyncio
+import statistics
+import time
+from datetime import UTC, datetime, timedelta
 
-from app import software  # noqa: E402
-from app.software import _OBSERVATION_LIST_CAP, Dossier, add_observation  # noqa: E402
+from app import software
+from app.software import _OBSERVATION_LIST_CAP, Dossier, add_observation
 
 DURATION = float(_sys.argv[1]) if len(_sys.argv) > 1 else 6.0
 #: Every exchange URL is its own endpoint, so a product seen on many URLs

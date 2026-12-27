@@ -14,14 +14,14 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-from app import credseal, credsession  # noqa: E402
-from app.credsession import (  # noqa: E402
+from app import credseal, credsession
+from app.credsession import (
     AuthFacts,
     Flow,
     FlowError,
     judge,
 )
-from app.reports import blobs  # noqa: E402
+from app.reports import blobs
 
 passed = failed = 0
 

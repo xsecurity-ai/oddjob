@@ -9,16 +9,16 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
-import json  # noqa: E402
+import asyncio
+import json
 
-from sqlalchemy import select  # noqa: E402
-from sqlalchemy.orm import selectinload  # noqa: E402
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
-from app import skillhints, skillindex, skills  # noqa: E402
-from app.agent import tools, turnbudget, untrusted  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project, Service, Tag, Target, User, WebAddress  # noqa: E402
+from app import skillhints, skillindex, skills
+from app.agent import tools, turnbudget, untrusted
+from app.db import SessionLocal
+from app.models import Project, Service, Tag, Target, User, WebAddress
 
 ok = fail = 0
 

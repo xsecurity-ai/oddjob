@@ -334,9 +334,9 @@ check("the list carries updated_at too, to compare with",
       listed["updated_at"] == now["updated_at"], listed)
 
 print("\n== how many at once ==")
-from fastapi import HTTPException  # noqa: E402
+from fastapi import HTTPException
 
-from app.bulkops import Slots  # noqa: E402
+from app.bulkops import Slots
 
 slots = Slots(total=3, each=2)
 with slots.hold(1), slots.hold(1):
@@ -356,7 +356,7 @@ with slots.hold(1), slots.hold(3):
     check("a slot is given back", True)
 
 print("\n== a failure's reason ==")
-from app import taskfailures as tf  # noqa: E402
+from app import taskfailures as tf
 
 for said, want, word in (
         ("GET https://web.acme.example:8443/a?b=c: context deadline exceeded",
@@ -376,7 +376,7 @@ check("a Ghost's name is matched whole", tf.reason("died on scan-10", names) == 
 print("\n== MCP ==")
 os.environ["ODDJOB_URL"] = BASE
 os.environ["ODDJOB_API_KEY"] = key
-import oddjob_mcp as M  # noqa: E402
+import oddjob_mcp as M
 
 run = asyncio.run
 b = run(M.get_ghost_tasks("BULK", ids=[ids[0], theirs[0]]))
@@ -405,11 +405,11 @@ check("a model is not shown what a signed-in task said, and still gets its categ
       (b, s))
 
 print("\n== the agent's tools ==")
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app.agent.tools import build  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project, User  # noqa: E402
+from app.agent.tools import build
+from app.db import SessionLocal
+from app.models import Project, User
 
 
 async def agent():

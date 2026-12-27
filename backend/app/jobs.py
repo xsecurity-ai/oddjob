@@ -529,13 +529,6 @@ async def account(session: AsyncSession, call: LlmCall) -> None:
         .execution_options(synchronize_session=False))
 
 
-def brief_of(job: AgentJob) -> dict:
-    try:
-        return json.loads(job.brief or "{}")
-    except ValueError:
-        return {}
-
-
 # ------------------------------------------------- tasks and sessions
 #: What a task or session says, as the queue says it.
 OF_MISSION = {

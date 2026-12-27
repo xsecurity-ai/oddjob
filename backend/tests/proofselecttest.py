@@ -9,7 +9,7 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-from app import proofselect as P  # noqa: E402
+from app import proofselect as P
 
 ok = fail = 0
 

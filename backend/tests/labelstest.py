@@ -8,13 +8,13 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
-import re  # noqa: E402
+import asyncio
+import re
 
-from app import skillindex, skills, tooldefs  # noqa: E402
-from app.agent.missions import _own_packets  # noqa: E402
-from app.agent.tools import Tool  # noqa: E402
-from app.routers.toolcatalog import catalog  # noqa: E402
+from app import skillindex, skills, tooldefs
+from app.agent.missions import _own_packets
+from app.agent.tools import Tool
+from app.routers.toolcatalog import catalog
 
 ok = fail = 0
 
@@ -156,7 +156,7 @@ for line, word in (("keywords: nope\n", "keywords"), ("category: [a]\n", "catego
         check(f"refuses {line.strip()!r}", word in str(e), e)
 
 print("\n== every tool ==")
-import oddjob_mcp  # noqa: E402
+import oddjob_mcp
 
 rows = catalog()
 bad = [(t["name"], why) for t in rows if (why := bad_name(t["title"]))]

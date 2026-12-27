@@ -98,7 +98,6 @@ def channel_for(code: str, prefix: str, explicit: str | None = None) -> str | No
     return normalise_channel(f"{prefix}{code}")
 
 
-
 @dataclass
 class Posted:
     """What happened. `ts` is Slack's message id, needed for threading."""
@@ -904,20 +903,6 @@ async def announce_membership(session, project, username: str, *,
                               category="membership")
     return await announce(session, project, user_role_changed(username, was, now),
                           category="membership")
-
-
-def report_requested(report_type: str) -> str:
-    return f":page_facing_up: Report requested for `{report_type}`."
-
-
-def report_generated(report_type: str, pdf: str | None, docx: str | None) -> str:
-    links = []
-    if pdf:
-        links.append(f"<{pdf}|PDF>")
-    if docx:
-        links.append(f"<{docx}|DOCX>")
-    tail = (" Download " + " or ".join(links)) if links else ""
-    return f":page_facing_up: Report generated for `{report_type}`.{tail}"
 
 
 # --------------------------------------------------------- dispatch

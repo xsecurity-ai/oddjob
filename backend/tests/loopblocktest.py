@@ -30,12 +30,12 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parent))
-import asyncio  # noqa: E402
-import time  # noqa: E402
+import asyncio
+import time
 
-from _pg import connect  # noqa: E402
+from _pg import connect
 
-from app.fingerprints import REVISION  # noqa: E402
+from app.fingerprints import REVISION
 
 ok = fail = 0
 

@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from app.agent.budget import DROPPED, estimate, fit  # noqa: E402
+from app.agent.budget import DROPPED, estimate, fit
 
 passed = failed = 0
 

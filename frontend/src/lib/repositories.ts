@@ -2,7 +2,6 @@ import { ApiError, req } from './api'
 import { push } from './route'
 
 export const SCANNERS = ['semgrep', 'trufflehog', 'osv'] as const
-export type Scanner = (typeof SCANNERS)[number]
 export const SCANNER_LABEL: Record<string, string> = {
   semgrep: 'Code patterns (semgrep)', trufflehog: 'Secrets (trufflehog)',
   osv: 'Vulnerable dependencies (OSV)', map: 'Code map',
@@ -40,7 +39,7 @@ export interface ScanRow {
   detail: string | null; files: number | null; findings: number | null; new_findings: number | null
   requested_by: string | null; created_at: string; finished_at: string | null
 }
-export interface RepoLink {
+interface RepoLink {
   id: number; target_id: number | null; host: string | null; software_id: number | null; software: string | null
 }
 export interface RepositoryDetail extends RepositoryRow {

@@ -20,7 +20,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 # because every assertion below is about the deployment default.
 os.environ.pop("ODDJOB_ALLOW_LOOPBACK_TARGETS", None)
 
-from app.hosts import (  # noqa: E402
+from app.hosts import (
     InvalidHost,
     address_refusal,
     name_refusal,

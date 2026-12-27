@@ -28,7 +28,7 @@ const PacketModal = lazy(() => import('./PacketModal').then((m) => ({ default: m
  * failures are coloured as loudly as successes: they are half the point.
  */
 
-export const OUTCOME_COLOR: Record<LogbookOutcome, string> = themed(() => ({
+const OUTCOME_COLOR: Record<LogbookOutcome, string> = themed(() => ({
   success: neon.green,
   failure: neon.red,
   partial: neon.yellow,
@@ -46,7 +46,7 @@ function when(iso: string): string {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
-export function OutcomeChip({ outcome }: { outcome: LogbookOutcome }) {
+function OutcomeChip({ outcome }: { outcome: LogbookOutcome }) {
   const c = OUTCOME_COLOR[outcome] ?? neon.muted
   return (
     <Chip size="small" label={outcome} sx={{

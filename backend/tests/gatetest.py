@@ -14,11 +14,11 @@ import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
 
-import random  # noqa: E402
-import time  # noqa: E402
+import random
+import time
 
-from app.agent import gate as g  # noqa: E402
-from app.models import ApprovalRule  # noqa: E402
+from app.agent import gate as g
+from app.models import ApprovalRule
 
 passed = failed = 0
 

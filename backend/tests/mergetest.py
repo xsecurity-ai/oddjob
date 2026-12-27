@@ -144,13 +144,13 @@ print("== where each side was discovered ==")
 # bundle that named a bucket is the only account of why that row
 # exists. A cascade would take it on the merge, and nothing would say
 # so -- which is the exact failure this suite exists to catch.
-import asyncio  # noqa: E402
+import asyncio
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project, Target, TargetOrigin  # noqa: E402
-from app.weburl import origin_key  # noqa: E402
+from app.db import SessionLocal
+from app.models import Project, Target, TargetOrigin
+from app.weburl import origin_key
 
 SHARED = "https://www.acme.example/static/shared.js"
 ONLY_IP = "https://www.acme.example/static/legacy.js"

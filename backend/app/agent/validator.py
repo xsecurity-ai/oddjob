@@ -175,10 +175,6 @@ class _Publisher:
                     detail=v.description, vuln_id=v.id)
 
 
-def _secretish(v: Vuln, sec: FindingSecret | None) -> bool:
-    return sec is not None or (v.scanner or "") in SECRET_SCANNERS
-
-
 async def _secret_step(session: AsyncSession, project: Project, v: Vuln,
                        sec: FindingSecret | None, target: Target,
                        out: _Publisher) -> None:

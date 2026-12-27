@@ -95,21 +95,6 @@ ALL_DOMAINS: frozenset[str] = frozenset(
     d for _, domains in PROVIDERS.values() for d in domains)
 
 
-def domains_for(keys: list[str] | tuple[str, ...] | None) -> list[str]:
-    """Domains for the chosen providers, deduplicated and sorted.
-
-    An unknown key is ignored rather than refused: the list here moves
-    over time, and a project that stored `scaleway` before it was
-    added should not fail to load because of it.
-    """
-    out: set[str] = set()
-    for k in keys or ():
-        entry = PROVIDERS.get(str(k).strip().lower())
-        if entry:
-            out.update(entry[1])
-    return sorted(out)
-
-
 def is_cloud_domain(name: str | None) -> bool:
     """Is this a cloud provider's own zone, rather than a client's?
 

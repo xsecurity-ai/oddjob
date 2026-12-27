@@ -17,7 +17,7 @@ import httpx
 # app itself is never imported: everything below talks to the running
 # server, and the one direct database read is a capture the importers
 # would have written -- there is no HTTP route that creates a `WebAddress`.
-from _pg import connect  # noqa: E402
+from _pg import connect
 
 #: A captured Cloudflare refusal, as the proxy would store it: status line,
 #: headers, blank line, body. Invented, from the wording in

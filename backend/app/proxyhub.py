@@ -46,6 +46,10 @@ from .proxytunnel import (
 
 log = logging.getLogger("oddjob.proxy")
 
+#: Strong references: the event loop keeps only weak ones, so a task nobody
+#: holds can be collected before it finishes.
+_CLOSING: set[asyncio.Task] = set()
+
 #: How long to wait for a Ghost to report back on a dial. A SOCKS
 #: client is a browser with its own patience, and holding the socket
 #: past this teaches the operator the proxy is broken rather than
@@ -267,7 +271,9 @@ class Tunnel:
         for s in hit:
             self._drop(s.id)
             if s.dispatched:
-                asyncio.create_task(self._close_revoked(s.id))
+                task = asyncio.create_task(self._close_revoked(s.id))
+                _CLOSING.add(task)
+                task.add_done_callback(_CLOSING.discard)
         return len(hit)
 
     async def _close_revoked(self, sid: int) -> None:

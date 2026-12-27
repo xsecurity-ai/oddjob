@@ -306,8 +306,8 @@ check("agent handoff explains progressive disclosure", "README.md" in guide and
       "progressive disclosure" in guide and "Confidence is written independently" in guide)
 # Exercise the agent-facing workflow, not merely the registration of tool names.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import oddjob_mcp as M  # noqa: E402
-from app.software import FileChange, TemplateChange  # noqa: E402
+import oddjob_mcp as M
+from app.software import FileChange, TemplateChange
 
 os.environ["ODDJOB_URL"] = BASE
 os.environ["ODDJOB_API_KEY"] = call("/api/auth/keys?name=software-agent", "POST", token=admin).json()["key"]
@@ -386,7 +386,7 @@ check("catalog advertises remaining rows", page["returned"] == 1 and page["total
 
 print("\n== normalization: one product, however it was spelled ==")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import softwarenorm as norm  # noqa: E402
+from app import softwarenorm as norm
 
 for label, version, cpes, key, clean, vkind in [
     ("Apache httpd", "2.4.49", None, "apache:http_server", "2.4.49", "exact"),
@@ -450,7 +450,7 @@ check("a legacy wildcard row is 'range unknown', never affected",
       norm.legacy_verdict(_wild, _apache, "2.4.49") == norm.RANGE_UNKNOWN)
 
 print("\n== exposure: grouped, correlated, ranked ==")
-from _pg import connect  # noqa: E402
+from _pg import connect
 
 call("/api/projects", "POST", {"code": "EXPO", "name": "EXPO", "members": [
     {"username": "writer", "role": "user"}, {"username": "reader", "role": "readonly"}]}, admin)
@@ -598,11 +598,11 @@ check("deployments carry the reported version beside the established one",
 # dossiers. Many observations land on a handful of endpoints and every one is
 # seen twice, so this drives both the dedup branch and the deployment-reuse
 # branch the index is meant to accelerate.
-from datetime import UTC as _UTC  # noqa: E402
-from datetime import datetime as _dt  # noqa: E402
+from datetime import UTC as _UTC
+from datetime import datetime as _dt
 
-from app.software import Dossier as _Dossier  # noqa: E402
-from app.software import add_observation as _add_obs  # noqa: E402
+from app.software import Dossier as _Dossier
+from app.software import add_observation as _add_obs
 
 _obs_stream = []
 for _i in range(60):
@@ -654,7 +654,7 @@ check("the duplicate observations were deduped under the index",
 # product whose evidence reached 11000 against the 10000 cap). Fill a
 # dossier exactly to the cap, then prove a further observation is refused and
 # the dossier still re-validates the way import_inventory's persist step does.
-from app.software import _OBSERVATION_LIST_CAP as _CAP  # noqa: E402
+from app.software import _OBSERVATION_LIST_CAP as _CAP
 
 _sat = _Dossier(name="saturated")
 _sat_seen: set = set()

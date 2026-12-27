@@ -18,7 +18,7 @@ import { neon } from '../theme'
    actions on this grid work.
    -------------------------------------------------------------------------- */
 
-export function useTargetColors(project: string | null) {
+function useTargetColors(project: string | null) {
   return useQuery({
     queryKey: ['target-colors', project],
     queryFn: () => api.targetColors(project!),

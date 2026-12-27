@@ -15,7 +15,7 @@ import { SplitBar, cloudLook } from './SplitBar'
 import { neon } from '../theme'
 
 /** Refreshed by live events: the key starts with "ghost". */
-export const policyKey = (project?: string) => ['ghost-autoscale-policy', project ?? '']
+const policyKey = (project?: string) => ['ghost-autoscale-policy', project ?? '']
 
 interface CloudDraft { enabled: boolean; cap: string; regions: string[]; type: string }
 interface Draft {
@@ -29,7 +29,7 @@ interface Draft {
 }
 
 /** The clouds a draft uses, in the panel's order. */
-export const enabledIn = (p: AutoscalePolicy, d: Draft): CloudProvider[] =>
+const enabledIn = (p: AutoscalePolicy, d: Draft): CloudProvider[] =>
   p.clouds.map((c) => c.provider).filter((k) => d.clouds[k]?.enabled)
 
 export function draftOf(p: AutoscalePolicy): Draft {

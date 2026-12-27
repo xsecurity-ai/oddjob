@@ -446,28 +446,6 @@ def sanitize_image(data: bytes, mime: str) -> bytes:
     raise UndecodableImage(f"{mime} cannot be sanitised")
 
 
-def image_size(data: bytes) -> tuple[int, int] | None:
-    """Pixel dimensions, for the UI to lay a preview out before it loads."""
-    try:
-        if data[:8] == b"\x89PNG\r\n\x1a\n":
-            w, h = struct.unpack(">II", data[16:24])
-            return int(w), int(h)
-        if data[:2] == b"\xff\xd8":
-            pos = 2
-            while pos < len(data) - 8:
-                if data[pos] != 0xFF:
-                    return None
-                marker = data[pos + 1]
-                if marker in _JPEG_SOF:
-                    h, w = struct.unpack(">HH", data[pos + 5:pos + 9])
-                    return int(w), int(h)
-                (length,) = struct.unpack(">H", data[pos + 2:pos + 4])
-                pos += 2 + length
-    except (struct.error, IndexError):
-        return None
-    return None
-
-
 # ------------------------------------------------------------------ crypto
 class BadKey(RuntimeError):
     """The configured key cannot be used."""

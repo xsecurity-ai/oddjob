@@ -18,8 +18,8 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app import tooldefs  # noqa: E402
-from app.agent import guard  # noqa: E402
+from app import tooldefs
+from app.agent import guard
 
 #: "METHOD route" -> the tools for it, as the catalog names them.
 COVERED = {

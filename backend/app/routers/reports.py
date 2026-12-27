@@ -52,7 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import (
     audit,
-    reports_skill,  # noqa: F401  (the guide route below uses it)
+    reports_skill,
     trash,
 )
 from ..db import get_session
@@ -74,7 +74,7 @@ from ..reports import blobs, legacy, lint, packs, pdf, zipbundle
 from ..schemas import DeletedOut
 from ..security import effective_role, get_current_user, require_project
 from ..targetshare import in_project
-from . import reports_packs  # noqa: F401  (its router is mounted below)
+from . import reports_packs
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 router.include_router(reports_packs.router)
@@ -217,11 +217,6 @@ class ShareReport(BaseModel):
     note: str | None = Field(None, max_length=2000)
     expected_revision: int | None = Field(None, ge=1)
     shared: StrictBool = True
-
-
-class AttachmentIn(BaseModel):
-    revision: int
-    caption: str | None = Field(None, max_length=500)
 
 
 class DownloadIn(BaseModel):
@@ -644,7 +639,6 @@ async def _zip_entries(session: AsyncSession, report: Report,
             data = (f"Attachment unavailable: {e}\n").encode()
         entries.append(zipbundle.Entry(f.path, data, f.created_at.timestamp()))
     return entries
-
 
 
 @router.get("/guide")
@@ -1079,7 +1073,6 @@ async def restore_revision(report_id: int, revision: int = Query(...),
     await session.refresh(report)
     await _publish("restore", pr.code, report.id)
     return await _detail(session, report, pr, user)
-
 
 
 # ================================================= reports: files, sharing

@@ -1,0 +1,9 @@
+# Where zizmor's advice does not apply here, and why.
+rules:
+  self-repository:
+    # `uses: ./...` runs the action from the commit under test, which is the point.
+    disable: true
+  bot-conditions:
+    ignore:
+      # The pull request's author is checked as well as the actor.
+      - dependabot-auto-merge.yml

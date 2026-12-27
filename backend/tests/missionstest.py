@@ -19,16 +19,16 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import delete, select  # noqa: E402
+from sqlalchemy import delete, select
 
-from app import versionmatch  # noqa: E402
-from app.agent import missionctx, missions, missionscrub  # noqa: E402
-from app.agent.pocworker import _next  # noqa: E402
-from app.agent.providers import Reply, Step  # noqa: E402
-from app.agent.tools import Tool, run  # noqa: E402
-from app.credauth import auth_args_for_host  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app import versionmatch
+from app.agent import missionctx, missions, missionscrub
+from app.agent.pocworker import _next
+from app.agent.providers import Reply, Step
+from app.agent.tools import Tool, run
+from app.credauth import auth_args_for_host
+from app.db import SessionLocal
+from app.models import (
     Agent,
     AgentJob,
     AgentMission,
@@ -45,7 +45,7 @@ from app.models import (  # noqa: E402
     Vuln,
     utcnow,
 )
-from app.routers.agents import _claim, _next_up, _requeue_rest  # noqa: E402
+from app.routers.agents import _claim, _next_up, _requeue_rest
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 ok = fail = 0

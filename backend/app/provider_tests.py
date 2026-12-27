@@ -41,8 +41,6 @@ GATE_KEYS: dict[str, tuple[str, ...]] = {
 # start being relied on. Turning it off never needs a test.
 ENABLE_KEY: dict[str, str] = {"google": "auth.google_enabled"}
 
-GATED_KEYS = {k for ks in GATE_KEYS.values() for k in ks} | set(ENABLE_KEY.values())
-
 
 def digest(provider: str, values: dict) -> str:
     """A stable fingerprint of the credential set, secrets included by hash."""

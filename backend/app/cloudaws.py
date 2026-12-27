@@ -1344,8 +1344,6 @@ CURATED_INSTANCE_TYPES: tuple[dict, ...] = (
     {"instance_type": "c6i.2xlarge", "vcpu": 8, "mem_gib": 16.0},
     {"instance_type": "t3.2xlarge", "vcpu": 8, "mem_gib": 32.0},
 )
-CURATED_TYPE_NAMES: tuple[str, ...] = tuple(
-    t["instance_type"] for t in CURATED_INSTANCE_TYPES)
 
 #: A region's instance-type catalogue barely changes, so this is cached far
 #: longer than the EIP headroom (which moves on every provision).

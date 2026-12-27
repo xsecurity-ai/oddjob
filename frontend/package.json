@@ -9,9 +9,9 @@
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint .",
-    "test:intel": "esbuild test/intel.test.ts --bundle --platform=node --format=esm --outfile=${TMPDIR:-/tmp}/oddjob-intel-test.mjs --log-level=error && node ${TMPDIR:-/tmp}/oddjob-intel-test.mjs && esbuild test/intel.behaviour.test.tsx --bundle --platform=node --jsx=automatic --format=esm --outfile=${TMPDIR:-/tmp}/oddjob-intel-behaviour.mjs --log-level=error && node ${TMPDIR:-/tmp}/oddjob-intel-behaviour.mjs && npm run test:intel-scale",
-    "test:intel-scale": "esbuild test/intel-library.scale.test.tsx --bundle --platform=node --jsx=automatic --format=esm --outfile=${TMPDIR:-/tmp}/oddjob-intel-scale.mjs --log-level=error && node ${TMPDIR:-/tmp}/oddjob-intel-scale.mjs",
-    "test:logic": "node test/hooks.check.mjs && node test/table.scroll.check.mjs && node test/theme.contrast.check.mjs && esbuild test/logic.test.ts --bundle --platform=node --format=esm --outfile=/tmp/ms-logic.mjs --log-level=error && node /tmp/ms-logic.mjs && esbuild test/render.test.tsx --bundle --platform=node --jsx=automatic --external:util --external:stream --external:async_hooks --format=esm --splitting --outdir=/tmp/ms-render --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --log-level=error && node /tmp/ms-render/render.test.js && esbuild test/recorder.behaviour.test.tsx --bundle --platform=node --jsx=automatic --external:util --external:stream --external:async_hooks --format=esm --splitting --outdir=/tmp/ms-recorder --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --alias:@novnc/novnc=./test/rfb-stub.ts --log-level=error && node /tmp/ms-recorder/recorder.behaviour.test.js && esbuild test/optimistic.behaviour.test.tsx --bundle --platform=node --jsx=automatic --external:util --external:stream --external:async_hooks --format=esm --outdir=/tmp/ms-optimistic --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\" --log-level=error && node /tmp/ms-optimistic/optimistic.behaviour.test.js && npm run test:intel"
+    "test:intel": "node test/run.mjs intel intel-behaviour intel-scale",
+    "test:logic": "node test/run.mjs",
+    "test:bundle": "node test/bundle.check.mjs"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
@@ -40,6 +40,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/topojson-client": "^3.1.5",
+    "@types/topojson-specification": "^1.0.5",
     "@vitejs/plugin-react": "^6.3.1",
     "esbuild": "0.28.2",
     "eslint": "^10.17.0",

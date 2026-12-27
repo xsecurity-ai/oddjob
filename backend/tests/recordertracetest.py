@@ -24,10 +24,10 @@ from datetime import UTC, datetime, timedelta
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 os.environ["ODDJOB_REPORT_KEY"] = "6b" * 32         # 32 bytes of test key
 
-from fastapi import HTTPException, Response  # noqa: E402
-from sqlalchemy import func, select  # noqa: E402
+from fastapi import HTTPException, Response
+from sqlalchemy import func, select
 
-from app import (  # noqa: E402
+from app import (
     agentcrypto,
     credaccounts,
     credseal,
@@ -36,8 +36,8 @@ from app import (  # noqa: E402
     livedrive,
     proxytunnel,
 )
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app.db import SessionLocal
+from app.models import (
     Agent,
     AgentTask,
     AuditEvent,
@@ -48,7 +48,7 @@ from app.models import (  # noqa: E402
     TestSession,
     User,
 )
-from app.routers.accounts import (  # noqa: E402
+from app.routers.accounts import (
     browser_session,
     delete_account,
     get_recording,
@@ -58,7 +58,7 @@ from app.routers.accounts import (  # noqa: E402
     save_signin_flow,
     start_recording,
 )
-from app.routers.agents import (  # noqa: E402
+from app.routers.agents import (
     CANCEL_ACK_GRACE,
     ResultIn,
     _desired_browsers,

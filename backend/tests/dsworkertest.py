@@ -35,9 +35,9 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-import app.assetscan as AS  # noqa: E402
-import app.assetwork as AW  # noqa: E402
-import app.dsworker as DW  # noqa: E402
+import app.assetscan as AS
+import app.assetwork as AW
+import app.dsworker as DW
 
 passed = 0
 

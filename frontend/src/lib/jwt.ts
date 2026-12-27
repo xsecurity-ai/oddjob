@@ -19,9 +19,6 @@
  *  strict check would reject tokens that real systems issue. */
 const SHAPE = /^[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*$/
 
-/** Claims whose value is a NumericDate, per RFC 7519 §2. */
-const TIME_CLAIMS = ['exp', 'iat', 'nbf', 'auth_time', 'updated_at']
-
 export interface JwtView {
   header: Record<string, unknown>
   payload: Record<string, unknown>
@@ -102,8 +99,6 @@ export function claimTime(value: unknown): Date | null {
   const d = new Date(ms)
   return Number.isNaN(d.getTime()) ? null : d
 }
-
-export const TIME_CLAIM_NAMES = TIME_CLAIMS
 
 function notes(header: Record<string, unknown>,
                payload: Record<string, unknown>,

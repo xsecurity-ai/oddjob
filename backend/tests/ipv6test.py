@@ -47,16 +47,16 @@ def call(p, m="GET", b=None, token=None):
 
 
 print("== one spelling per address ==")
-from app.agent.pocworker import _url_for  # noqa: E402
-from app.hosts import (  # noqa: E402
+from app.agent.pocworker import _url_for
+from app.hosts import (
     canonical_ip,
     host_port,
     normalise_host,
     url_host,
     validate_host,
 )
-from app.schemas import clean_ip  # noqa: E402
-from app.webtargets import derive_url  # noqa: E402
+from app.schemas import clean_ip
+from app.webtargets import derive_url
 
 for raw, want in (("2001:DB8:0:0::12", "2001:db8::12"),
                   ("2001:0db8:0000:0000:0000:0000:0000:0012", "2001:db8::12"),
@@ -143,13 +143,13 @@ check("a finding filed against any spelling lands on the target", st == 201,
       f"status={st} {str(v)[:120]}")
 
 print("== an imported address another target holds (#46) ==")
-import asyncio  # noqa: E402
+import asyncio
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import Project, Target  # noqa: E402
-from app.routers.enumerate import _take_name  # noqa: E402
+from app.db import SessionLocal
+from app.models import Project, Target
+from app.routers.enumerate import _take_name
 
 
 def bulk(*hosts):

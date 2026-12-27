@@ -39,7 +39,7 @@ from sqlalchemy import create_engine, inspect
 #: answer — alembic reported "No 'script_location' key".
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
-from app.models import Base  # noqa: E402
+from app.models import Base
 
 ok = fail = 0
 
@@ -362,7 +362,7 @@ with scratch("tooold") as (url, env):
 # ========================================== comparing a live database
 print("\n== scripts/compare_schema.py ==")
 sys.path.insert(0, str(BACKEND.parent / "scripts"))
-from compare_schema import as_written, baseline_file, compare  # noqa: E402
+from compare_schema import as_written, baseline_file, compare
 
 sql = baseline_file().read_text()
 check("the baseline does not differ from itself", compare(sql, sql) == ([], []))

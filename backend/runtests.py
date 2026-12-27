@@ -9,9 +9,13 @@ makes them repeatable; anything else passes once and then lies.
 **Where the Postgres comes from.** `ODDJOB_TEST_PG`, if set, is an admin
 URL for a server to create the suites' databases on (CI sets it to its
 service container). Otherwise this starts a throwaway `postgres` container
-itself and removes it at the end. Either way each suite gets
-`CREATE DATABASE oddjob_test_<suite>_<pid>`, `alembic upgrade head`, a
-server, its run, and `DROP DATABASE`.
+itself and removes it at the end. The migrations run once, into a template
+database; each suite then gets `CREATE DATABASE oddjob_test_<suite>_<pid>
+TEMPLATE ...`, a server if it uses one, its run, and `DROP DATABASE`.
+
+**Suites run side by side** (`-j N`), because each has its own database,
+port and directories. The ones in SERIAL measure time or loop stalls, so
+they run afterwards, one at a time, with nothing else on the machine.
 
 **It can never reach production.** ODDJOB_DATABASE_URL is deleted from
 this process's environment before anything else happens, so nothing
@@ -22,6 +26,7 @@ handed was always created empty by this run, moments earlier.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import os
 import pathlib
@@ -30,6 +35,8 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -47,7 +54,7 @@ import _pg  # noqa: E402
 
 #: How long one suite may take before it is called hung. Generous, so
 #: a slow runner is not mistaken for a deadlock.
-SUITE_TIMEOUT = int(__import__("os").environ.get("ODDJOB_SUITE_TIMEOUT", 420))
+SUITE_TIMEOUT = int(os.environ.get("ODDJOB_SUITE_TIMEOUT", "420"))
 
 TMP = pathlib.Path("/tmp")
 
@@ -422,13 +429,95 @@ SUITE_ENV = {
 }
 
 
+#: Suites that assert on elapsed time, loop lag or memory. A neighbor
+#: competing for the CPU would fail them for a reason that is not theirs.
+SERIAL = {
+    "tests/dossiercachetest.py", "tests/dsworkertest.py", "tests/eventstest.py",
+    "tests/exposurecachetest.py", "tests/fpsweeptest.py", "tests/gatetest.py",
+    "tests/ingestmemtest.py", "tests/inventoryscantest.py", "tests/loopblocktest.py",
+    "tests/metricstest.py", "tests/planscantest.py", "tests/portcoveragetest.py",
+    "tests/rowlocktest.py", "tests/stallwatchtest.py",
+    "tests/test_report_lint_hostile.py", "tests/trapstest.py",
+    "tests/vulnfeedtest.py", "tests/webobscachetest.py",
+}
+
+#: Seconds a slow suite takes on a CI runner, for balancing the shards.
+#: Rough is fine, and so is out of date: a wrong figure costs balance, never
+#: coverage. Anything not listed counts as DEFAULT_SECONDS.
+SECONDS = {
+    "tests/fleetscaletest.py": 209, "tests/aisafetytest.py": 139,
+    "tests/loopblocktest.py": 119, "tests/fingerprinttest.py": 109,
+    "tests/sessionbudgettest.py": 94, "tests/slacktest.py": 82,
+    "tests/webtest.py": 68, "tests/importtest.py": 59,
+    "tests/agenticsessiontest.py": 54, "tests/repotest.py": 50,
+    "tests/agenttest.py": 50, "tests/ingestmemtest.py": 49,
+    "tests/test_report_lint_hostile.py": 48, "tests/trashtest.py": 45,
+    "tests/test_mcp_servers.py": 42, "tests/validationtest.py": 40,
+    "tests/test_report_revise.py": 40, "tests/mcptest.py": 39,
+    "tests/exposurecachetest.py": 39, "tests/toolcrudtest.py": 36,
+    "tests/requesttxtest.py": 35, "tests/dossiercachetest.py": 34,
+    "tests/portcoveragetest.py": 31, "tests/fpsweeptest.py": 31,
+    "tests/test_cvss.py": 30, "tests/asktest.py": 29,
+    "tests/cloudtest.py": 27, "tests/workertxtest.py": 26,
+    "tests/slackchattest.py": 26, "tests/deriveflowwirtest.py": 26,
+    "tests/taskbulktest.py": 25, "tests/repochecktest.py": 25,
+}
+DEFAULT_SECONDS = 9
+
+_ports: set[int] = set()
+_ports_lock = threading.Lock()
+
+
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port nothing is listening on, and never the same one twice: two
+    suites starting together must not both be told it is theirs."""
+    with _ports_lock:
+        while True:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            if port not in _ports:
+                _ports.add(port)
+                return port
 
 
-def wait_up(port: int, proc: subprocess.Popen, timeout: float = 25.0) -> bool:
+def needs_server(suite: str) -> bool:
+    """Whether a suite talks to the server started for it.
+
+    Read off the suite: the address reaches it only through these
+    variables, so one that names none of them cannot be using a server.
+    """
+    text = (HERE / suite).read_text(encoding="utf-8")
+    return any(v in text for v in ("ODDJOB_TEST_BASE", "ODDJOB_TEST_SMTP_PORT",
+                                   "ODDJOB_TEST_SLACK_PORT", "import aisafetytest"))
+
+
+#: What is running now, so an interrupted run can stop it.
+_children: set[subprocess.Popen] = set()
+
+
+def _run(cmd: list[str], env: dict, timeout: float) -> subprocess.CompletedProcess:
+    """`subprocess.run`, for a child `stop_children` can reach."""
+    with subprocess.Popen(cmd, cwd=HERE, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as proc:
+        _children.add(proc)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            raise subprocess.TimeoutExpired(cmd, timeout, out, err) from None
+        finally:
+            _children.discard(proc)
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def stop_children() -> None:
+    for proc in list(_children):
+        proc.terminate()
+
+
+def wait_up(port: int, proc: subprocess.Popen, timeout: float = 60.0) -> bool:
     """Poll until the server answers, or it dies first."""
     end = time.time() + timeout
     while time.time() < end:
@@ -521,19 +610,64 @@ def migrate(url: str) -> str | None:
     return None if r.returncode == 0 else (r.stdout + r.stderr)[-1500:]
 
 
-def run(suite: str, admin: str) -> tuple[int, int, str]:
+@contextlib.contextmanager
+def template(admin: str):
+    """-> the name of a migrated database for the suites' own to be copied from.
+
+    Copying takes a fraction of a second and `alembic upgrade head` takes
+    five, which every suite used to pay for the same result.
+    """
+    name = f"oddjob_test_template_{os.getpid()}"
+    _pg.drop_database(admin, name)
+    try:
+        err = migrate(_pg.create_database(admin, name))
+        if err:
+            raise SystemExit(f"runtests: alembic upgrade head failed\n{err}")
+        yield name
+    finally:
+        _pg.drop_database(admin, name)
+
+
+def run(suite: str, admin: str, tmpl: str) -> tuple[int, int, str]:
     name = db_name(suite)
     # A run killed part-way leaves its database behind, and the pid in
     # the name can come round again.
     _pg.drop_database(admin, name)
-    url = _pg.create_database(admin, name)
+    url = _pg.create_database(admin, name, template=tmpl)
     try:
-        err = migrate(url)
-        if err:
-            return 0, 1, f"alembic upgrade head failed for {suite}\n{err}"
         return _serve_and_run(suite, url)
     finally:
         _pg.drop_database(admin, name)
+
+
+@contextlib.contextmanager
+def _server(suite: str, port: int, env: dict):
+    """The suite's server, if it uses one. -> why it did not start, or None."""
+    if not needs_server(suite):
+        yield None
+        return
+    # To a file, not a pipe: nothing reads a pipe while the suite runs, and a
+    # server that fills one stops dead in the middle of a request.
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+        srv = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.main:app",
+             "--port", str(port), "--log-level", "warning"],
+            cwd=HERE, env=env, stdout=log, stderr=subprocess.STDOUT, text=True)
+        _children.add(srv)
+        try:
+            if wait_up(port, srv):
+                yield None
+            else:
+                log.seek(0)
+                yield f"server for {suite} never came up\n{log.read()[-1500:]}"
+        finally:
+            srv.send_signal(signal.SIGINT)
+            try:
+                srv.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                srv.kill()
+                srv.wait()
+            _children.discard(srv)
 
 
 def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
@@ -609,16 +743,9 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
     slack_port = free_port()
     env["ODDJOB_TEST_SLACK_PORT"] = str(slack_port)
     env["ODDJOB_SLACK_API"] = f"http://127.0.0.1:{slack_port}"
-    srv = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app",
-         "--port", str(port), "--log-level", "warning"],
-        cwd=HERE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
-        if not wait_up(port, srv):
-            out = ""
-            if srv.poll() is not None and srv.stdout:
-                out = srv.stdout.read()[-1500:]
-            return 0, 1, f"server for {suite} never came up\n{out}"
+    with _server(suite, port, env) as problem:
+        if problem is not None:
+            return 0, 1, problem
         try:
             # The suite process only, never the server: several suites
             # drive `app` in-process with one asyncio.run() per section,
@@ -626,9 +753,7 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
             cmd = [sys.executable, suite]
             if is_pytest(suite):
                 cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", suite]
-            r = subprocess.run(cmd, cwd=HERE,
-                               env={**env, "ODDJOB_DB_NULLPOOL": "1"},
-                               capture_output=True, text=True, timeout=SUITE_TIMEOUT)
+            r = _run(cmd, {**env, "ODDJOB_DB_NULLPOOL": "1"}, SUITE_TIMEOUT)
         except subprocess.TimeoutExpired as e:
             # A hung suite used to take the whole runner down: this
             # exception propagated, every other suite's result was lost,
@@ -641,12 +766,6 @@ def _serve_and_run(suite: str, url: str) -> tuple[int, int, str]:
             return 0, 1, (f"{suite} produced no result within "
                           f"{SUITE_TIMEOUT}s — treated as hung.\n"
                           + "\n".join(tail))
-    finally:
-        srv.send_signal(signal.SIGINT)
-        try:
-            srv.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            srv.kill()
 
     body = r.stdout + r.stderr
     if os.environ.get("ODDJOB_INTEL_BENCHMARK") == "1" and suite == "tests/inteltest.py":
@@ -679,26 +798,60 @@ def pytest_counts(code: int, body: str) -> tuple[int, int, str]:
     return passed, failed, body[-4000:] if failed else ""
 
 
-def _shard(args: list[str]) -> tuple[list[str], int | None]:
-    """Pull a `--shard I/N` (or `--shard=I/N`) out of the args.
+def shard_of(i: int, n: int, jobs: int) -> list[str]:
+    """Shard `i` of `n` (1-based): the suites whose turn it is.
 
-    Returns the remaining positional suite names, and the shard index I
-    (1-based) when one was given. Sharding selects every Nth suite from
-    SUITES by interleave -- `SUITES[I-1::N]` -- so adjacent suites, which
-    tend to be related and similarly sized, land on different runners
-    rather than clustering one slow group onto one shard. CI runs the
-    four shards as a matrix; locally it is how you reproduce one.
+    Longest first, each to the shard with the least to do so far. The order
+    depends only on SUITES and SECONDS, so every runner computes the same
+    split and each suite lands in exactly one shard. A serial suite counts in
+    full and the others by their share of `jobs`, since that is what they cost
+    on the clock.
     """
+    def cost(suite: str) -> float:
+        seconds = SECONDS.get(suite, DEFAULT_SECONDS)
+        return seconds if suite in SERIAL else seconds / jobs
+
+    load = [0.0] * n
+    mine: list[str] = []
+    for suite in sorted(SUITES, key=lambda x: (-cost(x), x)):
+        k = load.index(min(load))
+        load[k] += cost(suite)
+        if k == i - 1:
+            mine.append(suite)
+    return mine
+
+
+def _option(args: list[str], flag: str) -> tuple[list[str], str | None]:
+    """Take `flag VALUE` or `flag=VALUE` out of the args."""
     rest: list[str] = []
-    spec: str | None = None
+    value: str | None = None
     it = iter(args)
     for a in it:
-        if a == "--shard":
-            spec = next(it, "")
-        elif a.startswith("--shard="):
-            spec = a.split("=", 1)[1]
+        if a == flag:
+            value = next(it, "")
+        elif a.startswith(flag + "="):
+            value = a.split("=", 1)[1]
         else:
             rest.append(a)
+    return rest, value
+
+
+def _jobs(args: list[str]) -> tuple[list[str], int]:
+    """`-j N`: how many suites at once. Each is a server and a client, so the
+    default leaves half the cores for them and Postgres."""
+    rest, given = _option(args, "-j")
+    if given is None:
+        return rest, max(1, min(6, (os.cpu_count() or 2) // 2))
+    if not given.isdigit() or int(given) < 1:
+        print(f"-j wants a number from 1, got {given!r}")
+        raise SystemExit(2)
+    return rest, int(given)
+
+
+def _shard(args: list[str], jobs: int) -> tuple[list[str], int | None]:
+    """Turn `--shard I/N` into the names of that shard's suites. CI runs the
+    shards as a matrix; locally it is how you reproduce one."""
+    rest, spec = _option(args, "--shard")
     if spec is None:
         return rest, None
     try:
@@ -710,9 +863,9 @@ def _shard(args: list[str]) -> tuple[list[str], int | None]:
     if not (n >= 1 and 1 <= i <= n):
         print(f"--shard {i}/{n}: need 1 <= I <= N and N >= 1")
         raise SystemExit(2)
-    names = [s.rsplit("/", 1)[-1].removesuffix(".py") for s in SUITES[i - 1::n]]
+    names = [s.rsplit("/", 1)[-1].removesuffix(".py") for s in shard_of(i, n, jobs)]
     # migrationtest is a prerequisite check, not a member of SUITES, so it
-    # is not in the interleave. Run it once, on the first shard only, rather
+    # is not in the split. Run it once, on the first shard only, rather
     # than N times -- it validates the migration chain, which does not
     # change between shards.
     if i == 1:
@@ -722,7 +875,8 @@ def _shard(args: list[str]) -> tuple[list[str], int | None]:
 
 
 def main() -> int:
-    only, shard = _shard(sys.argv[1:])
+    args, jobs = _jobs(sys.argv[1:])
+    only, shard = _shard(args, jobs)
 
     # A filter that matches nothing used to print "0 passed, 0 failed"
     # and exit 0, so a mistyped suite name was indistinguishable from a
@@ -754,10 +908,44 @@ def main() -> int:
     # would be left running.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     with postgres() as admin:
-        return _main(only, admin)
+        return _main(only, admin, jobs)
 
 
-def _main(only: list[str], admin: str) -> int:
+def _results(suites: list[str], admin: str, jobs: int):
+    """Run the suites, yielding each result as it arrives."""
+    def timed(suite: str, tmpl: str):
+        t0 = time.time()
+        try:
+            p, f, detail = run(suite, admin, tmpl)
+        except Exception as e:
+            # One suite the runner could not run is one failure, not the
+            # end of the others.
+            p, f, detail = 0, 1, f"runtests could not run it: {type(e).__name__}: {e}"
+        return suite, p, f, detail, time.time() - t0
+
+    if not suites:
+        return
+    # Longest first, so the last one to finish is a short one.
+    beside = sorted((x for x in suites if x not in SERIAL),
+                    key=lambda x: -SECONDS.get(x, DEFAULT_SECONDS))
+    with template(admin) as tmpl:
+        with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+            running = [pool.submit(timed, x, tmpl) for x in beside]
+            try:
+                for done in concurrent.futures.as_completed(running):
+                    yield done.result()
+            except BaseException:
+                # Interrupted: without this the pool waits for every suite
+                # still queued before the container can be removed.
+                pool.shutdown(wait=False, cancel_futures=True)
+                stop_children()
+                raise
+        for suite in suites:
+            if suite in SERIAL:
+                yield timed(suite, tmpl)
+
+
+def _main(only: list[str], admin: str, jobs: int) -> int:
     tp = tf = 0
     bad: list[str] = []
 
@@ -780,13 +968,10 @@ def _main(only: list[str], admin: str) -> int:
             bad.append("--- migrationtest.py ---\n"
                        + ("\n".join(ln for ln in out.splitlines() if "FAIL" in ln)
                           or out[-1500:]))
-    for suite in SUITES:
+    chosen = [x for x in SUITES if not only
+              or {x.rsplit("/", 1)[-1], x.rsplit("/", 1)[-1].removesuffix(".py")} & set(only)]
+    for suite, p, f, detail, el in _results(chosen, admin, jobs):
         name = suite.rsplit("/", 1)[-1]
-        if only and name not in only and name.removesuffix(".py") not in only:
-            continue
-        t0 = time.time()
-        p, f, detail = run(suite, admin)
-        el = time.time() - t0
         tp += p
         tf += f
         mark = "ok  " if f == 0 else "FAIL"

@@ -66,9 +66,9 @@ def run(coro):
     return _LOOP.run_until_complete(coro)
 
 
-import app.slack as sl  # noqa: E402
-import app.slackcmd as cmd  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
+import app.slack as sl
+import app.slackcmd as cmd
+from app.db import SessionLocal
 
 # ==================================================================
 # The verbosity filter -- pure, exhaustive

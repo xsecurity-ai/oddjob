@@ -28,8 +28,6 @@ from .models import AgentTask, Approval, Poc, Target, Vuln
 TOOL = "run_poc_script"
 MODE_KEY = "agent.poc_approval"
 READ_ONLY, ALL = "read_only", "all"
-#: The shipped default. `ALL` here makes every script wait.
-DEFAULT_MODE = READ_ONLY
 DAYS_KEY = "agent.poc_approval_days"
 DEFAULT_DAYS = 7
 

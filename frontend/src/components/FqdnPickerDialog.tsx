@@ -66,12 +66,12 @@ export function openChoices(rows: PendingLookup[] | undefined): PendingLookup[] 
  * in with the open choices would make the badge count things nobody can
  * answer here.
  */
-export function emptyResults(rows: PendingLookup[] | undefined): PendingLookup[] {
+function emptyResults(rows: PendingLookup[] | undefined): PendingLookup[] {
   return (rows ?? []).filter((r) => r.decision === 'blocked')
 }
 
 /** Results the server will apply by itself. Shown, not asked about. */
-export function autoResults(rows: PendingLookup[] | undefined): PendingLookup[] {
+function autoResults(rows: PendingLookup[] | undefined): PendingLookup[] {
   return (rows ?? []).filter((r) => r.decision === 'auto')
 }
 

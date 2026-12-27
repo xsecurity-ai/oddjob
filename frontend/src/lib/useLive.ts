@@ -122,7 +122,7 @@ export function touches(key: readonly unknown[], kinds: Iterable<string>): boole
 }
 
 /** Least time between two refreshes while a stream keeps arriving. */
-export const MIN_GAP_MS = 4_000
+const MIN_GAP_MS = 4_000
 
 export function useLive(enabled: boolean): LiveState {
   const qc = useQueryClient()

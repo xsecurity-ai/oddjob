@@ -70,14 +70,14 @@ def qs(**kw):
 # Part 1: the pure ranking, asserted against the function directly.
 # ====================================================================
 print("== pure ranking over a frontier ==")
-from app.agent.planner import (  # noqa: E402
+from app.agent.planner import (
     ADVANCE,
     PROBE,
     RECHECK,
     first_actionable,
     rank,
 )
-from app.schemas import (  # noqa: E402
+from app.schemas import (
     FrontierAsset,
     FrontierFact,
     FrontierIntent,

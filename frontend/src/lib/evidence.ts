@@ -62,7 +62,7 @@ export function parsePageNotes(notes: unknown): PageBadges {
 }
 
 /** Days from `now` until the cert's not_after; negative once past. null if unparseable. */
-export function daysUntil(notAfter: unknown, now: number = Date.now()): number | null {
+function daysUntil(notAfter: unknown, now: number = Date.now()): number | null {
   if (typeof notAfter !== 'string' || !notAfter) return null
   const t = Date.parse(notAfter)
   if (Number.isNaN(t)) return null
@@ -123,7 +123,7 @@ export function listText(v: unknown): string {
 /** One header's value from a raw HTTP response (head only is read).
  *  `/api/web/{id}/packet` does not ship `webserver` / `content_length`
  *  as fields, but the response it does ship carries them. null if absent. */
-export function responseHeader(raw: string | null | undefined, name: string): string | null {
+function responseHeader(raw: string | null | undefined, name: string): string | null {
   if (typeof raw !== 'string' || !raw) return null
   const head = raw.split(/\r?\n\r?\n/, 1)[0]
   const want = name.toLowerCase()

@@ -34,7 +34,7 @@ import os
 import urllib.error
 import urllib.request
 
-from app.agent.untrusted import unframe  # noqa: E402
+from app.agent.untrusted import unframe
 
 BASE = os.environ.get("ODDJOB_TEST_BASE", "http://127.0.0.1:8013")
 MCP_URL = BASE + "/mcp"
@@ -77,8 +77,8 @@ def call(path, method="GET", body=None, token=None, headers=None):
 # initialise, then do the work. The Authorization header goes on the http
 # client, so it rides every request the transport makes.
 # ---------------------------------------------------------------------------
-from mcp import ClientSession  # noqa: E402
-from mcp.client.streamable_http import (  # noqa: E402
+from mcp import ClientSession
+from mcp.client.streamable_http import (
     create_mcp_http_client,
     streamable_http_client,
 )
@@ -187,7 +187,7 @@ check("a bare POST to /mcp with no bearer is refused", st_anon == 401, st_anon)
 # ===========================================================================
 print("\n--- mounted MCP: the transport serves the tools ---")
 
-import oddjob_mcp as M  # noqa: E402
+import oddjob_mcp as M
 
 names = run(_list_tools(KEY_FULL))
 check("tools/list over HTTP returns the whole manifest",

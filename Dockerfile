@@ -10,7 +10,7 @@
 # JavaScript, which is the same bytes whatever the architecture — so
 # running node and the whole dependency tree under QEMU to produce an
 # arm64 image buys nothing and costs most of the build.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS ui
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS ui
 WORKDIR /build/frontend
 
 # Dependencies first: this layer is rebuilt only when the lockfile
@@ -44,18 +44,27 @@ RUN npm run build
 # for every target, so the six binaries are byte-identical regardless
 # of what the compiler runs on. Emulating the toolchain to produce
 # them was pure cost.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS ghost
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS ghost
 WORKDIR /build/ghost
 
+# Which targets, for a build that will not hand the binaries out: CI asks
+# whether this stage works and needs one. images.yml, which publishes, does
+# not run this stage at all — it compiles all six once with ghost/Makefile
+# and passes them in as a build context named `ghost`, which replaces it.
+# Otherwise each architecture's image compiled the same six again.
+ARG GHOST_TARGETS="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"
+
+# Modules and compiled packages stay in cache mounts, so a rebuild on the same
+# machine compiles only what changed.
 COPY ghost/go.mod ghost/go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY ghost/ ./
 
 # The repository-root VERSION file, into the Go build directory, so the
-# line below can stamp it. Copied before the source for cache reasons:
-# it changes once per release and the agent changes every day, and the
-# other order would invalidate six cross-compiles on every edit.
+# line below can stamp it.
 #
-# Note what is NOT here: a build argument. These six binaries are
+# Note that it is NOT a build argument. These binaries are
 # handed out by the Oddjob UI to be run inside a client's network, and
 # the version they report on register is how an operator answers "which
 # agent produced this scan". A build argument is something a caller can
@@ -69,24 +78,22 @@ RUN go mod download
 # fails if one carries it.
 COPY VERSION ./VERSION
 
-COPY ghost/ ./
-# Six targets at once. Each compiles the whole standard library for
-# its own GOOS/GOARCH and shares none of it with the others, so this
-# was six full builds end to end -- 6m40s of a 11m image build, on a
-# runner with four idle cores.
+# The targets at once: each compiles the whole standard library for
+# its own GOOS/GOARCH and shares none of it with the others.
 #
 # `set -e` does not fire for a background job, which is the trap:
 # without collecting each exit status the image would be built from
 # whatever subset happened to compile. Every status is waited on and
 # the first failure fails the layer. Mirrors ghost/Makefile, which
 # has to do the same thing for the same reason.
-RUN set -eu; \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    set -eu; \
     ver="$(tr -d '[:space:]' < VERSION)"; \
     [ -n "$ver" ] || { echo "VERSION is empty"; exit 1; }; \
     echo "stamping ghost binaries as $ver"; \
     pids=""; \
-    for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 \
-             windows/amd64 windows/arm64; do \
+    for t in $GHOST_TARGETS; do \
       os="${t%/*}"; arch="${t#*/}"; \
       out="dist/ghost-$os-$arch"; \
       [ "$os" = windows ] && out="$out.exe"; \
@@ -126,7 +133,7 @@ FROM cgr.dev/chainguard/python:latest-dev@sha256:630df1be3733f7b38d1b53587290424
 # hadolint ignore=DL3002,DL3066
 USER root
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -172,12 +179,10 @@ RUN uv sync --locked --no-dev --no-install-project --python /usr/bin/python \
 # contents of that server change whenever an upstream release does,
 # with nobody having decided to.
 #
-# opengrep publishes a sigstore `.sig`/`.cert` pair, which needs
-# cosign to check — NOT wired up, so the binary is pinned by version
-# and trusted by TLS alone. Said plainly rather than described as
-# "verified", because a comment claiming a check nobody performs is
-# worse than no comment.
-#
+# Pinned by SHA256 as well, from the digests GitHub records for the release's
+# files. opengrep also publishes a sigstore `.sig`/`.cert` pair, which needs
+# cosign to check and is NOT checked: the digest says these are the bytes we
+# chose, not who built them.
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:256c88bb066424045021090932d50be93c8e3f2ce3586707702a401b146f3e43 AS scanners
 # Root to install and download. This stage is DISCARDED — only the
 # binary is copied out, and the runtime stage ends on
@@ -185,6 +190,10 @@ FROM cgr.dev/chainguard/wolfi-base:latest@sha256:256c88bb066424045021090932d50be
 # hadolint ignore=DL3002,DL3066
 USER root
 ARG OPENGREP_VERSION=1.30.2
+ARG OPENGREP_SHA256_AMD64=a66aa3278457f02b287b985a45b6762aebcaba5000f2689245fd1ed86d1456c7
+ARG OPENGREP_SHA256_ARM64=90acea5df4b733083f388d4feeb250ca802f671b33d1f222653d1e571dd2b0d8
+# The commit of opengrep-rules, not a branch, for the same reason.
+ARG OPENGREP_RULES_COMMIT=f1d2b562b414783763fd02a6ed2736eaed622efa
 # hadolint ignore=DL3018
 RUN apk add --no-cache curl
 WORKDIR /dl
@@ -192,12 +201,15 @@ RUN set -eux; \
     base_og="https://github.com/opengrep/opengrep/releases/download"; \
     arch="$(uname -m)"; \
     case "$arch" in \
-      x86_64)  og_arch=x86 ;; \
-      aarch64) og_arch=aarch64 ;; \
+      x86_64)  og_arch=x86; want="${OPENGREP_SHA256_AMD64}" ;; \
+      aarch64) og_arch=aarch64; want="${OPENGREP_SHA256_ARM64}" ;; \
       *) echo "unsupported arch $arch" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o opengrep \
       "${base_og}/v${OPENGREP_VERSION}/opengrep_manylinux_${og_arch}"; \
+    printf '%s  opengrep\n' "${want}" > opengrep.sha256; \
+    sha256sum -c opengrep.sha256; \
+    rm -f opengrep.sha256; \
     chmod 0755 opengrep; \
     : "opengrep_manylinux is a SELF-EXTRACTING wrapper, not a static"; \
     : "binary: on first run it unpacks ~84MB of interpreter into"; \
@@ -214,7 +226,7 @@ RUN set -eux; \
     : "Fetched once here, where a build downloading things is"; \
     : "expected and auditable, and scanned against offline."; \
     curl -fsSL -o rules.tgz \
-      "https://codeload.github.com/opengrep/opengrep-rules/tar.gz/refs/heads/main"; \
+      "https://codeload.github.com/opengrep/opengrep-rules/tar.gz/${OPENGREP_RULES_COMMIT}"; \
     mkdir -p /dl/rules; \
     tar xzf rules.tgz -C /dl/rules --strip-components=1; \
     find /dl/rules -name '*.yaml' -path '*test*' -delete; \
@@ -230,9 +242,7 @@ RUN set -eux; \
 # On a client's bundles that distinction is the difference between a
 # finding and a morning wasted.
 #
-# Pinned by VERSION and by SHA256, which is stronger than the
-# opengrep download above -- that one is trusted by TLS alone and the
-# comment there says so plainly. These digests come from the
+# Pinned by VERSION and by SHA256. These digests come from the
 # release's own checksums.txt. A future bump that changes the archive
 # without changing them fails the build, which is the point.
 ARG TRUFFLEHOG_VERSION=3.99.7

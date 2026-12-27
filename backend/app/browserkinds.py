@@ -28,12 +28,6 @@ BROWSER_KINDS: dict[str, str] = {
     "browser_replay": "state_changing",
 }
 
-#: The key the URL travels under in each kind's arguments. `url` is
-#: already a `TARGET_KEYS` member in `scopegate`, which is why it is used
-#: rather than a new spelling -- a task whose only host is under a key the
-#: gate does not read is the exact bug this file exists to prevent.
-URL_KEY = "url"
-
 
 #: The runner names this server knows the agent by. `ghost/internal/tasks`
 #: ships separately, so the string is the whole coupling; the test reads

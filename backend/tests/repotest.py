@@ -87,13 +87,13 @@ def upload(project, data, name="src", token=None, **form):
                 raw=b"".join(parts), ctype=f"multipart/form-data; boundary={edge}")
 
 
-from dulwich.objects import Blob, Commit, Tag, Tree  # noqa: E402
-from dulwich.repo import Repo  # noqa: E402
-from sqlalchemy import select, text  # noqa: E402
+from dulwich.objects import Blob, Commit, Tag, Tree
+from dulwich.repo import Repo
+from sqlalchemy import select, text
 
-from app import assetscan, assetwork  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app import assetscan, assetwork
+from app.db import SessionLocal
+from app.models import (
     AgentTask,
     AuditEvent,
     Project,
@@ -101,8 +101,8 @@ from app.models import (  # noqa: E402
     RepositoryPull,
     Vuln,
 )
-from app.repos import codemap, guard, paths, scans, service, urls  # noqa: E402
-from app.repos import work as repo_work  # noqa: E402
+from app.repos import codemap, guard, paths, scans, service, urls
+from app.repos import work as repo_work
 
 TMP = _pathlib.Path(tempfile.mkdtemp(prefix="oddjob-repotest-"))
 #: Not shaped like a real token, and unique enough to grep for.
@@ -944,7 +944,7 @@ st, _ = call("/api/projects/RP?confirm=RP", "DELETE", token=admin)
 check("deleting the project removes its copies", st == 204 and not paths.project_dir(pid).exists(), st)
 
 print("\n--- the code map on awkward input ---")
-import time  # noqa: E402
+import time
 
 at = time.monotonic()
 codemap.leads("a.js", "app.get(" + " " * 200_000 + "'/x'")

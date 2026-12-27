@@ -458,12 +458,12 @@ print("\n== a caller with no configuration does not erase one ==")
 # overwrite was unconditional, one restart wiped the manifest off
 # every finding an import had established and quietly downgraded
 # every later `resolved` to the weaker kind.
-import asyncio as _aio3  # noqa: E402
-import inspect as _in3  # noqa: E402
+import asyncio as _aio3
+import inspect as _in3
 
-from app import nsefindings as _nf  # noqa: E402
-from app.db import SessionLocal as _Sess3  # noqa: E402
-from app.models import Target as _T3  # noqa: E402
+from app import nsefindings as _nf
+from app.db import SessionLocal as _Sess3
+from app.models import Target as _T3
 
 check("the NSE recorder only sets a manifest it was given",
       "if run_manifest:" in _in3.getsource(_nf.record),

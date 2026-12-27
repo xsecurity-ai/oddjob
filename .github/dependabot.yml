@@ -116,6 +116,23 @@ updates:
     commit-message:
       prefix: "deps(ghidra)"
 
+  # The two images that ship. Every base is pinned by digest, and a digest
+  # nobody moves is a base that never gets its CVE fixes.
+  - package-ecosystem: docker
+    directories: [/, /ghost]
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    groups:
+      base-images:
+        patterns: ["*"]
+    labels: [dependencies]
+    commit-message:
+      prefix: "deps(images)"
+
   # The agent's Go module. It was missing entirely — the one component
   # that runs on someone else's network had no dependency updates at
   # all, which is the opposite of the order you would choose.

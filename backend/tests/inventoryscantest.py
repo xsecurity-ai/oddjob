@@ -31,22 +31,22 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
-import json  # noqa: E402
-import os  # noqa: E402
-import time  # noqa: E402
-from urllib.parse import urlsplit  # noqa: E402
+import asyncio
+import json
+import os
+import time
+from urllib.parse import urlsplit
 
-from _pg import emptied_engine  # noqa: E402
-from sqlalchemy import func, select, text  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
+from _pg import emptied_engine
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app import software as sw  # noqa: E402
-from app import webtargets as wt  # noqa: E402
-from app.hosts import dns_subject  # noqa: E402
-from app.models import KnownSoftware, Target, TargetShare, WebAddress  # noqa: E402
-from app.roots import known_hosts, names_in  # noqa: E402
-from app.targetshare import in_project  # noqa: E402
+from app import software as sw
+from app import webtargets as wt
+from app.hosts import dns_subject
+from app.models import KnownSoftware, Target, TargetShare, WebAddress
+from app.roots import known_hosts, names_in
+from app.targetshare import in_project
 
 ok = fail = 0
 

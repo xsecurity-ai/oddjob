@@ -11,7 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from evals import replay  # noqa: E402
+from evals import replay
 
 ok = fail = 0
 
@@ -123,7 +123,7 @@ check("ident defaults to the index when omitted",
 
 
 print("\n== the bundled snapshot loads and replays end to end ==")
-import json  # noqa: E402
+import json
 
 snap = json.loads(replay.DEFAULT_SNAPSHOT.read_text())
 rows4, s4 = replay.replay_and_score(snap, replay.oracle_predictor)

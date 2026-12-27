@@ -67,8 +67,8 @@ version the Ghosts are running.
 
 - **Patch:** the pre-commit hook raises it once per branch when shipped source
   changes.
-- **Minor and major:** the **bump-version** workflow commits the new number to
-  `main`.
+- **Minor and major:** edit `VERSION` in a pull request. The hook leaves a number
+  the branch has already changed alone.
 - **Release:** the **promote** workflow retags a published image by digest as
   `X.Y.Z` and `vX.Y.Z`, and as `latest` when it is the highest release. Then it
   pushes the matching git tag. It never rebuilds.

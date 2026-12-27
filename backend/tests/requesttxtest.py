@@ -79,16 +79,16 @@ check("set up: a site model token and writes-on are saved", st == 200, st)
 call(f"/api/projects/{CODE}", "PATCH", {"slack_channel": "eng-rtx"},
      token=admin)
 
-from _pg import connect  # noqa: E402
-from fastapi import Response  # noqa: E402
-from sqlalchemy import func, select  # noqa: E402
+from _pg import connect
+from fastapi import Response
+from sqlalchemy import func, select
 
-from app import credreview, slackchat  # noqa: E402
-from app.agent import providers  # noqa: E402
-from app.agent.providers import Reply, Step  # noqa: E402
-from app.agent.untrusted import unframe  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app import credreview, slackchat
+from app.agent import providers
+from app.agent.providers import Reply, Step
+from app.agent.untrusted import unframe
+from app.db import SessionLocal
+from app.models import (
     AgentTurn,
     BrowserJob,
     Event,
@@ -102,9 +102,9 @@ from app.models import (  # noqa: E402
     UserSlackIdentity,
     Vuln,
 )
-from app.routers import accounts as accounts_router  # noqa: E402
-from app.routers import agent as agent_router  # noqa: E402
-from app.routers import reports_draft  # noqa: E402
+from app.routers import accounts as accounts_router
+from app.routers import agent as agent_router
+from app.routers import reports_draft
 
 #: How long each fake model round takes. Long enough that a transaction
 #: held across it is unmistakable, short enough to keep the suite quick.

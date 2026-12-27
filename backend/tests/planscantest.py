@@ -27,15 +27,15 @@ import pathlib as _pathlib
 import sys as _sys
 
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1]))
-import asyncio  # noqa: E402
+import asyncio
 
-from _pg import emptied_engine  # noqa: E402
-from sqlalchemy import and_, func, or_, select, text  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
+from _pg import emptied_engine
+from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app import webtargets as wt  # noqa: E402
-from app.models import Service, Target, TargetShare, WebAddress  # noqa: E402
-from app.targetshare import in_project  # noqa: E402
+from app import webtargets as wt
+from app.models import Service, Target, TargetShare, WebAddress
+from app.targetshare import in_project
 
 ok = fail = 0
 

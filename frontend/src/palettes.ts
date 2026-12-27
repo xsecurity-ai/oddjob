@@ -41,7 +41,7 @@
  * no effect there.
  */
 
-export interface Palette {
+interface Palette {
   bg: string
   bgDeep: string
   paper: string

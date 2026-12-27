@@ -88,7 +88,7 @@ export interface RecordedStep {
   ms?: number
 }
 
-export interface Draft {
+interface Draft {
   steps: RecordedStep[]
   origins: string[]
   /** Value names the flow refers to that we hold nothing for yet. */
@@ -97,7 +97,7 @@ export interface Draft {
   have: string[]
 }
 
-export const EMPTY_DRAFT: Draft = { steps: [], origins: [], need: [], have: [] }
+const EMPTY_DRAFT: Draft = { steps: [], origins: [], need: [], have: [] }
 
 /** One line of the trace, in the operator's words. Never a value.
  *
@@ -616,7 +616,7 @@ function onServer(r: Rec, m: ServerFrame): Rec {
  *  cannot resume the first one's framebuffer, so it is refused. An honest
  *  "this cannot be reattached" is worth more than a Reopen button that
  *  fails. */
-export const DESKTOP_LOST_AFTER_RFB =
+const DESKTOP_LOST_AFTER_RFB =
   'The desktop connection is gone and it cannot be reattached. A remote '
   + 'session cannot be resumed by a second viewer, so this recording\'s '
   + 'screen is gone for good. If you have recorded enough, finish and save '

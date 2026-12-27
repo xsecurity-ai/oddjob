@@ -349,8 +349,8 @@ check("fallback archived file is readable", read(path=plan["intel_conflicts"][0]
 key = require(201, call("/api/auth/keys", "POST", token=writer, name="intel-client"), "MCP key")
 os.environ["ODDJOB_URL"] = BASE
 os.environ["ODDJOB_API_KEY"] = key["key"]
-import oddjob_mcp as mcp  # noqa: E402
-from app.intel_guide import GUIDE  # noqa: E402
+import oddjob_mcp as mcp
+from app.intel_guide import GUIDE
 
 check("virtual guide matches canonical application rules", guide_body == GUIDE)
 check("MCP description carries same trusted curation rules",

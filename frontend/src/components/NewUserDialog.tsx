@@ -43,7 +43,7 @@ export const ROLES = ['readonly', 'user', 'admin'] as const
  * called before creating it. It is shown as a placeholder and sent to
  * nobody: the server derives its own and is the one that decides.
  */
-export function deriveUsername(email: string): string {
+function deriveUsername(email: string): string {
   const local = (email.split('@')[0] ?? '').toLowerCase().split('+')[0]
   const name = local
     .replace(/[^a-z0-9._-]+/g, '-')

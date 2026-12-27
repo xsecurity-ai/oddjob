@@ -563,7 +563,6 @@ class ProjectOut(ProjectBase):
     updated_at: datetime
 
 
-
 def _as(v, want):
     """Decode a JSON text column into `want` (list or dict), or an empty one.
 
@@ -1159,7 +1158,6 @@ class ServiceRecord(BaseModel):
         return v or None
 
 
-
 class ServiceUpdate(BaseModel):
     state: str | None = None
     name: str | None = None
@@ -1747,18 +1745,6 @@ class LlmProfileIn(BaseModel):
         if v not in ("anthropic", "openai", "local"):
             raise ValueError("provider must be 'anthropic', 'openai' or 'local'")
         return v
-
-
-class LlmProfileOut(BaseModel):
-    """One LLM profile, as returned by the API. Tokens are never returned."""
-    model_config = ConfigDict(from_attributes=True)
-    id: int
-    priority: int
-    name: str
-    provider: str
-    model: str
-    token_set: bool
-    base_url: str | None
 
 
 class LlmProfilesSet(BaseModel):

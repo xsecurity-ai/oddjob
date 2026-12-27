@@ -322,7 +322,7 @@ check("the detected technology lands on the service",
 # product "tech" -- while the nginx-version entry still supplies the
 # word "nginx" and the assertion above stays green. Measured by
 # breaking it.
-from app.importers.nuclei import _technology as _tech_of  # noqa: E402
+from app.importers.nuclei import _technology as _tech_of
 
 check("the technology comes from matcher-name, not the template name",
       _tech_of({"matcher-name": "nginx"},
@@ -642,8 +642,8 @@ check("a truncated exchange is flagged as truncated", pk.get("truncated") is Tru
 
 # ================================================================== masscan
 print("\n== bbot ==")
-from app.importers import detect  # noqa: E402
-from app.importers.bbot import parse as _bbot  # noqa: E402
+from app.importers import detect
+from app.importers.bbot import parse as _bbot
 
 
 def _event(kind, host, data, distance=0, **kw):
@@ -1596,7 +1596,7 @@ print("== a crawl's URLs reach the inventory ==")
 # crawls, with the Web view showing an empty table and nothing
 # anywhere reporting a problem — the failure mode of a step that was
 # never asked to run.
-from app.importers import REGISTRY, detect  # noqa: E402
+from app.importers import REGISTRY, detect
 
 CRAWL = json.dumps({
     "sites": ["https://crawled.acme.example/"],
@@ -1878,7 +1878,7 @@ check("a hit with no usable exchange still imports, without bytes",
 # onto the host that presented them, never as new targets.
 print("\n--- nmap ssl-cert ---")
 
-from app.importers.nmap import parse as _nmap  # noqa: E402
+from app.importers.nmap import parse as _nmap
 
 SSL = '''<?xml version="1.0"?><nmaprun scanner="nmap" version="7.94"
  args="nmap -sV -p 1-65535 --script ssl-cert -oX /tmp/o.xml 10.0.0.9">
@@ -2039,7 +2039,7 @@ check("...stored with the name and tunnel nmap gave",
 # The two importers share `certnames` so they cannot disagree about
 # what a hostname is. Asserted, because the point of sharing it is
 # lost the moment one of them grows its own copy.
-from app.importers import certnames as _cn  # noqa: E402
+from app.importers import certnames as _cn
 
 check("a wildcard reduces to its bare domain",
       _cn.clean_name("*.Example.COM.") == "example.com")
@@ -2135,7 +2135,7 @@ check("a large file that DID parse is not flagged",
 # And a file whose unusable lines were reported is not flagged either:
 # the errors already say what happened, and two warnings about one
 # fact is noise.
-from app.importers.model import ParsedScan as _PS  # noqa: E402
+from app.importers.model import ParsedScan as _PS
 
 _withrr = _PS(tool="nuclei", errors=["line 4: could not be read"])
 check("a parse that reported errors is not also flagged",
@@ -2152,9 +2152,9 @@ print("== a screenshot is read as bytes, or refused ==")
 # say, before anything is stored, whether what arrived is actually a
 # PNG. A field named `png_base64` holding something else would
 # otherwise put a file in the database that renders as nothing.
-import base64 as _b64  # noqa: E402
+import base64 as _b64
 
-from app.importers import screenshot as _shot  # noqa: E402
+from app.importers import screenshot as _shot
 
 _PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
 
@@ -2244,7 +2244,7 @@ except Exception as e:                                       # noqa: BLE001
 # none of which had 427 open, and one of which is MySQL.
 print("\n== nuclei: a probe on the wrong port measured nothing ==")
 
-from app.importers import nuclei as _nuc  # noqa: E402
+from app.importers import nuclei as _nuc
 
 
 def _slp(host, port):
@@ -2474,7 +2474,7 @@ check("wrong-case vendor-prefix matches are dropped, the right-case one filed",
       [(v.secret[:8], v.title) for v in _cq.vulns])
 # ======================================================== testssl (TLS posture)
 print("== testssl ==")
-from app.importers import testssl as _tls  # noqa: E402
+from app.importers import testssl as _tls
 
 _tls_doc = json.dumps([
     {"host": "tls.acme.example", "port": 443, "reachable": True,
@@ -2522,8 +2522,8 @@ check("findings reached the database",
 # -- creating a target literally called `https` beside every IP with a
 # web port. Pure parse, no server.
 print("\n== httpx (URL input against an IP) ==")
-from app.importers.httpx_json import _host_of  # noqa: E402
-from app.importers.httpx_json import parse as _hx_parse  # noqa: E402
+from app.importers.httpx_json import _host_of
+from app.importers.httpx_json import parse as _hx_parse
 
 
 def _hx_hosts(line: dict) -> dict:

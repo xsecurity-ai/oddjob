@@ -414,7 +414,7 @@ check("_is_stale: an unreadable version is never stale (no recycle on bad data)"
       and _autoscale._is_stale("0.6.0", "") is False)
 
 # The recycle DECISION is pure: given the fleet, which one Ghost to cordon.
-from app.models import Agent as _Agent  # noqa: E402
+from app.models import Agent as _Agent
 
 _rnow = datetime.now(UTC)
 
@@ -562,7 +562,7 @@ call(ACCT, "PUT", {**BASE_ACCT, "server_url": "https://oddjob.acme.example"},
 
 # =====================================================================
 print("\n== cloudcrypto ==")
-from app import agentcrypto, cloudaws, cloudblock, cloudcrypto  # noqa: E402
+from app import agentcrypto, cloudaws, cloudblock, cloudcrypto
 
 s1 = cloudcrypto.seal_secret(SECRET)
 s2 = cloudcrypto.seal_secret(SECRET)
@@ -592,11 +592,11 @@ check("unicode survives", cloudcrypto.open_secret(cloudcrypto.seal_secret("clé-
 
 # =====================================================================
 print("\n== provision / cycle / terminate against a fake fleet ==")
-from pydantic import ValidationError  # noqa: E402
-from sqlalchemy import func, select  # noqa: E402
+from pydantic import ValidationError
+from sqlalchemy import func, select
 
-from app.db import SessionLocal  # noqa: E402
-from app.models import (  # noqa: E402
+from app.db import SessionLocal
+from app.models import (
     Agent,
     AgentTask,
     CloudAccount,
@@ -604,7 +604,7 @@ from app.models import (  # noqa: E402
     Project,
     ShellSession,
 )
-from app.routers.agents import BlockReport  # noqa: E402
+from app.routers.agents import BlockReport
 
 # _capacity reads the fleet's live task slots, and it must not CRASH doing it.
 # It queried a column that does not exist (Agent.last_seen_at; the column is
@@ -2209,8 +2209,8 @@ check("a never-cycled ghost is due", cloudaws.cycle_due(Agent(name="z"), I, _now
 
 # =====================================================================
 print("\n== test access (sts get-caller-identity), against a fake ==")
-from app.models import AuditEvent, User  # noqa: E402
-from app.routers import cloud as cloud_router  # noqa: E402
+from app.models import AuditEvent, User
+from app.routers import cloud as cloud_router
 
 GOOD_KEYS = {(AKID, SECRET2), ("AKID-UNSAVED-0001", "unsaved-secret-not-real-1234")}
 STS_CALLS = []

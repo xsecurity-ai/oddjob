@@ -51,19 +51,22 @@ def with_database(admin_url: str, name: str) -> str:
 _NAME = re.compile(r"^oddjob_test_[a-z0-9_]+$")
 
 
-def create_database(admin_url: str, name: str) -> str:
+def create_database(admin_url: str, name: str, template: str | None = None) -> str:
     """CREATE DATABASE `name` on the admin server -> its URL.
 
+    With `template`, a copy of that test database instead of an empty one.
+
     CREATE, never CREATE-if-missing: it fails if the name is taken, so
-    the URL this returns always names a database that was empty a moment
-    ago. That, and the fixed prefix, is what keeps a suite off any
+    the URL this returns always names a database made a moment ago. That, and the fixed prefix, is what keeps a suite off any
     database it did not make.
     """
-    if not _NAME.match(name):
-        raise ValueError(f"refusing to create {name!r}: test databases "
-                         f"are named oddjob_test_*")
+    for n in (name, template or name):
+        if not _NAME.match(n):
+            raise ValueError(f"refusing to create {name!r} from {template!r}: "
+                             f"test databases are named oddjob_test_*")
     with psycopg.connect(sync_url(admin_url), autocommit=True) as c:
-        c.execute(f'CREATE DATABASE "{name}"')
+        c.execute(f'CREATE DATABASE "{name}"'
+                  + (f' TEMPLATE "{template}"' if template else ""))
     return with_database(admin_url, name)
 
 

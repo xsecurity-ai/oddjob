@@ -62,14 +62,14 @@ def jwt(sub="1", **claims):
                      _b64({"sub": sub, **claims}), "bm90LWEtc2lnbmF0dXJl"])
 
 
-from sqlalchemy import select, update  # noqa: E402
+from sqlalchemy import select, update
 
-from app import webscans  # noqa: E402
-from app.automation import KITCHEN_SINK, Snapshot, gaps, plan, run_once, share_subject  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.importers import detect, ghostcheck  # noqa: E402
-from app.importers.model import ImportError_  # noqa: E402
-from app.models import (  # noqa: E402
+from app import webscans
+from app.automation import KITCHEN_SINK, Snapshot, gaps, plan, run_once, share_subject
+from app.db import SessionLocal
+from app.importers import detect, ghostcheck
+from app.importers.model import ImportError_
+from app.models import (
     AgentTask,
     Project,
     ScanCandidate,
@@ -78,8 +78,8 @@ from app.models import (  # noqa: E402
     WebAddress,
     utcnow,
 )
-from app.redact import args as shown_args  # noqa: E402
-from app.routers.agents import TASK_KINDS  # noqa: E402
+from app.redact import args as shown_args
+from app.routers.agents import TASK_KINDS
 
 NEW = {"params", "xss", "jwt", "jwt_active", "graphql", "smb_shares"}
 
@@ -148,7 +148,7 @@ check("...or changed something", "jwt_active" not in kinds(U + "/me", method="PO
 
 print("--- every place a kind has to be known ---")
 check("the server takes them, and they import", all(TASK_KINDS.get(k) == "ghostcheck" for k in NEW))
-from app import roe  # noqa: E402
+from app import roe
 
 check("reading a token is the only one the strictest ceiling allows",
       {k for k in NEW if roe.impact_refusal(k, "read_only") is None} == {"jwt"})

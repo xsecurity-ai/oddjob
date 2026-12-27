@@ -60,12 +60,12 @@ def call(p, m="GET", b=None, token=None):
 # --------------------------------------------------------------- part 1
 # The provider shapes, normalised. Anthropic splits the cached tokens
 # out and reports no total; OpenAI reports a total and no cache write.
-from app.agent.accounting import (  # noqa: E402
+from app.agent.accounting import (
     llm_call_from_reply,
     usage_breakdown,
     usage_totals,
 )
-from app.agent.providers import Reply  # noqa: E402
+from app.agent.providers import Reply
 
 anth = usage_breakdown({
     "input_tokens": 100, "output_tokens": 40,
@@ -177,7 +177,7 @@ st, _ = call("/api/agent/usage?project=NOPE", token=token)
 check("usage of an unknown project is a 404", st == 404, str(st))
 
 # The in-process total the budget reads, straight from the function.
-from app.db import SessionLocal  # noqa: E402
+from app.db import SessionLocal
 
 call("/api/projects", "POST", {"code": "EMPTY", "name": "Empty"}, token=token)
 with connect() as con:

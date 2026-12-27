@@ -25,7 +25,7 @@ import { CancelTaskDialog, type CancelTarget } from './CancelTaskDialog'
  * that overtakes even an operator's own replay; low is muted because it
  * is the one that waits for everything else.
  */
-export function priorityColor(p: string | null | undefined): string {
+function priorityColor(p: string | null | undefined): string {
   switch (p) {
     case 'launch':
     case 'critical': return neon.red

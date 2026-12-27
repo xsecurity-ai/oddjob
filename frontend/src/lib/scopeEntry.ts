@@ -52,7 +52,7 @@
 
 /** The kinds `classify()` can return. `country` is a separate server-side
  *  concept with its own field in the UI, so it is not derived from a line. */
-export type ScopeKind = 'cidr' | 'ipv4' | 'ipv6' | 'fqdn' | 'wildcard'
+type ScopeKind = 'cidr' | 'ipv4' | 'ipv6' | 'fqdn' | 'wildcard'
 
 export type ScopeEntry =
   | { ok: true; kind: ScopeKind; value: string; included: boolean
@@ -312,7 +312,7 @@ export function isIpLiteral(raw: string): boolean {
 }
 
 /** `normalise_host`: lowercase, trim, drop the trailing root dot. */
-export function normaliseHost(raw: string): string {
+function normaliseHost(raw: string): string {
   return (raw || '').trim().replace(/\.+$/, '').toLowerCase();
 }
 
